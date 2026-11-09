@@ -354,7 +354,7 @@ namespace NzbDrone.Core.Books
                     if (mediaType.HasValue)
                     {
                         ClearAuthorCache();
-                        bookService.DeleteMany(booksByAuthor.Values.SelectMany(books => books)
+                        bookService.DeleteManyForAuthorDelete(booksByAuthor.Values.SelectMany(books => books)
                             .Where(book => book.MediaType == mediaType.Value).ToList(), filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
                         var removedAuthors = new List<Author>();
                         foreach (var author in authors)
