@@ -3577,13 +3577,16 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             var mode = _configService?.WriteAudioTags ?? WriteAudioTagsType.No;
             try
             {
-                AudioTagService.LoadSeries(commits.Where(commit => AudioTagService.ShouldWriteTags(mode, commit.NewDownload) &&
-                    commit.BookFile.Edition?.Book?.MediaType == BookMediaType.Audiobook)
-                    .Select(commit => commit.BookFile.Edition.Book), _seriesBookLinkService, _logger);
+                var audioEditions = commits.Where(commit => AudioTagService.ShouldWriteTags(mode, commit.NewDownload) &&
+                    MediaFileExtensions.CanWriteAudioTags(Path.GetExtension(commit.BookFile.Path)))
+                    .Select(commit => commit.BookFile.Edition).Where(edition => edition != null).ToList();
+                AudioTagService.ReloadAudioEditionFiles(audioEditions, _mediaFileService, _logger);
+                AudioTagService.LoadSeries(audioEditions.Select(edition => edition.Book).Where(book => book?.MediaType == BookMediaType.Audiobook),
+                    _seriesBookLinkService, _logger);
             }
             catch (Exception ex)
             {
-                _logger.Warn(ex, "Unable to preload audio series after import; individual tag writes will report their outcomes");
+                _logger.Warn(ex, "Unable to preload audio metadata after import; individual tag writes will report their outcomes");
             }
             // Do this before any per-file events can queue another cover request. A failed
             // host is attempted once for the book, not once for each audio part.

@@ -93,7 +93,7 @@ namespace NzbDrone.Core.MediaFiles
             return (tags ?? new Dictionary<string, List<string>>(), durationSeconds);
         }
 
-        private Dictionary<string, string> BuildDesiredTagMap(BookFile trackfile, Dictionary<string, string> current, SeriesBookLink series, bool scrub, out string[] narrators)
+        private Dictionary<string, string> BuildDesiredTagMap(BookFile trackfile, Dictionary<string, string> current, SeriesBookLink series, bool scrub, bool useEditionTitle, out string[] narrators)
         {
             narrators = trackfile?.Edition?.NarratorNames?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToArray() ?? Array.Empty<string>();
             if (trackfile?.Edition == null)
@@ -120,8 +120,16 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var desired = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(edition.Title)) desired["TITLE"] = edition.Title;
-            if (!string.IsNullOrWhiteSpace(book.Title)) desired["ALBUM"] = book.Title;
+            if (!string.IsNullOrWhiteSpace(edition.Title)) desired["ALBUM"] = edition.Title;
+
+            if (useEditionTitle)
+            {
+                if (!string.IsNullOrWhiteSpace(edition.Title)) desired["TITLE"] = edition.Title;
+            }
+            else if (scrub && current.GetValueOrDefault("TITLE") is { Length: > 0 } title)
+            {
+                desired["TITLE"] = title;
+            }
             if (!string.IsNullOrWhiteSpace(author.Name)) desired["ARTIST"] = author.Name;
 
             // A confirmed header or unambiguous original membership supplies the
@@ -357,6 +365,7 @@ namespace NzbDrone.Core.MediaFiles
         {
             var batch = new TagBatch();
             var previews = new List<RetagBookFilePreview>();
+            EditionFileHydration.SetEditionBookFiles(files.Select(file => file.Edition), files);
             files = files.Where(x => MediaFileExtensions.CanWriteAudioTags(Path.GetExtension(x.Path)) && x.Edition != null).ToList();
             PreloadSeries(files.Select(file => file.Edition.Book));
             foreach (var file in files)
@@ -410,6 +419,23 @@ namespace NzbDrone.Core.MediaFiles
         internal static bool ShouldWriteTags(WriteAudioTagsType mode, bool newDownload) =>
             mode != WriteAudioTagsType.No && (mode != WriteAudioTagsType.NewFiles || newDownload);
 
+        internal static void ReloadAudioEditionFiles(List<Edition> editions, IMediaFileService service, Logger logger)
+        {
+            if (editions.Count == 0) return;
+            var timer = Stopwatch.StartNew();
+            // A committed upgrade may have replaced the files in the previously loaded list.
+            foreach (var edition in editions) edition.BookFiles = null;
+            try
+            {
+                service.HydrateEditionBookFiles(editions);
+                logger.Debug("Loaded audio file membership for {0} tag targets in {1} ms", editions.Count, timer.ElapsedMilliseconds);
+            }
+            catch (Exception ex)
+            {
+                logger.Warn(ex, "Unable to load linked audio files. Keeping existing file titles.");
+            }
+        }
+
         private void LoadSeries(IEnumerable<Book> books) => LoadSeries(books, _seriesBookLinkService, _logger);
 
         private void PreloadSeries(IEnumerable<Book> books)
@@ -438,6 +464,7 @@ namespace NzbDrone.Core.MediaFiles
         public TagBatch RetagFiles(RetagFilesCommand message, List<BookFile> files, TagBatch batch)
         {
             files = RetagMediaScope.Select(files, BookMediaType.Audiobook, batch).ToList();
+            ReloadAudioEditionFiles(files.Select(file => file.Edition).ToList(), _mediaFileService, _logger);
             _logger.ProgressInfo("Re-tagging {0} audio files", files.Count);
             RetagBatch(files, batch);
             LogComparisons("Retag files", batch);
@@ -449,6 +476,7 @@ namespace NzbDrone.Core.MediaFiles
             RetagMediaScope.ForEachAuthor(authors, _mediaFileService, BookMediaType.Audiobook, batch, files =>
             {
                 _logger.ProgressInfo("Re-tagging {0} audio files for {1}", files.Count, batch.CurrentAuthor);
+                EditionFileHydration.SetEditionBookFiles(files.Select(file => file.Edition), files);
                 RetagBatch(files, batch);
             });
 
@@ -642,8 +670,8 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var series = BookSeries.SelectForAudioTags(trackfile.Edition?.Book);
-            var current = ReadWritableTagMap(file, scrub, out var conflict, out var restoredTotals);
-            var desired = BuildDesiredTagMap(trackfile, current, series, scrub, out var narrators);
+            var current = ReadWritableTagMap(file, trackfile, scrub, out var useEditionTitle, out var conflict, out var restoredTotals);
+            var desired = BuildDesiredTagMap(trackfile, current, series, scrub, useEditionTitle, out var narrators);
             var diff = ComputeDiff(current, desired);
             // An empty map signals an incomplete edition/book/author graph; never scrub it.
             if (desired.Count == 0) return (desired, diff, narrators, conflict, restoredTotals, false, default);
@@ -799,12 +827,18 @@ namespace NzbDrone.Core.MediaFiles
             return contents.OrderBy(value => value, StringComparer.Ordinal).ToArray();
         }
 
-        private static Dictionary<string, string> ReadWritableTagMap(TagLib.File file, bool scrub, out string conflict, out int restoredTotals)
+        private static Dictionary<string, string> ReadWritableTagMap(TagLib.File file, BookFile trackfile, bool scrub, out bool useEditionTitle, out string conflict, out int restoredTotals)
         {
             conflict = null;
             restoredTotals = 0;
             var current = WritableFields.ToDictionary(field => field.Key, field => field.Read(file), StringComparer.OrdinalIgnoreCase);
-            if (scrub && (file.Tag.TrackCount == 0 || file.Tag.DiscCount == 0))
+            // The first imported part can be the only linked file while its tags still identify a set.
+            var edition = trackfile.Edition;
+            var audioFiles = edition?.BookFiles?.Where(f => !MediaFileExtensions.TextExtensions.Contains(Path.GetExtension(f.Path))).Take(2).ToArray();
+            useEditionTitle = audioFiles is { Length: 1 } && audioFiles[0].Id == trackfile.Id &&
+                file.Tag.Track <= 1 && file.Tag.TrackCount <= 1 && file.Tag.Disc <= 1 && file.Tag.DiscCount <= 1;
+            var titleWouldChange = useEditionTitle && !string.IsNullOrWhiteSpace(edition.Title) && current["TITLE"] != edition.Title;
+            if ((scrub || titleWouldChange) && (file.Tag.TrackCount == 0 || file.Tag.DiscCount == 0))
             {
                 // Reuse the scanner's existing interpretation, not another raw-field list or file read.
                 var stored = TagExtraction.TagLibSharpExtractor.ExtractTags(file);
@@ -814,6 +848,8 @@ namespace NzbDrone.Core.MediaFiles
                     if (current[field] != "0" || !stored.TryGetValue(canonical, out var values)) continue;
                     var numbers = values.Select(value => uint.TryParse(value, out var number) ? number : 0u)
                         .Where(number => number > 0).Distinct().Take(2).ToArray();
+                    if (numbers.Any(number => number > 1)) useEditionTitle = false;
+                    if (!scrub) continue;
                     if (numbers.Length > 1)
                     {
                         conflict = $"Conflicting stored numbering: {canonical} {string.Join(" vs ", numbers)}; refusing to discard or guess a total";

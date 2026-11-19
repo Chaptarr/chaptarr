@@ -63,7 +63,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_service.GetRetagPreviewsByBook(2), Is.Empty);
             file.Edition.Title = "Corrected title";
             var preview = _service.GetRetagPreviewsByBook(2).Single();
-            Assert.That(preview.Changes.Keys, Is.EquivalentTo(new[] { "TITLE", "ASIN", "ISBN", "COVER" }));
+            Assert.That(preview.Changes.Keys, Is.EquivalentTo(new[] { "TITLE", "ALBUM", "ASIN", "ISBN", "COVER" }));
             _events.Clear();
             _service.WriteTags(file, false);
             Assert.That(_events.Single().Diff.Keys, Is.EquivalentTo(preview.Changes.Keys));
@@ -151,7 +151,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 audio.Tag.Clear();
                 audio.Tag.Title = file.Edition.Title;
-                audio.Tag.Album = file.Edition.Book.Title;
+                audio.Tag.Album = file.Edition.Title;
                 audio.Tag.Performers = new[] { file.Author.Name };
                 audio.Tag.Composers = new[] { "First narrator", "Second narrator" };
                 audio.Tag.Year = 2024;

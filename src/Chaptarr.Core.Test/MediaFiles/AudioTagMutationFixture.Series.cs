@@ -328,7 +328,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(StoredSeries(file.Path, "SERIES-PART"), Is.EqualTo("2.5–3"));
             using (var tags = TagLib.File.Create(file.Path))
             {
-                Assert.That(tags.Tag.Album, Is.EqualTo("Fixture book"));
+                Assert.That(tags.Tag.Album, Is.EqualTo("Fixture title"));
                 Assert.That(tags.Tag.Track, Is.EqualTo(23));
                 Assert.That(tags.Tag.TrackCount, Is.EqualTo(45));
             }

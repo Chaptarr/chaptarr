@@ -33,7 +33,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                 composers = audio.Tag.Composers;
             }
             file.Edition.Title = null;
-            file.Edition.Book.Title = null;
             file.Author.Name = null;
             file.Edition.ReleaseDate = null;
             file.Edition.Publisher = null;
@@ -46,8 +45,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 Assert.Multiple(() =>
                 {
-                    Assert.That(audio.Tag.Title ?? string.Empty, Is.EqualTo(scrub ? string.Empty : "Fixture title"));
-                    Assert.That(audio.Tag.Album ?? string.Empty, Is.EqualTo(scrub ? string.Empty : "Fixture book"));
+                    // Track 3 of 14 identifies a part, so its own (absent) title is kept in both modes.
+                    Assert.That(audio.Tag.Title ?? string.Empty, Is.Empty);
+                    Assert.That(audio.Tag.Album ?? string.Empty, Is.EqualTo(scrub ? string.Empty : "Fixture title"));
                     Assert.That(audio.Tag.Performers, Is.EqualTo(scrub ? Array.Empty<string>() : performers));
                     Assert.That(audio.Tag.Composers, Is.EqualTo(scrub ? Array.Empty<string>() : composers));
                     Assert.That(audio.Tag.Year, Is.EqualTo(scrub ? 0 : 2019));

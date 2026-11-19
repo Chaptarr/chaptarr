@@ -104,7 +104,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 NarratorNames = new List<string> { "First narrator", "Second narrator" },
                 ReleaseDate = editionYear == 0 ? null : new DateTime(editionYear, 1, 1)
             };
-            var bookFile = new BookFile { Id = 4, Path = path, Author = author, Edition = edition };
+            var bookFile = new BookFile { Id = 4, Path = path, Author = author, Edition = edition, EditionId = edition.Id };
             edition.BookFiles = new List<BookFile> { bookFile };
             BookFileRetaggedEvent retagged = null;
 

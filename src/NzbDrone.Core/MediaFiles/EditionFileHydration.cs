@@ -17,19 +17,23 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var bookIds = missingBookFiles.Select(e => e.BookId).Distinct().ToList();
-            var filesByEditionId = (mediaFileService.GetFilesByBooks(bookIds) ?? new List<BookFile>())
+            SetEditionBookFiles(missingBookFiles, mediaFileService.GetFilesByBooks(bookIds) ?? new List<BookFile>());
+            return safeEditions;
+        }
+
+        internal static void SetEditionBookFiles(IEnumerable<Edition> editions, IEnumerable<BookFile> files)
+        {
+            var filesByEditionId = files
                 .Where(file => file != null && file.EditionId > 0)
                 .GroupBy(file => file.EditionId)
                 .ToDictionary(group => group.Key, group => group.ToList());
 
-            foreach (var edition in missingBookFiles)
+            foreach (var edition in editions)
             {
                 edition.BookFiles = filesByEditionId.TryGetValue(edition.Id, out var editionFiles)
                     ? editionFiles
                     : new List<BookFile>();
             }
-
-            return safeEditions;
         }
     }
 }

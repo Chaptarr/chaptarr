@@ -72,6 +72,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private Func<WriteAudioTagsType> _readMode;
         private Func<List<int>, List<SeriesBookLink>> _seriesRead;
         private int _queries;
+        private bool _fileReadFails;
         private int _updates;
         private int _guards;
         private static readonly string[] TagFormats = { ".mp3", ".m4b", ".flac", ".ogg", ".opus", ".wma", ".wv" };
@@ -102,6 +103,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             _mode = WriteAudioTagsType.Sync;
             _readMode = () => _mode;
             _queries = _updates = _guards = 0;
+            _fileReadFails = false;
             _prepare = null;
             _beforeUpdate = null;
             _beforeAuthorRead = null;
@@ -127,7 +129,12 @@ namespace Chaptarr.Core.Test.MediaFiles
             _config = config;
             var media = Proxy<IMediaFileService>((m, args) =>
             {
-                if (m.Name == "GetFilesByBooks") { _queries++; return _files.ToList(); }
+                if (m.Name == "GetFilesByBooks")
+                {
+                    _queries++;
+                    if (_fileReadFails) throw new IOException("Edition lookup unavailable");
+                    return _files.ToList();
+                }
                 if (m.Name == "Update") { _beforeUpdate?.Invoke(); _updates++; return _files[0]; }
                 if (m.Name == "GetFilesByAuthor") { _beforeAuthorRead?.Invoke((int)args[0]); return _files.Where(f => f.Author.Id == (int)args[0]).ToList(); }
                 return _files.ToList();
@@ -180,8 +187,207 @@ namespace Chaptarr.Core.Test.MediaFiles
             var book = new Book { Id = 2, Author = author, Title = "Fixture book", MediaType = BookMediaType.Audiobook, SeriesLinks = new List<SeriesBookLink>() };
             var edition = new Edition { Id = 3, BookId = 2, Book = book, Title = "Fixture title", Publisher = "Fixture publisher", NarratorNames = new List<string> { " First narrator ", "", "Second narrator" }, ReleaseDate = new DateTime(2024, 1, 1) };
             var file = new BookFile { Id = _files.Count + 1, EditionId = 3, Edition = edition, Author = author, Path = path };
+            edition.BookFiles = new List<BookFile> { file };
             _files.Add(file);
             return file;
+        }
+
+        [TestCase(0u, 0u)]
+        [TestCase(1u, 0u)]
+        [TestCase(1u, 1u)]
+        public void single_file_preview_and_write_take_album_and_title_from_its_matched_edition(uint track, uint total)
+        {
+            var file = Add(".m4b", track: track, count: total);
+            file.Part = 3;
+            file.Edition.Book.Title = "Harry Potter och Hemligheternas kammare: Harry Potter-serien 2";
+            file.Edition.Title = "Harry Potter and the Chamber of Secrets (Narrated by Stephen Fry)";
+            var preview = _service.GetRetagPreviewsByBook(file.Edition.BookId).Single();
+            Assert.That(preview.Changes["ALBUM"].Item2, Is.EqualTo(file.Edition.Title));
+            Assert.That(preview.Changes["TITLE"].Item2, Is.EqualTo(file.Edition.Title));
+            RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } });
+            using var audio = TagLib.File.Create(file.Path);
+            Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
+            Assert.That(audio.Tag.Title, Is.EqualTo(file.Edition.Title));
+            Assert.That(_service.GetRetagPreviewsByBook(file.Edition.BookId), Is.Empty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void first_imported_part_keeps_its_title_when_its_own_tags_identify_a_set(bool scrub)
+        {
+            _scrub = scrub;
+            _mode = WriteAudioTagsType.NewFiles;
+            var file = Add(".mp3", track: 1, count: 8);
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "CD 01";
+                source.Save();
+            }
+            Assert.That(_service.GetRetagPreviewsByBook(file.Edition.BookId).Single().Changes.ContainsKey("TITLE"), Is.False);
+            Assert.That(TagCommittedFiles(), Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Title, Is.EqualTo("CD 01"));
+            Assert.That(saved.Tag.Album, Is.EqualTo(file.Edition.Title));
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void a_lone_disc_keeps_its_title_with_a_native_or_scanner_recognized_total(bool scrub, bool native)
+        {
+            _scrub = scrub;
+            var file = Add(native ? ".mp3" : ".flac");
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "CD 01";
+                source.Tag.Disc = 1;
+                if (native) source.Tag.DiscCount = 8;
+                else ((TagLib.Ogg.XiphComment)source.GetTag(TagLib.TagTypes.Xiph)).SetField("TOTALDISCS", "8");
+                source.Save();
+            }
+            _service.SyncTags(new List<Edition> { file.Edition });
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Title, Is.EqualTo("CD 01"));
+            Assert.That(saved.Tag.Album, Is.EqualTo(file.Edition.Title));
+        }
+
+        [TestCase(7u, 0u, "Sharp Objects - Part 7", false)]
+        [TestCase(7u, 0u, "Sharp Objects - Part 7", true)]
+        [TestCase(6u, 0u, "Dark King 6-7", false)]
+        [TestCase(6u, 0u, "Dark King 6-7", true)]
+        [TestCase(1u, 2u, "Disc 2", false)]
+        [TestCase(1u, 2u, "Disc 2", true)]
+        public void lone_part_with_native_number_above_one_keeps_its_title_without_totals(uint track, uint disc, string title, bool scrub)
+        {
+            _scrub = scrub;
+            var file = Add(".mp3", track: track);
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Disc = disc;
+                source.Tag.Title = title;
+                source.Save();
+            }
+
+            var preview = _service.GetRetagPreviewsByBook(file.Edition.BookId).Single();
+            Assert.That(TagCommittedFiles(), Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.Multiple(() =>
+            {
+                Assert.That(saved.Tag.Title, Is.EqualTo(title));
+                Assert.That(saved.Tag.Album, Is.EqualTo(file.Edition.Title));
+                Assert.That(preview.Changes.ContainsKey("TITLE"), Is.False);
+                Assert.That(preview.Changes["ALBUM"].Item2, Is.EqualTo(saved.Tag.Album));
+            });
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void import_and_sync_preserve_each_part_title_without_numbering(bool import, bool scrub)
+        {
+            _scrub = scrub;
+            var titles = new[] { "CD 01", "CD 02", "CD 03" };
+            foreach (var title in titles)
+            {
+                var file = Add();
+                using var source = TagLib.File.Create(file.Path);
+                source.Tag.Title = title;
+                source.Save();
+            }
+            if (import)
+            {
+                _mode = WriteAudioTagsType.NewFiles;
+                Assert.That(TagCommittedFiles(), Is.EqualTo(3));
+            }
+            else
+            {
+                var edition = _files[0].Edition;
+                edition.BookFiles = null;
+                _service.SyncTags(new List<Edition> { edition });
+            }
+            Assert.That(_queries, Is.EqualTo(1));
+            for (var i = 0; i < titles.Length; i++)
+            {
+                using var saved = TagLib.File.Create(_files[i].Path);
+                Assert.That(saved.Tag.Title, Is.EqualTo(titles[i]));
+                Assert.That(saved.Tag.Album, Is.EqualTo(_files[i].Edition.Title));
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void multipart_titles_survive_selected_and_whole_edition_retags_including_an_absent_title(bool scrub)
+        {
+            _scrub = scrub;
+            var labels = new[] { "CD 01", "CD 02", null, "CD 04" };
+            var files = labels.Select(label =>
+            {
+                var file = Add();
+                using var audio = TagLib.File.Create(file.Path);
+                audio.Tag.Title = label;
+                audio.Tag.Comment = "Source comment";
+                audio.Save();
+                return file;
+            }).ToArray();
+
+            var preview = _service.GetRetagPreviewsByBook(files[0].Edition.BookId);
+            Assert.That(preview, Has.Count.EqualTo(4));
+            Assert.That(preview.All(row => !row.Changes.ContainsKey("TITLE")), Is.True);
+            var selected = RetagFiles(new RetagFilesCommand { Files = new List<int> { files[3].Id } });
+            Assert.That(selected.Written, Is.EqualTo(1));
+            using (var fourth = TagLib.File.Create(files[3].Path))
+                Assert.That(fourth.Tag.Title, Is.EqualTo("CD 04"));
+
+            var command = new RetagAuthorCommand { AuthorIds = new List<int> { 1 } };
+            Assert.That(RetagAuthors(command).Written, Is.EqualTo(3));
+            for (var i = 0; i < files.Length; i++)
+            {
+                using var audio = TagLib.File.Create(files[i].Path);
+                Assert.That(audio.Tag.Title, Is.EqualTo(labels[i]));
+                Assert.That(audio.Tag.Album, Is.EqualTo(files[i].Edition.Title));
+                Assert.That(audio.Tag.Comment, scrub ? Is.Null.Or.Empty : Is.EqualTo("Source comment"));
+            }
+            Assert.That(RetagAuthors(command).Written, Is.Zero);
+            Assert.That(_service.GetRetagPreviewsByBook(files[0].Edition.BookId), Is.Empty);
+        }
+
+        [Test]
+        public void failed_membership_read_preserves_the_title_but_still_writes_the_album_through_scrub()
+        {
+            var file = Add();
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "CD 01";
+                source.Save();
+            }
+            _scrub = true;
+            _fileReadFails = true;
+            var result = RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } });
+            Assert.That(result.Written, Is.EqualTo(1));
+            Assert.That(_queries, Is.EqualTo(1));
+            using var audio = TagLib.File.Create(file.Path);
+            Assert.That(audio.Tag.Title, Is.EqualTo("CD 01"));
+            Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
+            Assert.That(_warnings.Logs, Has.One.Contains("Keeping existing file titles"));
+        }
+
+        [TestCase(".mka", "CD 01")]
+        [TestCase(".epub", "Fixture title")]
+        public void selected_audio_file_counts_a_linked_audio_part_even_if_it_cannot_be_retagged(string siblingExtension, string expectedTitle)
+        {
+            var file = Add();
+            var sibling = Add();
+            sibling.Path = Path.ChangeExtension(sibling.Path, siblingExtension);
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "CD 01";
+                source.Save();
+            }
+            _service.RetagFiles(new RetagFilesCommand(), new List<BookFile> { file }, new TagBatch());
+            using var audio = TagLib.File.Create(file.Path);
+            Assert.That(audio.Tag.Title, Is.EqualTo(expectedTitle));
         }
 
         public static IEnumerable<TestCaseData> FormatCases()
@@ -400,7 +606,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
         [TestCase(false)]
         [TestCase(true)]
-        public void unknown_parts_keep_existing_tracks_without_loading_file_counts(bool scrub)
+        public void unknown_parts_keep_existing_tracks_across_preview_and_selected_retag(bool scrub)
         {
             _scrub = scrub;
             var files = new[] { Add(track: 1, count: 3), Add(track: 2, count: 3), Add(track: 3, count: 3) };
@@ -414,7 +620,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(audio.Tag.Track, Is.EqualTo(i + 1));
                 Assert.That(audio.Tag.TrackCount, Is.EqualTo(3));
             }
-            Assert.That(_queries, Is.Zero);
+            Assert.That(_queries, Is.EqualTo(1), "Selected IDs require one complete edition lookup");
         }
 
         public static IEnumerable<TestCaseData> PreservedTrackCases()
@@ -440,7 +646,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             using (var audio = TagLib.File.Create(file.Path))
             {
                 audio.Tag.Title = file.Edition.Title;
-                audio.Tag.Album = file.Edition.Book.Title;
+                audio.Tag.Album = file.Edition.Title;
                 audio.Tag.Performers = new[] { file.Author.Name };
                 audio.Tag.Composers = new[] { "First narrator", "Second narrator" };
                 audio.Tag.Year = 2024;
@@ -463,7 +669,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(File.ReadAllBytes(seed), Is.EqualTo(before));
                 Assert.That(_disk.GetFileLinkCount(file.Path), Is.EqualTo(2));
                 Assert.That(_guards, Is.Zero);
-                Assert.That(_queries, Is.Zero);
+                Assert.That(_queries, Is.EqualTo(1));
                 Assert.That(_events, Is.Empty);
             });
         }
@@ -481,7 +687,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 Assert.That(audio.Tag.Track, Is.EqualTo(track));
                 Assert.That(audio.Tag.TrackCount, Is.EqualTo(total));
-                Assert.That(audio.Tag.Title, Is.EqualTo(file.Edition.Title));
+                Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
+                Assert.That(audio.Tag.Title ?? string.Empty, Is.EqualTo(track > 1 || total > 1 ? string.Empty : file.Edition.Title));
                 Assert.That(_events, Has.Count.EqualTo(1));
             });
         }
@@ -501,6 +708,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var file = Add(extension, track: 3, count: genericTotal);
             using (var audio = TagLib.File.Create(file.Path))
             {
+                audio.Tag.Title = "Part title";
                 audio.Tag.Disc = 2;
                 audio.Tag.DiscCount = genericDiscTotal;
                 var xiph = (TagLib.Ogg.XiphComment)audio.GetTag(TagLib.TagTypes.Xiph);
@@ -519,7 +727,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 var expected = genericTotal > 0 ? genericTotal : storedTotal;
                 Assert.That((updated.Tag.Track, updated.Tag.TrackCount, updated.Tag.Disc, updated.Tag.DiscCount), Is.EqualTo((3u, expected, 2u, genericDiscTotal > 0 ? genericDiscTotal : storedTotal)));
-                Assert.That(updated.Tag.Title, Is.EqualTo(file.Edition.Title));
+                Assert.That(updated.Tag.Title, Is.EqualTo("Part title"));
+                Assert.That(updated.Tag.Album, Is.EqualTo(file.Edition.Title));
             }
             Assert.That(File.ReadAllBytes(seed), Is.EqualTo(original));
             _service.WriteTags(file, false);
@@ -781,6 +990,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             var bad = Add();
             var good = Add();
+            bad.Edition.BookFiles = null;
             File.WriteAllText(bad.Path, "invalid audio");
             if (route == "Preview")
             {
@@ -792,7 +1002,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             else if (route == "Sync") _service.SyncTags(new List<Edition> { bad.Edition });
             else if (route == "RetagFiles") RetagFiles(new RetagFilesCommand { Files = _files.Select(f => f.Id).ToList() });
             else RetagAuthors(new RetagAuthorCommand { AuthorIds = new List<int> { 1 } });
-            Assert.That(_queries, Is.EqualTo(route == "Sync" ? 1 : 0));
+            Assert.That(_queries, Is.EqualTo(route is "Sync" or "RetagFiles" ? 1 : 0));
             Assert.That(_warnings.Logs, Has.Count.EqualTo(route == "Sync" ? 2 : 1));
             Assert.That(_warnings.Logs[0], Does.Contain(bad.Path).And.Contain(route == "Preview" ? "preview audio tags" : "read audio tags"));
             if (route == "Sync") Assert.That(_warnings.Logs[1], Does.Match(@"^Warn: Audio tags Sync: 1 read, 0 skipped, 1 failed, 0 separated, 1 written in \d+ ms, 0 stored totals preserved through scrub, 0 incomplete$"));
@@ -813,6 +1023,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             bad.Path = Path.Combine(_directory, "linked.mp3");
             SymbolicLinkTest.CreateFile(bad.Path, target);
             var good = Add();
+            bad.Edition.BookFiles = null;
             TagBatch batch = null;
             if (route == "Sync") _service.SyncTags(new List<Edition> { bad.Edition });
             else if (route == "RetagFiles") batch = RetagFiles(new RetagFilesCommand { Files = _files.Select(f => f.Id).ToList() });
@@ -887,7 +1098,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             _service.WriteTags(file, false);
             Assert.That(_events.Select(e => e.BookFile.Path), Is.EqualTo(new[] { file.Path }));
             using var audio = TagLib.File.Create(originalPath);
-            Assert.That(audio.Tag.Album, Is.EqualTo("Fixture book"));
+            Assert.That(audio.Tag.Album, Is.EqualTo("Fixture title"));
             Assert.That(_warnings.Logs, Is.Empty);
         }
 
@@ -1155,18 +1366,18 @@ namespace Chaptarr.Core.Test.MediaFiles
 
         [TestCase(WriteAudioTagsType.No, 0)]
         [TestCase(WriteAudioTagsType.NewFiles, 40)]
-        public void committed_batch_must_not_load_file_counts(WriteAudioTagsType mode, int written)
+        public void committed_batch_loads_current_membership_once_only_when_writing(WriteAudioTagsType mode, int written)
         {
             _mode = mode;
             for (var i = 0; i < 40; i++) Add(track: (uint)i + 1, count: 45);
             Assert.That(TagCommittedFiles(), Is.EqualTo(40));
-            Assert.That(_queries, Is.Zero);
+            Assert.That(_queries, Is.EqualTo(written > 0 ? 1 : 0));
             Assert.That(_events, Has.Count.EqualTo(written));
             foreach (var file in _files)
             {
                 using var audio = TagLib.File.Create(file.Path);
                 Assert.That(audio.Tag.TrackCount, Is.EqualTo(45));
-                Assert.That(file.Edition.BookFiles, Is.Null);
+                Assert.That(file.Edition.BookFiles, Has.Count.EqualTo(written > 0 ? 40 : 1));
             }
             Assert.That(_warnings.Logs, Is.Empty);
         }
@@ -1175,21 +1386,27 @@ namespace Chaptarr.Core.Test.MediaFiles
         [TestCase(true, 1u, 7u)]
         [TestCase(true, 0u, 7u)]
         [TestCase(true, 0u, 0u)]
-        public void committed_upgrade_preserves_numbering_without_reloading_stale_file_lists(bool scrub, uint track, uint total)
+        [TestCase(true, 1u, 1u)]
+        public void committed_upgrade_uses_final_layout_for_title_and_preserves_numbering(bool scrub, uint track, uint total)
         {
             _mode = WriteAudioTagsType.NewFiles;
             _scrub = scrub;
             var upgraded = Add(".m4b", track: track, count: total);
+            using (var source = TagLib.File.Create(upgraded.Path))
+            {
+                source.Tag.Title = "Source title";
+                source.Save();
+            }
             upgraded.Edition.BookFiles = Enumerable.Range(1, 12)
                 .Select(part => new BookFile { Part = part, EditionId = upgraded.EditionId }).ToList();
-            var stale = upgraded.Edition.BookFiles;
             Assert.That(TagCommittedFiles(), Is.EqualTo(1));
             using var audio = TagLib.File.Create(upgraded.Path);
             Assert.That(audio.Tag.Track, Is.EqualTo(track));
             Assert.That(audio.Tag.TrackCount, Is.EqualTo(total));
-            Assert.That(audio.Tag.Title, Is.EqualTo(upgraded.Edition.Title));
-            Assert.That(_queries, Is.Zero);
-            Assert.That(upgraded.Edition.BookFiles, Is.SameAs(stale));
+            Assert.That(audio.Tag.Title, Is.EqualTo(total > 1 ? "Source title" : upgraded.Edition.Title));
+            Assert.That(audio.Tag.Album, Is.EqualTo(upgraded.Edition.Title));
+            Assert.That(_queries, Is.EqualTo(1));
+            Assert.That(upgraded.Edition.BookFiles.Single(), Is.SameAs(upgraded));
             Assert.That(_events, Has.Count.EqualTo(1));
             Assert.That(_warnings.Logs, Is.Empty);
         }
