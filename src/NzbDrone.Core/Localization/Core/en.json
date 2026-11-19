@@ -2288,7 +2288,7 @@
   "WriteTagsAll": "All files; initial import only",
   "WriteTagsNew": "For new downloads only",
   "WriteTagsNo": "Never",
-  "WriteTagsSync": "All files; keep in sync with Goodreads",
+  "WriteTagsSync": "All files; keep in sync with matched or selected metadata",
   "Year": "Year",
   "Yes": "Yes",
   "YesCancel": "Yes, Cancel",
