@@ -1,4 +1,6 @@
+using System;
 using Dapper;
+using NLog;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Migration.Framework;
 
@@ -12,11 +14,15 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
     // transaction, so we skip non-Postgres backends and use a plain connection.
     public class VacuumFtsIndexTables : IHousekeepingTask
     {
-        private readonly IMainDatabase _database;
+        private static readonly string[] _tables = { "Editions", "Authors", "Books" };
 
-        public VacuumFtsIndexTables(IMainDatabase database)
+        private readonly IMainDatabase _database;
+        private readonly Logger _logger;
+
+        public VacuumFtsIndexTables(IMainDatabase database, Logger logger)
         {
             _database = database;
+            _logger = logger;
         }
 
         public void Clean()
@@ -30,9 +36,18 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
 
             // VACUUM cannot run inside a transaction block; execute each
             // statement on its own without wrapping in BeginTransaction().
-            connection.Execute(@"VACUUM ANALYZE ""Editions"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
-            connection.Execute(@"VACUUM ANALYZE ""Authors"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
-            connection.Execute(@"VACUUM ANALYZE ""Books"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
+            // Each table is isolated so a timeout on one does not skip the rest.
+            foreach (var table in _tables)
+            {
+                try
+                {
+                    connection.Execute($@"VACUUM ANALYZE ""{table}"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warn(ex, "VACUUM ANALYZE on {0} failed; skipping to next table", table);
+                }
+            }
         }
     }
 }
