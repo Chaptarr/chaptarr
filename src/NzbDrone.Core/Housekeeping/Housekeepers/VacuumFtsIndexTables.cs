@@ -1,5 +1,6 @@
 using Dapper;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Datastore.Migration.Framework;
 
 namespace NzbDrone.Core.Housekeeping.Housekeepers
 {
@@ -29,9 +30,9 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
 
             // VACUUM cannot run inside a transaction block; execute each
             // statement on its own without wrapping in BeginTransaction().
-            connection.Execute(@"VACUUM ANALYZE ""Editions"";");
-            connection.Execute(@"VACUUM ANALYZE ""Authors"";");
-            connection.Execute(@"VACUUM ANALYZE ""Books"";");
+            connection.Execute(@"VACUUM ANALYZE ""Editions"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
+            connection.Execute(@"VACUUM ANALYZE ""Authors"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
+            connection.Execute(@"VACUUM ANALYZE ""Books"";", commandTimeout: MigrationController.CommandTimeoutSeconds);
         }
     }
 }
