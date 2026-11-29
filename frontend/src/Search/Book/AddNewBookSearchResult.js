@@ -11,6 +11,7 @@ import Link from 'Components/Link/Link';
 import { icons, sizes } from 'Helpers/Props';
 import dimensions from 'Styles/Variables/dimensions';
 import fonts from 'Styles/Variables/fonts';
+import getUniqueElementId from 'Utilities/getUniqueElementId';
 import stripHtml from 'Utilities/String/stripHtml';
 import translate from 'Utilities/String/translate';
 import AddNewBookModal from './AddNewBookModal';
@@ -68,6 +69,7 @@ class AddNewBookSearchResult extends Component {
 
   constructor(props, context) {
     super(props, context);
+    this.resultActionId = getUniqueElementId();
 
     this.state = {
       isNewAddBookModalOpen: false,
@@ -127,6 +129,7 @@ class AddNewBookSearchResult extends Component {
 
     return {
       initialMediaType: mediaType,
+      focusReturnId: mediaType ? `${this.resultActionId}-${mediaType}` : this.resultActionId,
       foreignBookId,
       authorId: author.id,
       foreignAuthorId: author.foreignAuthorId,
@@ -216,6 +219,9 @@ class AddNewBookSearchResult extends Component {
       <div className={styles.searchResult}>
         <Link
           className={styles.underlay}
+          id={this.resultActionId}
+          aria-label={linkProps.isDisabled ? undefined : translate(linkProps.to ? 'ViewSearchBook' : 'AddSearchBook', { name: title })}
+          aria-hidden={linkProps.isDisabled ? true : undefined}
           {...linkProps}
         />
 
@@ -246,6 +252,7 @@ class AddNewBookSearchResult extends Component {
               <div className={styles.icons}>
                 <BookFormatActions
                   title={title}
+                  actionIdPrefix={this.resultActionId}
                   localAudiobookBooks={audiobookInstances}
                   localEbookBooks={ebookInstances}
                   canAdd={canAdd}
@@ -268,6 +275,7 @@ class AddNewBookSearchResult extends Component {
                   preferredLink ?
                     <Link
                       className={styles.mbLink}
+                      aria-label={translate('SearchResultProviderLink', { name: title, provider: preferredLink.name })}
                       to={preferredLink.url}
                       onPress={this.onMBLinkPress}
                     >

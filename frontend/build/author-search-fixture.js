@@ -21,6 +21,7 @@ import SignalRConnector from 'Components/SignalRConnector';
 import FilterWarning from 'InteractiveSearch/FilterWarning';
 import InteractiveSearchRow from 'InteractiveSearch/InteractiveSearchRow';
 import InteractiveSearchTable from 'InteractiveSearch/InteractiveSearchTable';
+import AddNewItem from 'Search/AddNewItem';
 import AddNewAuthorModal from 'Search/Author/AddNewAuthorModal';
 import AddNewAuthorSearchResultConnector from 'Search/Author/AddNewAuthorSearchResultConnector';
 import AddNewBookSearchResultConnector from 'Search/Book/AddNewBookSearchResultConnector';
@@ -46,6 +47,41 @@ const Index = AuthorIndexItemConnector.WrappedComponent;
 const SignalR = SignalRConnector.WrappedComponent;
 const noop = () => {};
 let fixtureStore = null;
+
+function AddNewKeyboardFixture({ store, results }) {
+  const [items, setItems] = useState([]);
+  const [isFetching, setIsFetching] = useState(false);
+  const onSearchChange = (term) => {
+    setIsFetching(true);
+    window.requestAnimationFrame(() => {
+      const query = term.trim().toLowerCase();
+      const matches = results.filter((item) => (
+        item.author?.authorName || item.book?.title || item.series?.title || ''
+      ).toLowerCase().includes(query));
+      store.dispatch(set({ section: 'search', items: matches }));
+      setItems(matches);
+      setIsFetching(false);
+    });
+  };
+
+  return (
+    <AddNewItem
+      items={items}
+      isFetching={isFetching}
+      isAdding={false}
+      hasExistingAuthors={true}
+      isHardcoverConfigured={true}
+      onSearchChange={onSearchChange}
+      onSearchSubmit={noop}
+      onClearSearch={() => setItems([])}
+    />
+  );
+}
+
+AddNewKeyboardFixture.propTypes = {
+  store: PropTypes.object.isRequired,
+  results: PropTypes.arrayOf(PropTypes.object).isRequired
+};
 
 function SearchAction({ onSearchPress }) {
   return <button onClick={onSearchPress}>{'Search monitored'}</button>;
@@ -407,6 +443,19 @@ window.renderAddAuthorFixture = async(mediaType, family = 'author', capturedResu
   window.readAuthorEntryState = () => ({ authors: store.getState().authors, books: store.getState().books, search: store.getState().search, selectedMediaType: store.getState().app.selectedMediaType });
   window.updateAuthorEntryDefault = (value) => store.dispatch(set({ section: 'settings.ui', item: { ...store.getState().settings.ui.item, addNewDefaultMediaType: value } }));
   window.toggleAuthorSyncGate = (side, monitored) => store.dispatch(toggleAuthorMonitored({ authorId: options.existingAuthor.id, mediaType: side, monitored }));
+  if (family === 'add-new-keyboard') {
+    ReactDOM.render(
+      <Provider store={store}>
+        <Router history={history}>
+          <ApplyTheme>
+            <AddNewKeyboardFixture store={store} results={capturedResult} />
+            <MessagesConnector />
+          </ApplyTheme>
+        </Router>
+      </Provider>, document.getElementById('root')
+    );
+    return;
+  }
   window.updateAuthorSyncRoots = (changes) => {
     const items = store.getState().settings.rootFolders.items.map((root, index) => ({ ...root, ...changes[index] }));
     window.addAuthorFixture.roots = items;

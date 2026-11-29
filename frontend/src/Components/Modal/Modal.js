@@ -101,6 +101,14 @@ class Modal extends Component {
     removeFromOpenModals(this._modalId);
     window.removeEventListener('keydown', this.onKeyDown);
 
+    const { focusReturnId } = this.props;
+    if (focusReturnId) {
+      // Wait for the opener to be rendered again, including when Add becomes View.
+      requestAnimationFrame(() => {
+        document.getElementById(focusReturnId)?.focus();
+      });
+    }
+
     if (openModals.length === 0) {
       setScrollLock(false);
 
@@ -201,7 +209,7 @@ class Modal extends Component {
     }
 
     return ReactDOM.createPortal(
-      <FocusLock disabled={false}>
+      <FocusLock disabled={false} returnFocus={this.props.returnFocus}>
         <div
           className={styles.modalContainer}
         >
@@ -242,6 +250,8 @@ Modal.propTypes = {
   isOpen: PropTypes.bool.isRequired,
   closeOnBackgroundClick: PropTypes.bool.isRequired,
   onModalClose: PropTypes.func.isRequired,
+  returnFocus: PropTypes.bool,
+  focusReturnId: PropTypes.string,
   onEnterPress: PropTypes.func
 };
 

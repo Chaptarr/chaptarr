@@ -25,6 +25,14 @@ const specificBookMonitorOptions = [
   { key: 'specificBook', value: translate('OnlyThisBook') }
 ];
 
+function formatOptionLabel(mediaType, labelKey) {
+  if (mediaType !== 'audiobook' && mediaType !== 'ebook') {
+    return translate(labelKey);
+  }
+
+  return translate(mediaType === 'audiobook' ? 'AudiobookOptionLabel' : 'EbookOptionLabel', { label: translate(labelKey) });
+}
+
 class AddAuthorOptionsForm extends Component {
 
   //
@@ -134,6 +142,7 @@ class AddAuthorOptionsForm extends Component {
             <FormInputGroup
               type={inputTypes.CHECK}
               name={`${mediaType}MonitorThisBook`}
+              aria-label={translate('MonitorThisBook')}
               value={selectedMonitor?.value !== 'none'}
               onChange={({ value }) => onInputChange({ name: `${mediaType}Monitor`, value: value ? 'specificBook' : 'none' })}
             />
@@ -179,6 +188,7 @@ class AddAuthorOptionsForm extends Component {
             <FormInputGroup
               type={inputTypes.SELECT}
               name={`${mediaType}Monitor`}
+              aria-label={formatOptionLabel(mediaType, 'InitialBookMonitoring')}
               {...initial}
               values={shared && !initial.value ? [unresolvedOption, ...initialOptions] : initialOptions}
               value={initialValue}
@@ -198,6 +208,7 @@ class AddAuthorOptionsForm extends Component {
             <FormInputGroup
               type={inputTypes.SELECT}
               name={`${mediaType}MonitorNewItems`}
+              aria-label={formatOptionLabel(mediaType, 'MonitorNewBooks')}
               {...ongoing}
               values={shared && !ongoing.value ? [unresolvedOption, ...monitorNewItemsOptions] : monitorNewItemsOptions}
               value={shared ? ongoing.value : resolveMonitorNewItemsOptionValue(ongoing?.value, monitorNewItems?.value)}
@@ -217,6 +228,7 @@ class AddAuthorOptionsForm extends Component {
               <FormInputGroup
                 type={inputTypes.CHECK}
                 name="syncMonitoredAcrossFormats"
+                aria-label={translate('SyncMonitoredAudioEbooks')}
                 {...syncMonitoredAcrossFormats}
                 isDisabled={!canSyncMonitoredAcrossFormats}
                 helpText={canSyncMonitoredAcrossFormats ?
@@ -260,6 +272,7 @@ class AddAuthorOptionsForm extends Component {
                   <FormInputGroup
                     type={inputTypes.TEXT}
                     name="audiobookRootFolderPath_display"
+                    aria-label={translate('AudiobookRootFolder')}
                     value={audiobookRootFolderPath?.value || folder || ''}
                     helpText={translate('AddAuthorUsingExistingFolder')}
                     readOnly={true}
@@ -269,6 +282,7 @@ class AddAuthorOptionsForm extends Component {
                   <FormInputGroup
                     type={inputTypes.ROOT_FOLDER_SELECT}
                     name="audiobookRootFolderPath"
+                    aria-label={translate('AudiobookRootFolder')}
                     valueOptions={{
                       authorFolder: folder,
                       isWindows
@@ -299,6 +313,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.CHECK}
                   name="audiobookMonitored"
+                  aria-label={translate('MonitorAuthorAudiobooks')}
                   {...(audiobookMonitored || { value: true })}
                   value={audiobookMonitored?.value !== false}
                   onChange={onInputChange}
@@ -315,6 +330,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.QUALITY_PROFILE_SELECT}
                   name="audiobookQualityProfileId"
+                  aria-label={translate('AudiobookQualityProfile')}
                   helpText={translate('AudiobookQualityProfileHelpText')}
                   includeNone={false}
                   profileType="audiobook"
@@ -333,6 +349,7 @@ class AddAuthorOptionsForm extends Component {
                     <FormInputGroup
                       type={inputTypes.METADATA_PROFILE_SELECT}
                       name="audiobookMetadataProfileId"
+                      aria-label={translate('AudiobookMetadataProfile')}
                       helpText={translate('AudiobookMetadataProfileHelpText')}
                       includeNone={includeNoneMetadataProfile}
                       profileType="audiobook"
@@ -351,6 +368,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.TAG}
                   name="audiobookTags"
+                  aria-label={formatOptionLabel('audiobook', 'Tags')}
                   onChange={onInputChange}
                   {...(audiobookTags || tags)}
                 />
@@ -369,6 +387,7 @@ class AddAuthorOptionsForm extends Component {
                   <FormInputGroup
                     type={inputTypes.TEXT}
                     name="ebookRootFolderPath_display"
+                    aria-label={translate('EbookRootFolder')}
                     value={ebookRootFolderPath?.value || folder || ''}
                     helpText={translate('AddAuthorUsingExistingFolder')}
                     readOnly={true}
@@ -378,6 +397,7 @@ class AddAuthorOptionsForm extends Component {
                   <FormInputGroup
                     type={inputTypes.ROOT_FOLDER_SELECT}
                     name="ebookRootFolderPath"
+                    aria-label={translate('EbookRootFolder')}
                     valueOptions={{
                       authorFolder: folder,
                       isWindows
@@ -408,6 +428,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.CHECK}
                   name="ebookMonitored"
+                  aria-label={translate('MonitorAuthorEbooks')}
                   {...(ebookMonitored || { value: true })}
                   value={ebookMonitored?.value !== false}
                   onChange={onInputChange}
@@ -424,6 +445,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.QUALITY_PROFILE_SELECT}
                   name="ebookQualityProfileId"
+                  aria-label={translate('EbookQualityProfile')}
                   helpText={translate('EbookQualityProfileHelpText')}
                   includeNone={false}
                   profileType="ebook"
@@ -442,6 +464,7 @@ class AddAuthorOptionsForm extends Component {
                     <FormInputGroup
                       type={inputTypes.METADATA_PROFILE_SELECT}
                       name="ebookMetadataProfileId"
+                      aria-label={translate('EbookMetadataProfile')}
                       helpText={translate('EbookMetadataProfileHelpText')}
                       includeNone={includeNoneMetadataProfile}
                       profileType="ebook"
@@ -460,6 +483,7 @@ class AddAuthorOptionsForm extends Component {
                 <FormInputGroup
                   type={inputTypes.TAG}
                   name="ebookTags"
+                  aria-label={formatOptionLabel('ebook', 'Tags')}
                   onChange={onInputChange}
                   {...(ebookTags || tags)}
                 />

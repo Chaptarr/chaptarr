@@ -15,6 +15,71 @@ const checkAuthorSync = require('./author-sync-check.cjs');
 const checkCommandMessages = require('./command-message-check.cjs');
 
 const root = path.resolve(__dirname, '../..');
+async function checkAddNewKeyboard(page) {
+  const author = {
+    foreignAuthorId: 'hc:8000', authorName: 'Selected Search Writer', titleSlug: 'fixture-writer',
+    status: 'continuing', ratings: {}, images: [], folder: 'Fixture Writer', links: []
+  };
+  const book = {
+    foreignBookId: 'hc:8100', foreignAuthorId: 'hc:8000', title: 'Selected Search Book',
+    titleSlug: 'fixture-book', author, overview: '', ratings: {}, images: [], links: []
+  };
+  const series = {
+    foreignSeriesId: 'hc:8300', title: 'Selected Search Series', titleSlug: 'fixture-series',
+    description: '', workCount: 1, primaryWorkCount: 1, images: []
+  };
+  const search = page.getByRole('textbox', { name: 'Search by name or title' });
+
+  for (const [kind, name] of [['Author', author.authorName], ['Book', book.title], ['Series', series.title]]) {
+    await page.evaluate((results) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', results), [
+      { foreignId: author.foreignAuthorId, author }, { foreignId: book.foreignBookId, book }, { foreignId: series.foreignSeriesId, series }
+    ]);
+    await search.fill('Selected Search');
+    await page.getByText('3 results', { exact: true }).waitFor();
+    const triggerName = `Add ${kind.toLowerCase()} ${name}`;
+    const trigger = page.getByRole('button', { name: triggerName, exact: true });
+    await trigger.press('Enter');
+    const dialog = page.getByRole('dialog', { name: `Add New ${kind}: ${name}`, exact: true });
+    await dialog.waitFor();
+    const rootFolder = dialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true });
+    await rootFolder.press('ArrowDown');
+    assert.equal(await rootFolder.getAttribute('aria-expanded'), 'true');
+    await rootFolder.press('ArrowDown');
+    const activeId = await rootFolder.getAttribute('aria-activedescendant');
+    assert.ok(activeId);
+    assert.match(await dialog.getByRole('option').and(page.locator(`[id="${activeId}"]`)).innerText(), /Audio alternate/i);
+    await rootFolder.press('Escape');
+    assert.equal(await rootFolder.getAttribute('aria-expanded'), 'false');
+    await dialog.waitFor();
+    await rootFolder.press('ArrowDown');
+    await rootFolder.press('ArrowDown');
+    await rootFolder.press('Enter');
+    assert.match(await rootFolder.innerText(), /Audio alternate/i);
+    await dialog.getByRole('combobox', { name: 'Audiobook Quality Profile', exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, triggerName);
+
+    if (kind === 'Book') {
+      const ebookAction = page.getByRole('button', { name: `Add ebook for ${name}`, exact: true });
+      await ebookAction.press('Enter');
+      await dialog.getByRole('combobox', { name: 'Ebook Root Folder', exact: true }).waitFor();
+      await dialog.getByRole('combobox', { name: 'Ebook Quality Profile', exact: true }).waitFor();
+      await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
+      await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, `Add ebook for ${name}`);
+    }
+
+    await trigger.press('Enter');
+    const submitLabel = { Author: 'Add Audiobooks', Book: 'Add Audiobook', Series: 'Add All to Library' }[kind];
+    await dialog.getByRole('button', { name: submitLabel, exact: true }).press('Enter');
+    await page.getByText(`Queued ${name} for import`, { exact: true }).first().waitFor({ state: 'attached' });
+    assert.equal(await page.getByText(`Added ${name} to your library`, { exact: true }).count(), 0);
+  }
+
+  await search.fill('zzz-no-match');
+  await page.getByRole('status').getByText(/zzz-no-match/).waitFor();
+}
+
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'chaptarr-search-ui-'));
 const config = require('./webpack.config')({ production: true });
 
@@ -864,6 +929,10 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><link rel="stylesheet" href="/style.css"><div id="root"></div><div id="portal-root"></div><script>window.Chaptarr={isProduction:true,urlBase:"",apiRoot:"/api/v1",apiKey:"fixture"};</script><script src="/fixture.js"></script>' });
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    if (process.env.CHAPTARR_ADD_NEW_KEYBOARD_ONLY) {
+      await checkAddNewKeyboard(page);
+      return;
+    }
     if (process.env.CHAPTARR_COMPLETION_ONLY) {
       await checkCompletion(page, strings, makeRelease, expectedCommandErrors);
       assert.deepEqual(expectedCommandErrors, []);
@@ -1621,6 +1690,7 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
     await checkAddAuthorPayloads(page, importRequests);
     await checkBookModalMetadata(page);
     await checkAddSeriesPayloads(page, seriesRequests);
+    await checkAddNewKeyboard(page);
     await checkModalReopenAndZeroFallback(page, seriesRequests, bookRequests);
     await checkCapturedProviderPayloads(page, importRequests, bookRequests, seriesRequests);
     await page.reload();
