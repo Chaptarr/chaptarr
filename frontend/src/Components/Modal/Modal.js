@@ -101,11 +101,16 @@ class Modal extends Component {
     removeFromOpenModals(this._modalId);
     window.removeEventListener('keydown', this.onKeyDown);
 
-    const { focusReturnId } = this.props;
+    const { focusReturnId, focusReturnFallbackId } = this.props;
     if (focusReturnId) {
       // Wait for the opener to be rendered again, including when Add becomes View.
       requestAnimationFrame(() => {
-        document.getElementById(focusReturnId)?.focus();
+        const opener = document.getElementById(focusReturnId);
+        opener?.focus();
+
+        if (document.activeElement !== opener && focusReturnFallbackId) {
+          document.getElementById(focusReturnFallbackId)?.focus();
+        }
       });
     }
 
@@ -252,6 +257,7 @@ Modal.propTypes = {
   onModalClose: PropTypes.func.isRequired,
   returnFocus: PropTypes.bool,
   focusReturnId: PropTypes.string,
+  focusReturnFallbackId: PropTypes.string,
   onEnterPress: PropTypes.func
 };
 

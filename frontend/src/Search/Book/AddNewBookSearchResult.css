@@ -69,6 +69,11 @@
 .title {
   font-weight: 300;
   font-size: 36px;
+
+  &:focus {
+    outline: 2px solid var(--linkColor);
+    outline-offset: -2px;
+  }
 }
 
 .authorName {

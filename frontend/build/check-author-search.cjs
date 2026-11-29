@@ -78,6 +78,48 @@ async function checkAddNewKeyboard(page) {
 
   await search.fill('zzz-no-match');
   await page.getByRole('status').getByText(/zzz-no-match/).waitFor();
+
+  const result = { id: 'book-fixture', foreignId: book.foreignBookId, book };
+  await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item], { noRoots: true }), result);
+  await search.fill(book.title);
+  const addBook = page.getByRole('button', { name: `Add book ${book.title}`, exact: true });
+  await addBook.press('Enter');
+  const bookDialog = page.getByRole('dialog', { name: `Add New Book: ${book.title}`, exact: true });
+  const emptyRoots = bookDialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true });
+  const originalText = await emptyRoots.innerText();
+  await emptyRoots.press('Space');
+  const activeRootId = await emptyRoots.getAttribute('aria-activedescendant');
+  assert.ok(activeRootId);
+  const addPath = bookDialog.getByRole('option', { name: /Add a new path/i });
+  assert.equal(await addPath.getAttribute('id'), activeRootId);
+  assert.equal(await emptyRoots.innerText(), originalText);
+  await emptyRoots.press('Tab');
+  assert.equal(await emptyRoots.getAttribute('aria-expanded'), 'false');
+  assert.equal(await emptyRoots.innerText(), originalText);
+  await bookDialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
+
+  const addedFormats = [];
+  await page.route('**/api/v1/book', (route) => {
+    const payload = route.request().postDataJSON();
+    addedFormats.push(payload.mediaType);
+    return route.fulfill({ status: 201, json: { ...book, id: 700 + addedFormats.length, mediaType: payload.mediaType } });
+  });
+  try {
+    await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item]), result);
+    await search.fill(book.title);
+    await addBook.press('Enter');
+    await bookDialog.getByRole('button', { name: 'Both', exact: true }).press('Space');
+    await bookDialog.getByRole('button', { name: 'Add Audiobook + eBook', exact: true }).press('Enter');
+    await bookDialog.getByRole('button', { name: 'Both Formats Added', exact: true }).waitFor();
+    await bookDialog.getByRole('button', { name: 'Close', exact: true }).last().press('Enter');
+    await bookDialog.waitFor({ state: 'hidden' });
+    const fallback = page.getByRole('group', { name: book.title, exact: true });
+    await page.waitForFunction((title) => document.activeElement?.getAttribute('aria-label') === title, book.title);
+    assert.equal(await fallback.getAttribute('tabindex'), '-1');
+    assert.deepEqual(addedFormats, ['audiobook', 'ebook']);
+  } finally {
+    await page.unroute('**/api/v1/book');
+  }
 }
 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'chaptarr-search-ui-'));

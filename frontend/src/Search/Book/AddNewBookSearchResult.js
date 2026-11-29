@@ -130,6 +130,7 @@ class AddNewBookSearchResult extends Component {
     return {
       initialMediaType: mediaType,
       focusReturnId: mediaType ? `${this.resultActionId}-${mediaType}` : this.resultActionId,
+      focusReturnFallbackId: `${this.resultActionId}-title`,
       foreignBookId,
       authorId: author.id,
       foreignAuthorId: author.foreignAuthorId,
@@ -239,7 +240,13 @@ class AddNewBookSearchResult extends Component {
           <div className={styles.content}>
             <div className={styles.titleRow}>
               <div className={styles.titleContainer}>
-                <div className={styles.title}>
+                <div
+                  id={`${this.resultActionId}-title`}
+                  className={styles.title}
+                  role="group"
+                  aria-label={title}
+                  tabIndex={-1}
+                >
                   {title}
 
                   {

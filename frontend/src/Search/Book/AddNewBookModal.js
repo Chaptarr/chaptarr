@@ -7,6 +7,7 @@ function AddNewBookModal(props) {
   const {
     isOpen,
     focusReturnId,
+    focusReturnFallbackId,
     onModalClose,
     ...otherProps
   } = props;
@@ -16,6 +17,7 @@ function AddNewBookModal(props) {
       isOpen={isOpen}
       returnFocus={!focusReturnId}
       focusReturnId={focusReturnId}
+      focusReturnFallbackId={focusReturnFallbackId}
       onModalClose={onModalClose}
     >
       <AddNewBookModalContentConnector
@@ -29,6 +31,7 @@ function AddNewBookModal(props) {
 AddNewBookModal.propTypes = {
   isOpen: PropTypes.bool.isRequired,
   focusReturnId: PropTypes.string,
+  focusReturnFallbackId: PropTypes.string,
   onModalClose: PropTypes.func.isRequired
 };
 

@@ -57,10 +57,14 @@ function getSelectedOption(selectedIndex, values) {
   return values[selectedIndex];
 }
 
+function isSelectableOption(option) {
+  return !!option && !option.isDisabled && !option.isHidden;
+}
+
 function findIndex(startingIndex, direction, values) {
   for (let offset = 1; offset <= values.length; offset++) {
     const index = (startingIndex + offset * direction + values.length * 2) % values.length;
-    if (!values[index].isDisabled && !values[index].isHidden) {
+    if (isSelectableOption(values[index])) {
       return index;
     }
   }
@@ -233,10 +237,7 @@ class EnhancedSelectInput extends Component {
         newState.isOpen = true;
       }
 
-      if (
-        selectedIndex == null || selectedIndex === -1 ||
-        getSelectedOption(selectedIndex, values)?.isDisabled
-      ) {
+      if (!isSelectableOption(getSelectedOption(selectedIndex, values))) {
         if (keyCode === keyCodes.UP_ARROW) {
           newState.selectedIndex = previousIndex(0, values);
         } else if (keyCode === keyCodes.DOWN_ARROW) {
@@ -261,14 +262,14 @@ class EnhancedSelectInput extends Component {
     if (keyCode === keyCodes.ENTER || (this.props['aria-label'] && event.key === ' ')) {
       event.preventDefault();
       newState.isOpen = false;
-      if (getSelectedOption(selectedIndex, values) && !values[selectedIndex].isDisabled) {
+      if (isSelectableOption(getSelectedOption(selectedIndex, values))) {
         this.onSelect(getKey(selectedIndex, values));
       }
     }
 
     if (keyCode === keyCodes.TAB) {
       newState.isOpen = false;
-      if (getSelectedOption(selectedIndex, values) && !values[selectedIndex].isDisabled) {
+      if (!this.isNamedCombobox() && isSelectableOption(getSelectedOption(selectedIndex, values))) {
         this.onSelect(getKey(selectedIndex, values));
       }
     }
@@ -296,7 +297,18 @@ class EnhancedSelectInput extends Component {
       this.props.onOpen();
     }
 
-    this.setState({ isOpen: !this.state.isOpen });
+    this.setState(({ isOpen, selectedIndex }) => ({
+      isOpen: !isOpen,
+      selectedIndex: !isOpen && this.isNamedCombobox() && !isSelectableOption(getSelectedOption(selectedIndex, this.props.values)) ?
+        this.props.values.findIndex(isSelectableOption) :
+        selectedIndex
+    }));
+  };
+
+  isNamedCombobox = () => {
+    const { 'aria-label': ariaLabel, value, isEditable } = this.props;
+
+    return !!ariaLabel && !Array.isArray(value) && !isEditable && !this.state.isMobile;
   };
 
   onSelect = (value) => {
@@ -365,11 +377,14 @@ class EnhancedSelectInput extends Component {
     } = this.state;
 
     const isMultiSelect = Array.isArray(value);
-    const isNamedCombobox = !!ariaLabel && !isMultiSelect && !isEditable && !isMobile;
+    const isNamedCombobox = this.isNamedCombobox();
     const dialog = isNamedCombobox && isOpen ?
       document.getElementById(this._buttonId)?.closest('[role="dialog"]') : undefined;
     const selectedOption = getSelectedOption(selectedIndex, values);
-    const selectedOptionProps = selectedOption ? { ...selectedOption } : {};
+    const displayedOption = isNamedCombobox ?
+      getSelectedOption(getSelectedIndex(this.props), values) :
+      selectedOption;
+    const selectedOptionProps = displayedOption ? { ...displayedOption } : {};
     let selectedValue = value;
 
     if (!values.length) {
@@ -453,7 +468,7 @@ class EnhancedSelectInput extends Component {
                         role={isNamedCombobox ? 'combobox' : undefined}
                         aria-expanded={isNamedCombobox ? isOpen : undefined}
                         aria-controls={isNamedCombobox && isOpen ? this._optionsId : undefined}
-                        aria-activedescendant={isNamedCombobox && isOpen && selectedOption ? this.getOptionId(selectedIndex) : undefined}
+                        aria-activedescendant={isNamedCombobox && isOpen && isSelectableOption(selectedOption) ? this.getOptionId(selectedIndex) : undefined}
                         onBlur={this.onBlur}
                         onKeyDown={this.onKeyDown}
                         onPress={this.onPress}

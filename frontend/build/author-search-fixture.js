@@ -3,7 +3,7 @@ import { createMemoryHistory } from 'history';
 import PropTypes from 'prop-types';
 import React, { useState } from 'react';
 import ReactDOM from 'react-dom';
-import { Provider } from 'react-redux';
+import { Provider, useSelector } from 'react-redux';
 import { Router } from 'react-router-dom';
 import { Tab, TabList, TabPanel, Tabs } from 'react-tabs';
 import { applyMiddleware, createStore } from 'redux';
@@ -49,7 +49,7 @@ const noop = () => {};
 let fixtureStore = null;
 
 function AddNewKeyboardFixture({ store, results }) {
-  const [items, setItems] = useState([]);
+  const items = useSelector((state) => state.search.items);
   const [isFetching, setIsFetching] = useState(false);
   const onSearchChange = (term) => {
     setIsFetching(true);
@@ -59,7 +59,6 @@ function AddNewKeyboardFixture({ store, results }) {
         item.author?.authorName || item.book?.title || item.series?.title || ''
       ).toLowerCase().includes(query));
       store.dispatch(set({ section: 'search', items: matches }));
-      setItems(matches);
       setIsFetching(false);
     });
   };
@@ -73,7 +72,7 @@ function AddNewKeyboardFixture({ store, results }) {
       isHardcoverConfigured={true}
       onSearchChange={onSearchChange}
       onSearchSubmit={noop}
-      onClearSearch={() => setItems([])}
+      onClearSearch={() => store.dispatch(set({ section: 'search', items: [] }))}
     />
   );
 }
@@ -374,6 +373,9 @@ window.renderAddAuthorFixture = async(mediaType, family = 'author', capturedResu
       ebookMonitored: false, ebookMonitorExistingMode: 'none', ebookMonitorNewItems: 'all', ebookTags: [43] });
   }
   roots.forEach((folder, index) => Object.assign(folder, options.roots?.[index]));
+  if (options.noRoots) {
+    roots.length = 0;
+  }
   if (options.existingAuthor) {
     store.dispatch(set({ section: 'authors', items: [options.existingAuthor], itemMap: { [options.existingAuthor.id]: 0 } }));
   }
