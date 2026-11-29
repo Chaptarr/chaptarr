@@ -11,7 +11,7 @@ function MediaTypeToggle(props) {
     hasAudiobookRootFolder = true,
     hasEbookRootFolder = true,
     includeBoth = false,
-    bothLabel = 'Both',
+    bothAccessibleLabel,
     className,
     children
   } = props;
@@ -33,7 +33,8 @@ function MediaTypeToggle(props) {
     },
     includeBoth ? {
       key: 'both',
-      label: bothLabel,
+      label: 'Both',
+      ariaLabel: bothAccessibleLabel,
       icon: null,
       isDisabled: bothDisabled
     } : null,
@@ -64,7 +65,7 @@ MediaTypeToggle.propTypes = {
   hasAudiobookRootFolder: PropTypes.bool,
   hasEbookRootFolder: PropTypes.bool,
   includeBoth: PropTypes.bool,
-  bothLabel: PropTypes.string,
+  bothAccessibleLabel: PropTypes.string,
   className: PropTypes.string,
   children: PropTypes.node
 };

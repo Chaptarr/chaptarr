@@ -287,7 +287,7 @@ class AddNewBookModalContent extends Component {
                     includeNoneMetadataProfile={true}
                     includeSpecificBookMonitor={true}
                     includeBothMediaType={allowBothMediaType}
-                    bothMediaTypeLabel={translate('AudiobookAndEbook')}
+                    bothMediaTypeAccessibleLabel={translate('BothAudiobookAndEbook')}
                     selectedMediaType={this.state.selectedMediaType}
                     onMediaTypeChange={this.onMediaTypeChange}
                     defaultMediaType={defaultMediaType}

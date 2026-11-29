@@ -65,13 +65,13 @@ async function checkAddNewKeyboard(page) {
       const ebookAction = page.getByRole('button', { name: `Add ebook for ${name}`, exact: true });
       await audiobookAction.press('Enter');
       await dialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true }).waitFor();
-      assert.equal(await dialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true }).count(), 0);
       await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
       await dialog.waitFor({ state: 'hidden' });
       await ebookAction.press('Enter');
       await dialog.getByRole('combobox', { name: 'Ebook Root Folder', exact: true }).waitFor();
       await dialog.getByRole('combobox', { name: 'Ebook Quality Profile', exact: true }).waitFor();
-      assert.equal(await dialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true }).count(), 0);
       await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
       await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, `Add ebook for ${name}`);
     }
@@ -115,7 +115,10 @@ async function checkAddNewKeyboard(page) {
     await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item]), result);
     await search.fill(book.title);
     await addBook.press('Enter');
-    await bookDialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).press('Space');
+    const bothFormats = bookDialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true });
+    assert.equal(await bothFormats.innerText(), 'Both');
+    await bothFormats.press('Space');
+    assert.equal(await bothFormats.getAttribute('aria-pressed'), 'true');
     await bookDialog.getByRole('button', { name: 'Add Audiobook + eBook', exact: true }).press('Enter');
     await bookDialog.getByRole('button', { name: 'Both Formats Added', exact: true }).waitFor();
     await bookDialog.getByRole('button', { name: 'Close', exact: true }).last().press('Enter');
@@ -134,8 +137,9 @@ async function checkAddNewKeyboard(page) {
     await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item]), result);
     await search.fill(book.title);
     await addBook.press('Enter');
-    const bothFormats = bookDialog.getByRole('button', { name: 'Audiobook and ebook', exact: true });
+    const bothFormats = bookDialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true });
     await bothFormats.waitFor();
+    assert.equal(await bothFormats.innerText(), 'Both');
     assert.equal(await bothFormats.evaluate((button) => {
       const toggle = button.parentElement;
       const bounds = toggle.getBoundingClientRect();
