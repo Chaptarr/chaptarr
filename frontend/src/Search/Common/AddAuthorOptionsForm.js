@@ -87,6 +87,7 @@ class AddAuthorOptionsForm extends Component {
       includeNoneMetadataProfile,
       includeSpecificBookMonitor,
       includeBothMediaType,
+      bothMediaTypeLabel,
       includeSyncMonitoredAcrossFormats,
       syncMonitoredAcrossFormats,
       canSyncMonitoredAcrossFormats,
@@ -245,6 +246,7 @@ class AddAuthorOptionsForm extends Component {
           hasAudiobookRootFolder={hasAudiobookRootFolder}
           hasEbookRootFolder={hasEbookRootFolder}
           includeBoth={includeBothMediaType}
+          bothLabel={bothMediaTypeLabel}
         >
           {
             showSetDefaultButton ?
@@ -532,6 +534,7 @@ AddAuthorOptionsForm.propTypes = {
   includeNoneMetadataProfile: PropTypes.bool.isRequired,
   includeSpecificBookMonitor: PropTypes.bool.isRequired,
   includeBothMediaType: PropTypes.bool,
+  bothMediaTypeLabel: PropTypes.string,
   includeSyncMonitoredAcrossFormats: PropTypes.bool,
   syncMonitoredAcrossFormats: PropTypes.object,
   canSyncMonitoredAcrossFormats: PropTypes.bool,

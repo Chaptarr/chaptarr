@@ -36,7 +36,7 @@ async function checkAddNewKeyboard(page) {
     ]);
     await search.fill('Selected Search');
     await page.getByText('3 results', { exact: true }).waitFor();
-    const triggerName = `Add ${kind.toLowerCase()} ${name}`;
+    const triggerName = kind === 'Book' ? `Choose formats for ${name}` : `Add ${kind.toLowerCase()} ${name}`;
     const trigger = page.getByRole('button', { name: triggerName, exact: true });
     await trigger.press('Enter');
     const dialog = page.getByRole('dialog', { name: `Add New ${kind}: ${name}`, exact: true });
@@ -61,10 +61,17 @@ async function checkAddNewKeyboard(page) {
     await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, triggerName);
 
     if (kind === 'Book') {
+      const audiobookAction = page.getByRole('button', { name: `Add audiobook for ${name}`, exact: true });
       const ebookAction = page.getByRole('button', { name: `Add ebook for ${name}`, exact: true });
+      await audiobookAction.press('Enter');
+      await dialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).count(), 0);
+      await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
+      await dialog.waitFor({ state: 'hidden' });
       await ebookAction.press('Enter');
       await dialog.getByRole('combobox', { name: 'Ebook Root Folder', exact: true }).waitFor();
       await dialog.getByRole('combobox', { name: 'Ebook Quality Profile', exact: true }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).count(), 0);
       await dialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
       await page.waitForFunction((label) => document.activeElement?.getAttribute('aria-label') === label, `Add ebook for ${name}`);
     }
@@ -82,7 +89,7 @@ async function checkAddNewKeyboard(page) {
   const result = { id: 'book-fixture', foreignId: book.foreignBookId, book };
   await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item], { noRoots: true }), result);
   await search.fill(book.title);
-  const addBook = page.getByRole('button', { name: `Add book ${book.title}`, exact: true });
+  const addBook = page.getByRole('button', { name: `Choose formats for ${book.title}`, exact: true });
   await addBook.press('Enter');
   const bookDialog = page.getByRole('dialog', { name: `Add New Book: ${book.title}`, exact: true });
   const emptyRoots = bookDialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true });
@@ -108,7 +115,7 @@ async function checkAddNewKeyboard(page) {
     await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item]), result);
     await search.fill(book.title);
     await addBook.press('Enter');
-    await bookDialog.getByRole('button', { name: 'Both', exact: true }).press('Space');
+    await bookDialog.getByRole('button', { name: 'Audiobook and ebook', exact: true }).press('Space');
     await bookDialog.getByRole('button', { name: 'Add Audiobook + eBook', exact: true }).press('Enter');
     await bookDialog.getByRole('button', { name: 'Both Formats Added', exact: true }).waitFor();
     await bookDialog.getByRole('button', { name: 'Close', exact: true }).last().press('Enter');
@@ -119,6 +126,26 @@ async function checkAddNewKeyboard(page) {
     assert.deepEqual(addedFormats, ['audiobook', 'ebook']);
   } finally {
     await page.unroute('**/api/v1/book');
+  }
+
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 720 });
+  try {
+    await page.evaluate((item) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [item]), result);
+    await search.fill(book.title);
+    await addBook.press('Enter');
+    const bothFormats = bookDialog.getByRole('button', { name: 'Audiobook and ebook', exact: true });
+    await bothFormats.waitFor();
+    assert.equal(await bothFormats.evaluate((button) => {
+      const toggle = button.parentElement;
+      const bounds = toggle.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      return Array.from(text.getClientRects()).every((rect) => rect.left >= bounds.left && rect.right <= bounds.right);
+    }), true, 'The two-format label fits inside the toggle on a narrow screen');
+    await bookDialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
+  } finally {
+    await page.setViewportSize(viewport);
   }
 }
 

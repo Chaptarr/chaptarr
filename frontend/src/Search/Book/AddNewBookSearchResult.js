@@ -221,7 +221,7 @@ class AddNewBookSearchResult extends Component {
         <Link
           className={styles.underlay}
           id={this.resultActionId}
-          aria-label={linkProps.isDisabled ? undefined : translate(linkProps.to ? 'ViewSearchBook' : 'AddSearchBook', { name: title })}
+          aria-label={linkProps.isDisabled ? undefined : translate(linkProps.to ? 'ViewSearchBook' : 'ChooseBookFormats', { name: title })}
           aria-hidden={linkProps.isDisabled ? true : undefined}
           {...linkProps}
         />

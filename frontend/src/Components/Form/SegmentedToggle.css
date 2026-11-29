@@ -72,6 +72,7 @@
     padding: 0 10px;
     min-height: 44px;
     height: auto;
+    white-space: normal;
   }
 }
 
