@@ -270,17 +270,17 @@ namespace NzbDrone.Core.Books.Commands
                         var scoped = BuildRoutedBookConfig(item, primary, new() { target }, config);
                         scoped.IsFromQueue = true;
                         scoped.IsAuthorSettingsRequest = false;
-                        scoped.SaveExactPin = () =>
+                        scoped.ExactPinCommitted = (version, narrations) =>
                         {
-                            item.AudiobookNarrations = JsonConvert.SerializeObject(config.AudiobookNarrations.Concat(exact));
-                            SaveProgress();
-                            scoped.PendingImportVersion = config.PendingImportVersion = item.Version;
+                            item.AudiobookNarrations = narrations;
+                            item.Version = version;
+                            config.PendingImportVersion = version;
+                            progress = SnapshotProgress(item);
                         };
                         var search = request.Search && RequestedBookSearch.Read(item.ExplicitBookSearches).Any(permission =>
                             permission.Matches(request.MediaType, request.WorkProviderId, request.SourceEditionId, true));
                         target.Book = await _authorLibraryService.AddExactAudiobookAsync(providerId, scoped, request, request.MonitorBook ?? true, search);
                         if (!_pendingImportService.IsActiveRequest(item.Id, item.Version)) throw new OperationCanceledException();
-                        request.PinnedBookId = target.Book.Id;
                         request.Search = false;
                         item.AudiobookNarrations = JsonConvert.SerializeObject(config.AudiobookNarrations.Concat(exact));
                         item.ExplicitBookSearches = RequestedBookSearch.Write(RequestedBookSearch.Read(item.ExplicitBookSearches)

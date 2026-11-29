@@ -147,7 +147,8 @@ namespace NzbDrone.Core.Books
         // Fulfill a batch of edition requests, reusing eligible rows and updating their selection.
         Dictionary<int, Book> AddWantedEditions(List<Edition> requestedEditions, Action<Edition, Exception> onFailure = null) => throw new NotImplementedException();
         Book PinExactAudiobook(Author author, RequestedNarration request, Edition catalogEdition, bool monitor,
-            Action<IDbConnection, IDbTransaction> checkRequest) => throw new NotImplementedException();
+            Action<IDbConnection, IDbTransaction> checkRequest, Action<IDbConnection, IDbTransaction, int> writeCheckpoint = null,
+            Action<int> pinCommitted = null) => throw new NotImplementedException();
             bool ShouldSearchForMediaType(Book book, string mediaType);
             BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null);
             BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
@@ -1784,7 +1785,8 @@ namespace NzbDrone.Core.Books
         }
 
         private List<Book> PersistWithLifecycle(List<Book> books, List<Edition> editionUpdates = null, string monitoredMediaType = null,
-            Action<IDbConnection, IDbTransaction> writeRelated = null, Action<IDbConnection, IDbTransaction> beforeWrite = null)
+            Action<IDbConnection, IDbTransaction> writeRelated = null, Action<IDbConnection, IDbTransaction> beforeWrite = null,
+            Action afterCommit = null)
         {
             var changedBooks = (books ?? new List<Book>())
                 .Where(book => book?.Id > 0)
@@ -1945,6 +1947,7 @@ namespace NzbDrone.Core.Books
                 }
                 if (beforeWrite == null) _bookRepository.UpdateManyAtomic(persistedBooks, WriteEditions);
                 else _bookRepository.UpdateManyAtomic(persistedBooks, WriteEditions, beforeWrite);
+                afterCommit?.Invoke();
             }
 
             var editedBooks = changedBooks
@@ -2490,7 +2493,8 @@ namespace NzbDrone.Core.Books
         }
 
         public Book PinExactAudiobook(Author author, RequestedNarration request, Edition catalogEdition, bool monitor,
-            Action<IDbConnection, IDbTransaction> checkRequest)
+            Action<IDbConnection, IDbTransaction> checkRequest, Action<IDbConnection, IDbTransaction, int> writeCheckpoint = null,
+            Action<int> pinCommitted = null)
         {
             var work = request.WorkProviderId;
             var source = request.SourceEditionId;
@@ -2528,7 +2532,9 @@ namespace NzbDrone.Core.Books
             {
                 if (existing == null) _editionService.InsertMany(new() { selected }, connection, tx);
                 var pinned = connection.Query<Edition>(rows, new { book.Id }, tx).Where(edition => edition.Monitored).Single();
-                if (!Matches(pinned) || !pinned.ManualAdd || pinned.Id != selected.Id) throw Conflict("could not verify the saved edition.");
+                if (!Matches(pinned) || !pinned.ManualAdd || pinned.Id != selected.Id || !EditionReadingFormat.IsAudiobook(pinned.ReadingFormatId))
+                    throw Conflict("could not verify the saved edition.");
+                writeCheckpoint?.Invoke(connection, tx, book.Id);
             }, beforeWrite: (connection, tx) =>
             {
                 checkRequest(connection, tx);
@@ -2543,7 +2549,7 @@ namespace NzbDrone.Core.Books
                 if (connection.ExecuteScalar<bool>("SELECT EXISTS(SELECT 1 FROM \"BookFiles\" f JOIN \"Editions\" e ON e.\"Id\"=f.\"EditionId\" WHERE e.\"BookId\"=@Id AND e.\"Id\"<>@selectedId)",
                     new { book.Id, selectedId = existing?.Id ?? 0 }, tx))
                     throw Conflict("another edition owns files.");
-            });
+            }, afterCommit: () => pinCommitted?.Invoke(book.Id));
             return GetBook(book.Id);
         }
 

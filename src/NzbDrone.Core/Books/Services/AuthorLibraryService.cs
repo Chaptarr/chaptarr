@@ -113,7 +113,7 @@ namespace NzbDrone.Core.Books.Services
         internal long PendingImportVersion { get; set; }
         internal string PendingProviderId { get; set; }
         internal RequestedNarration ExactSelection { get; set; }
-        internal Action SaveExactPin { get; set; }
+        internal Action<long, string> ExactPinCommitted { get; set; }
         public bool IsFromQueue { get; set; } = false;  // Prevents re-queuing when processing from queue
         public bool CreateAudiobook { get; set; } = true;
         public bool CreateEbook { get; set; } = true;
@@ -689,7 +689,7 @@ namespace NzbDrone.Core.Books.Services
             Book Verify(Book pinned)
             {
                 CheckVersion();
-                if (!BookEditionIdentity.HasExactAudiobookPin(pinned, work, source) || pinned.IsMonitored() != monitor ||
+                if (pinned?.Id != request.PinnedBookId || !BookEditionIdentity.HasExactAudiobookPin(pinned, work, source) || pinned.IsMonitored() != monitor ||
                     !AuthorIdentity.GetProviderIdentityTokens(pinned.Author).Contains(providerId))
                     throw new ExactAudiobookEditionException(work, source, "the stored pin changed.");
                 return pinned;
@@ -699,11 +699,6 @@ namespace NzbDrone.Core.Books.Services
                 Verify(pinned);
                 if (search && (pinned.IsMonitored() || !pinned.Author.IsMonitoredForMediaType(true)))
                 {
-                    if (request.PinnedBookId == 0)
-                    {
-                        request.PinnedBookId = pinned.Id;
-                        config.SaveExactPin?.Invoke();
-                    }
                     pinned = Verify(_bookService.GetBook(pinned.Id));
                     try
                     {
@@ -738,13 +733,15 @@ namespace NzbDrone.Core.Books.Services
             var lookupIds = ImportListExclusionBookMatcher.GetLookupIds(parent)
                 .Concat(AuthorIdentity.GetProviderIdentityTokenList(remote)).Concat(BookEditionIdentity.GetEditionProviderIds(edition))
                 .Append(source).Append(edition.ForeignEditionId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            PendingAuthorImport locked = null;
             void CheckRequest(IDbConnection connection = null, IDbTransaction transaction = null)
             {
                 if (connection != null && config.PendingImportId is int pendingId)
                 {
-                    var sql = "SELECT \"Version\" FROM \"PendingAuthorImport\" WHERE \"Id\" = @pendingId" +
+                    var sql = "SELECT \"Id\", \"Version\", \"OverallStatus\", \"AudiobookNarrations\" FROM \"PendingAuthorImport\" WHERE \"Id\" = @pendingId" +
                         (connection is NpgsqlConnection ? " FOR UPDATE" : "");
-                    if (connection.QuerySingleOrDefault<long?>(sql, new { pendingId }, transaction) != config.PendingImportVersion)
+                    locked = connection.QuerySingleOrDefault<PendingAuthorImport>(sql, new { pendingId }, transaction);
+                    if (locked?.IsActive() != true || locked.Version != config.PendingImportVersion)
                         throw new OperationCanceledException("Pending audiobook request changed before selection.");
                 }
                 else CheckVersion();
@@ -781,9 +778,21 @@ namespace NzbDrone.Core.Books.Services
                 PrepareRequestedNarrations(remote, config);
                 ProcessBooksForAuthor(owner, new() { parent }, config, remote.Series);
             }
-            var book = _bookService.PinExactAudiobook(owner, request, edition, monitor, CheckRequest);
+            var book = _bookService.PinExactAudiobook(owner, request, edition, monitor, CheckRequest, (connection, tx, bookId) =>
+            {
+                if (locked != null) PendingAuthorImportRepository.RecordExactPin(connection, tx, locked, request, bookId);
+            }, bookId =>
+            {
+                request.PinnedBookId = bookId;
+                if (locked == null) return;
+                config.PendingImportVersion = locked.Version;
+                config.ExactPinCommitted?.Invoke(locked.Version, locked.AudiobookNarrations);
+            });
             if (!owner.HasMediaTypeSettings(BookMediaType.Audiobook))
+            {
+                CheckVersion();
                 book.Author = ApplyExistingAuthorProgressiveSettings(owner, config);
+            }
             return Complete(book);
         }
 

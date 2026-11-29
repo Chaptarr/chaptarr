@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using Chaptarr.Core.Test.Common;
 using Dapper;
 using NLog;
 using Newtonsoft.Json;
 using NUnit.Framework;
+using NzbDrone.Common.Cache;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
@@ -38,19 +40,29 @@ namespace Chaptarr.Core.Test.Books
             return config;
         }
 
-        private static void ReplayExact(Harness h, Action atFetch = null, IManageCommandQueue queue = null)
+        private static AuthorLibraryService ExactLibrary(Harness h, Action atFetch = null, IManageCommandQueue queue = null, IBookService books = null)
         {
             var logger = LogManager.GetCurrentClassLogger();
-            var catalog = new Author { Name = h.Author.Name, HardcoverAuthorId = h.Author.HardcoverAuthorId,
-                Books = h.BookService.GetBooksByAuthor(h.Author.Id) };
-            var library = new AuthorLibraryService(h.AuthorService, Proxy<IProvideAuthorInfo>((_, _) =>
+            var authors = new AuthorService(h.Authors, h.EventAggregator, null, null, h.Queue, new CacheManager(), h.Books, null,
+                logger, null, null, new Lazy<IBookService>(() => h.BookService), h.Database, h.Aliases);
+            var catalog = h.Authors.Get(h.Author.Id);
+            catalog.Books = h.BookService.GetBooksByAuthor(h.Author.Id);
+            return new AuthorLibraryService(authors, Proxy<IProvideAuthorInfo>((_, _) =>
             {
                 atFetch?.Invoke();
                 return catalog;
-            }), h.BookService, null, h.EditionService, null, null, null, null, null, queue ?? h.Queue, h.EventAggregator,
+            }), books ?? h.BookService, null, h.EditionService, null, null, null, Proxy<IBuildAuthorPaths>((_, _) => h.Author.Path),
+                null, queue ?? h.Queue, h.EventAggregator,
                 h.Pending, h.Database, Proxy<IImportListExclusionService>((_, _) => new List<ImportListExclusion>()), null, null, logger);
-            var works = Proxy<IProvideBookInfo>((_, _) => Tuple.Create(h.Author.HardcoverAuthorId, catalog.Books.First(), new List<Author> { h.Author }));
-            new ProcessPendingImportsCommandHandler(h.Pending, library, h.BookService, works, h.Queue, h.EventAggregator, logger)
+        }
+
+        private static void ReplayExact(Harness h, Action atFetch = null, IManageCommandQueue queue = null, IBookService books = null)
+        {
+            var works = Proxy<IProvideBookInfo>((_, args) => Tuple.Create(h.Author.HardcoverAuthorId,
+                h.BookService.GetBooksByAuthor(h.Author.Id).First(book => book.MediaType == (BookMediaType)args[1] &&
+                    BookIdentity.GetStableWorkProviderIdentityTokens(book).Contains((string)args[0])), new List<Author> { h.Author }));
+            new ProcessPendingImportsCommandHandler(h.Pending, ExactLibrary(h, atFetch, queue, books), h.BookService, works, h.Queue,
+                h.EventAggregator, LogManager.GetCurrentClassLogger())
                 .Execute(new ProcessPendingImportsCommand());
         }
 
@@ -198,6 +210,193 @@ namespace Chaptarr.Core.Test.Books
                 Assert.That(h.Commands.OfType<BookSearchCommand>().Count(), Is.EqualTo(phase == "push" ? 1 : 0));
                 Assert.That(BookEditionIdentity.HasExactAudiobookPin(h.BookService.GetBook(book.Id), ExactWork, ExactEdition),
                     Is.EqualTo(phase != "fetch"));
+            });
+        }
+
+        [Test]
+        public void replay_after_pin_merge_does_not_override_manual_withdrawal([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database);
+                var book = h.AddBook(work: ExactWork, edition: ExactEdition);
+                var id = h.Pending.EnqueueAsync(h.Author.HardcoverAuthorId, ExactRequest(true, true), "UserInterface").Result;
+                PendingAuthorImport atEdit = null;
+                h.EventPublished = message =>
+                {
+                    if (message is not BookEditedEvent) return;
+                    h.EventPublished = null;
+                    atEdit = h.Requests.Get(id);
+                    h.Pending.EnqueueAsync(h.Author.HardcoverAuthorId, SearchConfig(BookMediaType.Ebook, "hc:9000", false), "UserInterface").GetAwaiter().GetResult();
+                };
+                ReplayExact(h);
+                var merged = h.Requests.Get(id);
+                Assert.That(merged.IsActive(), Is.True);
+                Assert.That(BookEditionIdentity.HasExactAudiobookPin(h.BookService.GetBook(book.Id), ExactWork, ExactEdition), Is.True);
+                Assert.That(h.Commands.OfType<BookSearchCommand>(), Is.Empty);
+
+                var changed = h.Books.Get(book.Id);
+                changed.AnyEditionOk = true;
+                h.Books.Update(changed);
+                var ebook = h.AddBook(BookMediaType.Ebook, "hc:9000", "hc:edition:9002");
+                h.Pending.RetryNow(id);
+                ReplayExact(h);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(JsonConvert.DeserializeObject<RequestedNarration[]>(atEdit.AudiobookNarrations).Single().PinnedBookId, Is.EqualTo(book.Id));
+                    Assert.That(merged.Version, Is.EqualTo(atEdit.Version + 1));
+                    Assert.That(merged.AudiobookNarrations, Is.EqualTo(atEdit.AudiobookNarrations));
+                    Assert.That(RequestedBookSearch.Read(merged.ExplicitBookSearches), Has.Count.EqualTo(2));
+                    Assert.That(JsonConvert.DeserializeObject<string[]>(merged.EbookBooksToMonitor), Does.Contain("hc:9000"));
+                    Assert.That(h.Books.Get(book.Id).AnyEditionOk, Is.True, "Manual automatic selection was overwritten");
+                    Assert.That(h.Commands.OfType<BookSearchCommand>().Any(command => command.ExactAudiobookEditionId != null),
+                        Is.False, "Replay dispatched an exact search after withdrawal");
+                    Assert.That(h.Books.Get(ebook.Id).IsMonitored(), Is.True);
+                    Assert.That(h.Commands.OfType<BookSearchCommand>().SelectMany(command => command.BookIds), Is.EqualTo(new[] { ebook.Id }));
+                    Assert.That(h.Requests.Get(id).OverallStatus, Is.EqualTo(PendingImportStatus.PartialSuccess));
+                    Assert.That(h.Requests.Get(id).LastError, Does.Contain(ExactEdition));
+                });
+            });
+        }
+
+        [Test]
+        public void pin_commits_before_edit_even_without_an_authorized_search([Values(false, true)] bool postgres,
+            [Values(false, true)] bool searchRequested)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database);
+                var book = h.AddBook(work: ExactWork, edition: ExactEdition);
+                var id = h.Pending.EnqueueAsync(h.Author.HardcoverAuthorId, ExactRequest(true, searchRequested), "UserInterface").Result;
+                var before = h.Requests.Get(id);
+                if (searchRequested)
+                {
+                    before.ExplicitBookSearches = "[]";
+                    Assert.That(h.Requests.TryUpdateRequest(before, before.Version), Is.True);
+                }
+                PendingAuthorImport atEdit = null;
+                h.EventPublished = message => { if (message is BookEditedEvent) atEdit = h.Requests.Get(id); };
+                ReplayExact(h);
+                var target = JsonConvert.DeserializeObject<RequestedNarration[]>(atEdit.AudiobookNarrations).Single();
+                Assert.That(atEdit.Version, Is.EqualTo(before.Version + 1));
+                Assert.That(target.PinnedBookId, Is.EqualTo(book.Id));
+                Assert.That(target.Search, Is.EqualTo(searchRequested));
+                Assert.That(atEdit.ExplicitBookSearches, Is.EqualTo(before.ExplicitBookSearches));
+                Assert.That(BookEditionIdentity.HasExactAudiobookPin(h.BookService.GetBook(book.Id), ExactWork, ExactEdition), Is.True);
+                Assert.That(h.Requests.Find(id), Is.Null);
+                Assert.That(h.Commands.OfType<BookSearchCommand>(), Is.Empty);
+            });
+        }
+
+        [Test]
+        public void exception_after_checkpoint_rolls_back_the_pin_and_retries_cleanly([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database);
+                var book = h.AddBook(work: ExactWork, edition: ExactEdition);
+                var id = h.Pending.EnqueueAsync(h.Author.HardcoverAuthorId, ExactRequest(true, true), "UserInterface").Result;
+                var before = h.Requests.Get(id);
+                PendingAuthorImport staged = null;
+                var books = Proxy<IBookService>((method, args) =>
+                {
+                    if (method.Name == nameof(IBookService.PinExactAudiobook))
+                    {
+                        var checkpoint = (Action<IDbConnection, IDbTransaction, int>)args[5];
+                        args[5] = new Action<IDbConnection, IDbTransaction, int>((connection, tx, bookId) =>
+                        {
+                            checkpoint(connection, tx, bookId);
+                            staged = connection.QuerySingle<PendingAuthorImport>("SELECT * FROM \"PendingAuthorImport\" WHERE \"Id\" = @id", new { id }, tx);
+                            throw new InvalidOperationException("Injected failure after the queued pin write");
+                        });
+                    }
+                    return method.Invoke(h.BookService, args);
+                });
+                ReplayExact(h, books: books);
+                Assert.That(staged, Is.Not.Null);
+                Assert.That(staged.Version, Is.EqualTo(before.Version + 1));
+                Assert.That(JsonConvert.DeserializeObject<RequestedNarration[]>(staged.AudiobookNarrations).Single().PinnedBookId, Is.EqualTo(book.Id));
+                var rolledBack = h.BookService.GetBook(book.Id);
+                Assert.That(rolledBack.AnyEditionOk, Is.True);
+                Assert.That(rolledBack.IsMonitored(), Is.False);
+                Assert.That(rolledBack.Editions.Single().ManualAdd, Is.False);
+                var retry = h.Requests.Get(id);
+                Assert.That(retry.OverallStatus, Is.EqualTo(PendingImportStatus.Retrying));
+                Assert.That(retry.Version, Is.EqualTo(before.Version + 1));
+                Assert.That(retry.AudiobookNarrations, Is.EqualTo(before.AudiobookNarrations));
+                Assert.That(retry.ExplicitBookSearches, Is.EqualTo(before.ExplicitBookSearches));
+                Assert.That(h.Events.OfType<BookEditedEvent>(), Is.Empty);
+                Assert.That(h.Commands.OfType<BookSearchCommand>(), Is.Empty);
+                h.Pending.RetryNow(id);
+                ReplayExact(h);
+                Assert.That(h.Requests.Find(id), Is.Null);
+                Assert.That(FetchQueued(h), Is.EqualTo(new[] { book.Id }));
+            });
+        }
+
+        [Test]
+        public void mismatched_checkpoint_rolls_back_the_verified_selection([Values(false, true)] bool postgres,
+            [Values(false, true)] bool staleVersion)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database);
+                var book = h.AddBook(work: ExactWork, edition: "hc:edition:3002");
+                var original = h.BookService.GetBook(book.Id).Editions.Single();
+                var edition = new Edition { Title = book.Title, TitleSlug = Guid.NewGuid().ToString("N"),
+                    ForeignEditionId = ExactEdition, ReadingFormatId = 2 };
+                var queued = ExactRequest(true, true);
+                if (!staleVersion)
+                {
+                    var other = queued.AudiobookNarrations.Single();
+                    other.SourceEditionId = other.EditionProviderId = "hc:edition:3001";
+                }
+                var id = h.Pending.EnqueueAsync(h.Author.HardcoverAuthorId, queued, "UserInterface").Result;
+                var before = JsonConvert.SerializeObject(h.Requests.Get(id));
+                var snapshot = h.Requests.Get(id);
+                if (staleVersion) snapshot.Version--;
+                var request = ExactRequest(true, true).AudiobookNarrations.Single();
+                var reached = false;
+                Assert.Throws<OperationCanceledException>(() => h.BookService.PinExactAudiobook(h.Author, request, edition, true,
+                    (_, _) => { }, (connection, tx, bookId) =>
+                    {
+                        reached = true;
+                        PendingAuthorImportRepository.RecordExactPin(connection, tx, snapshot, request, bookId);
+                    }));
+                Assert.That(reached, Is.True);
+                var saved = h.BookService.GetBook(book.Id);
+                Assert.That(saved.AnyEditionOk, Is.True);
+                Assert.That(saved.IsMonitored(), Is.False);
+                Assert.That(saved.Editions.Single().Id, Is.EqualTo(original.Id));
+                Assert.That(saved.Editions.Single().Monitored, Is.True);
+                Assert.That(saved.Editions.Single().ManualAdd, Is.False);
+                Assert.That(JsonConvert.SerializeObject(h.Requests.Get(id)), Is.EqualTo(before));
+                Assert.That(h.Events.OfType<BookEditedEvent>(), Is.Empty);
+            });
+        }
+
+        [Test]
+        public void direct_search_rejection_retains_the_committed_pin([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database);
+                var book = h.AddBook(work: ExactWork, edition: ExactEdition);
+                var config = ExactRequest(true, true);
+                h.RejectedBookId = book.Id;
+                var queued = Assert.ThrowsAsync<PendingBookRequestException>(() => ExactLibrary(h).AddExactAudiobookAsync(
+                    h.Author.HardcoverAuthorId, config, config.AudiobookNarrations.Single(), true, true));
+                var receipt = h.Requests.Get(queued.PendingId);
+                var target = JsonConvert.DeserializeObject<RequestedNarration[]>(receipt.AudiobookNarrations).Single();
+                Assert.That(target.PinnedBookId, Is.EqualTo(book.Id));
+                Assert.That(target.Search, Is.True);
+                Assert.That(RequestedBookSearch.Read(receipt.ExplicitBookSearches).Single().Matches(BookMediaType.Audiobook, ExactWork, ExactEdition, true), Is.True);
+                h.RejectedBookId = null;
+                h.Events.Clear();
+                ReplayExact(h);
+                Assert.That(h.Events.OfType<BookEditedEvent>(), Is.Empty);
+                Assert.That(FetchQueued(h), Is.EqualTo(new[] { book.Id }));
+                Assert.That(h.Requests.Find(receipt.Id), Is.Null);
             });
         }
 
