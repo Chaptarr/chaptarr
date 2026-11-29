@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using Dapper;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.Data.Sqlite;
@@ -15,6 +16,7 @@ using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Events;
@@ -144,6 +146,8 @@ namespace NzbDrone.Core.Books
         (Book Book, bool ExistingCopy) AddWantedEditionCopy(int bookId, int editionId);
         // Fulfill a batch of edition requests, reusing eligible rows and updating their selection.
         Dictionary<int, Book> AddWantedEditions(List<Edition> requestedEditions, Action<Edition, Exception> onFailure = null) => throw new NotImplementedException();
+        Book PinExactAudiobook(Author author, RequestedNarration request, Edition catalogEdition, bool monitor,
+            Action<IDbConnection, IDbTransaction> checkRequest) => throw new NotImplementedException();
             bool ShouldSearchForMediaType(Book book, string mediaType);
             BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null);
             BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
@@ -1780,7 +1784,7 @@ namespace NzbDrone.Core.Books
         }
 
         private List<Book> PersistWithLifecycle(List<Book> books, List<Edition> editionUpdates = null, string monitoredMediaType = null,
-            Action<IDbConnection, IDbTransaction> writeRelated = null)
+            Action<IDbConnection, IDbTransaction> writeRelated = null, Action<IDbConnection, IDbTransaction> beforeWrite = null)
         {
             var changedBooks = (books ?? new List<Book>())
                 .Where(book => book?.Id > 0)
@@ -1932,13 +1936,15 @@ namespace NzbDrone.Core.Books
                         if (group.Skip(1).Any(item => item.ManualAdd)) edition.ManualAdd = true;
                         return edition;
                     }).ToList();
-                _bookRepository.UpdateManyAtomic(persistedBooks, (connection, transaction) =>
+                void WriteEditions(IDbConnection connection, IDbTransaction transaction)
                 {
                     _editionService.UpdateMany(editionsToSave, connection, transaction,
                         changedBooks.Count == 1 ? changedBooks[0].Editions.SingleOrDefault(edition => edition.Monitored) : null);
 
                     writeRelated?.Invoke(connection, transaction);
-                });
+                }
+                if (beforeWrite == null) _bookRepository.UpdateManyAtomic(persistedBooks, WriteEditions);
+                else _bookRepository.UpdateManyAtomic(persistedBooks, WriteEditions, beforeWrite);
             }
 
             var editedBooks = changedBooks
@@ -2481,6 +2487,64 @@ namespace NzbDrone.Core.Books
             {
                 Interlocked.Exchange(ref _release, null)?.Invoke();
             }
+        }
+
+        public Book PinExactAudiobook(Author author, RequestedNarration request, Edition catalogEdition, bool monitor,
+            Action<IDbConnection, IDbTransaction> checkRequest)
+        {
+            var work = request.WorkProviderId;
+            var source = request.SourceEditionId;
+            bool Matches(Edition edition) => BookEditionIdentity.AudiobookSourceEditionId(edition.ForeignEditionId) == source;
+            ExactAudiobookEditionException Conflict(string reason) => new(work, source, reason);
+            using var writer = EnterWantedEditionLock(author, _logger);
+            var parents = FindAllByWorkProviderId(work[..work.IndexOf(':')], ProviderIdHelper.StripPrefix(work), BookMediaType.Audiobook)
+                .Where(book => book.AuthorId == author.Id).DistinctBy(book => book.Id).ToList();
+            if (parents.Count != 1) throw Conflict("cannot identify one local audiobook.");
+            var book = GetBook(parents[0].Id);
+            var matches = book.Editions.Where(Matches).ToList();
+            if (matches.Count > 1) throw Conflict("multiple local editions have this source ID.");
+            var existing = matches.SingleOrDefault();
+            var selected = existing ?? catalogEdition;
+            if (source == null || !Matches(selected) || !EditionReadingFormat.IsAudiobook(selected.ReadingFormatId))
+                throw Conflict("the catalog edition changed before selection.");
+            var wasAny = book.AnyEditionOk;
+            var originallySelected = book.Editions.Where(edition => edition.Monitored).Select(edition => edition.Id).ToHashSet();
+            var kept = book.Editions.Where(edition => edition.ManualAdd).Select(edition => edition.Id).ToHashSet();
+            if (existing?.Monitored != true && book.Editions.Any(edition => edition != existing && EditionPinPolicy.IsProtected(edition, wasAny)))
+                throw Conflict("another edition is pinned.");
+
+            selected.BookId = book.Id;
+            foreach (var edition in book.Editions) edition.Monitored = edition == existing;
+            selected.Monitored = selected.ManualAdd = true;
+            book.SetMonitored(monitor);
+            book.Monitored = monitor;
+            book.AnyEditionOk = false;
+            book.AddOptions ??= new AddBookOptions();
+            book.AddOptions.AddType = BookAddType.Manual;
+            book.AddOptions.MonitorBook = monitor;
+            var editionsToUpdate = existing == null ? new List<Edition>() : new List<Edition> { selected };
+            const string rows = "SELECT \"Id\", \"BookId\", \"ForeignEditionId\", \"ReadingFormatId\", \"Monitored\", \"ManualAdd\" FROM \"Editions\" WHERE \"BookId\" = @Id";
+            PersistWithLifecycle(new() { book }, editionsToUpdate, writeRelated: (connection, tx) =>
+            {
+                if (existing == null) _editionService.InsertMany(new() { selected }, connection, tx);
+                var pinned = connection.Query<Edition>(rows, new { book.Id }, tx).Where(edition => edition.Monitored).Single();
+                if (!Matches(pinned) || !pinned.ManualAdd || pinned.Id != selected.Id) throw Conflict("could not verify the saved edition.");
+            }, beforeWrite: (connection, tx) =>
+            {
+                checkRequest(connection, tx);
+                var stored = connection.QuerySingleOrDefault<Book>("SELECT * FROM \"Books\" WHERE \"Id\" = @Id", new { book.Id }, tx);
+                var current = connection.Query<Edition>(rows + (connection is NpgsqlConnection ? " FOR UPDATE" : ""), new { book.Id }, tx).ToList();
+                if (stored?.AuthorId != author.Id || stored.MediaType != BookMediaType.Audiobook || stored.AnyEditionOk != wasAny ||
+                    !BookIdentity.GetStableWorkProviderIdentityTokens(stored).Contains(work) ||
+                    !current.Where(edition => edition.Monitored).Select(edition => edition.Id).ToHashSet().SetEquals(originallySelected) ||
+                    !current.Where(edition => edition.ManualAdd).Select(edition => edition.Id).ToHashSet().SetEquals(kept) ||
+                    !current.Where(Matches).Select(edition => (edition.Id, edition.ReadingFormatId)).SequenceEqual(matches.Select(edition => (edition.Id, edition.ReadingFormatId))))
+                    throw Conflict("the book or edition selection changed. Retry the add.");
+                if (connection.ExecuteScalar<bool>("SELECT EXISTS(SELECT 1 FROM \"BookFiles\" f JOIN \"Editions\" e ON e.\"Id\"=f.\"EditionId\" WHERE e.\"BookId\"=@Id AND e.\"Id\"<>@selectedId)",
+                    new { book.Id, selectedId = existing?.Id ?? 0 }, tx))
+                    throw Conflict("another edition owns files.");
+            });
+            return GetBook(book.Id);
         }
 
         public Dictionary<int, Book> AddWantedEditions(List<Edition> requestedEditions, Action<Edition, Exception> onFailure = null)

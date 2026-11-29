@@ -1163,11 +1163,14 @@ namespace Chaptarr.Api.V1.Books
         }
 
 				        [RestPostById]
+                        [ProducesResponseType(typeof(BookResource), StatusCodes.Status201Created)]
 				        [ProducesResponseType(typeof(ProviderAmbiguityResource), ProviderAmbiguityHelper.StatusCode)]
 				        [ProducesResponseType(typeof(ApiErrorResource), 422)]
 				        [ProducesResponseType(typeof(PendingBookRequestResource), StatusCodes.Status202Accepted)]
-			        public async Task<ActionResult<BookResource>> AddBook([FromQuery] string mediaType, [FromBody] BookResource bookResource)
+			        public async Task<ActionResult<BookResource>> AddBook([FromQuery] string mediaType, [FromBody] BookResource bookResource,
+                        [FromQuery] bool requireExactEdition = false)
 			        {
+                        string exactSource = null;
 			            try
 			            {
 		                if (_logger.IsDebugEnabled)
@@ -1188,6 +1191,20 @@ namespace Chaptarr.Api.V1.Books
 
 			                var requestedMediaType = !string.IsNullOrWhiteSpace(mediaType) ? mediaType : bookResource?.MediaType;
                             var facadeContext = HttpContext.GetReadarrFacadeContext();
+                            if (!ModelState.IsValid) return BadRequest(ModelState);
+                            if (Request.Query[nameof(requireExactEdition)].Count > 1)
+                                return BadRequest("Supply requireExactEdition once.");
+                            if (requireExactEdition)
+                            {
+                                if (facadeContext != null || !string.Equals(requestedMediaType, "audiobook", StringComparison.OrdinalIgnoreCase) ||
+                                    bookResource?.MediaType != null && !string.Equals(bookResource.MediaType, "audiobook", StringComparison.OrdinalIgnoreCase))
+                                    return BadRequest("requireExactEdition requires a native audiobook add.");
+                                var selections = bookResource?.Editions?.Where(edition => edition?.Monitored == true).ToList();
+                                if (selections?.Count != 1 || !selections[0].ManualAdd ||
+                                    (exactSource = BookEditionIdentity.AudiobookSourceEditionId(selections[0].ForeignEditionId)) == null ||
+                                    bookResource.AnyEditionOkSpecified && bookResource.AnyEditionOk)
+                                    return BadRequest("Select one manual audiobook edition with a source edition ID and anyEditionOk false.");
+                            }
                             var prefixFailures = GetNativePrefixFailures(bookResource, facadeContext);
                             if (prefixFailures.Any())
                             {
@@ -1374,9 +1391,21 @@ namespace Chaptarr.Api.V1.Books
 			                    return addAmbiguity;
 			                }
 
-			                var book = await _addBookService.AddBook(modelToAdd, doRefresh: true);
+                        if (exactSource != null && !BookIdentity.GetStableWorkProviderIdentityTokens(modelToAdd).Any())
+                            return BadRequest("requireExactEdition requires a work provider ID.");
+			                var book = exactSource == null ? await _addBookService.AddBook(modelToAdd, doRefresh: true)
+                                : await _addBookService.AddExactAudiobook(modelToAdd, exactSource);
 			                EnsureBookCover(book.Id, "create");
 
+                        if (exactSource != null)
+                        {
+                            var resource = MapToResource(book, true);
+                            var pinned = book.Editions.Single(edition => edition.Monitored);
+                            var selection = pinned.ToResource();
+                            selection.ForeignEditionId = pinned.ForeignEditionId;
+                            resource.Editions = new() { selection };
+                            return CreatedAtAction(nameof(GetResourceByIdWithErrorHandler), new { id = book.Id }, resource);
+                        }
 			                return Created(book.Id);
 				        }
 			            catch (PendingBookRequestException ex)
@@ -1384,9 +1413,13 @@ namespace Chaptarr.Api.V1.Books
 			                return Accepted(new PendingBookRequestResource
 			                {
 			                    PendingId = ex.PendingId,
-			                    Message = PendingBookRequestException.UserMessage
+			                    Message = exactSource == null ? PendingBookRequestException.UserMessage : $"Saved the request for audiobook edition {exactSource}."
 			                });
 			            }
+                        catch (ExactAudiobookEditionException ex)
+                        {
+                            return StatusCode(ex.Conflict ? 409 : 422, new ApiErrorResource { Message = ex.Message });
+                        }
 			            catch (ValidationException ex)
 	            {
 	                _logger.Error(ex, "[AddBook] Validation error");

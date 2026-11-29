@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 using NzbDrone.Core.Datastore;
 
 namespace NzbDrone.Core.Books
@@ -25,9 +26,21 @@ namespace NzbDrone.Core.Books
         public BookMediaType MediaType { get; set; } = BookMediaType.Audiobook;
         public string WorkProviderId { get; set; }
         public string EditionProviderId { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string SourceEditionId { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool RequireExactEdition { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public bool? MonitorBook { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int PinnedBookId { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool HasSeparateAudiobookSetup { get; set; }
         public List<string> NarratorNames { get; set; }
         public bool RequiresEdition { get; set; }
         public bool Search { get; set; }
+
+        internal RequestedNarration Copy() => (RequestedNarration)MemberwiseClone();
     }
 
     public class PendingAuthorImport : ModelBase

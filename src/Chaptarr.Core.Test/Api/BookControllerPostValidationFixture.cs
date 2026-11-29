@@ -183,5 +183,24 @@ namespace Chaptarr.Core.Test.Api
                 failure.PropertyName == "ForeignEditionId" &&
                 failure.ErrorMessage.Contains("provider prefix")));
         }
+
+        [TestCase("ebook", 1, true, false)]
+        [TestCase(null, 1, true, false)]
+        [TestCase("audiobook", 0, true, false)]
+        [TestCase("audiobook", 2, true, false)]
+        [TestCase("audiobook", 1, false, false)]
+        [TestCase("audiobook", 1, true, true)]
+        public void invalid_exact_edition_request_stops_before_add(string scope, int selections, bool manual, bool any)
+        {
+            var controller = new TestableBookController(null, null, LogManager.GetCurrentClassLogger())
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            };
+            var resource = new BookResource { Editions = new(), AnyEditionOk = any };
+            for (var i = 0; i < selections; i++)
+                resource.Editions.Add(new() { ForeignEditionId = $"hc:edition:{i + 1}", ManualAdd = manual, Monitored = true });
+            var response = controller.AddBook(scope, resource, requireExactEdition: true).GetAwaiter().GetResult();
+            Assert.That(response.Result, Is.TypeOf<BadRequestObjectResult>());
+        }
     }
 }

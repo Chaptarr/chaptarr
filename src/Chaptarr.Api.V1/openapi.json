@@ -1702,6 +1702,15 @@
         ],
         "parameters": [
           {
+            "name": "requireExactEdition",
+            "in": "query",
+            "description": "Require the selected source edition on a native audiobook add.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
             "name": "mediaType",
             "in": "query",
             "schema": {
@@ -1741,8 +1750,19 @@
           }
         },
         "responses": {
+          "201": {
+            "description": "Created. An exact audiobook add returns the book with its saved edition selection.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BookResource" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid book add or exact edition selection."
+          },
           "409": {
-            "description": "Conflict",
+            "description": "Ambiguous provider identity or conflicting audiobook edition request.",
             "content": {
               "text/plain": {
                 "schema": {
@@ -1751,7 +1771,10 @@
               },
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProviderAmbiguityResource"
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/ProviderAmbiguityResource" },
+                    { "$ref": "#/components/schemas/ApiErrorResource" }
+                  ]
                 }
               },
               "text/json": {

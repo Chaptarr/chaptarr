@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -21,6 +22,7 @@ using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.ImportLists;
 using NzbDrone.Core.ImportLists.Exclusions;
+using NzbDrone.Core.IndexerSearch;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
@@ -39,6 +41,8 @@ namespace NzbDrone.Core.Books.Services
     {
         // The ONLY way to add data to the library
         Task<Author> AddAuthorAsync(string providerId, MonitoringConfig config = null);
+        Task<Book> AddExactAudiobookAsync(string providerId, MonitoringConfig config, RequestedNarration request, bool monitor, bool search)
+            => throw new NotImplementedException();
         Task<Author> AddAuthorMonitoringBookAsync(string authorProviderId, string bookProviderId);
         Task<List<Author>> AddAuthorsMonitoringSeriesAsync(string[] authorProviderIds, string seriesProviderId);
         Task<Author> RefreshAuthorAsync(int authorId);
@@ -107,6 +111,9 @@ namespace NzbDrone.Core.Books.Services
         public bool QueueIfUnavailable { get; set; } = false;
         internal int? PendingImportId { get; set; }
         internal long PendingImportVersion { get; set; }
+        internal string PendingProviderId { get; set; }
+        internal RequestedNarration ExactSelection { get; set; }
+        internal Action SaveExactPin { get; set; }
         public bool IsFromQueue { get; set; } = false;  // Prevents re-queuing when processing from queue
         public bool CreateAudiobook { get; set; } = true;
         public bool CreateEbook { get; set; } = true;
@@ -253,7 +260,9 @@ namespace NzbDrone.Core.Books.Services
             }
         }
 
-        public async Task<Author> AddAuthorAsync(string providerId, MonitoringConfig config = null)
+        public Task<Author> AddAuthorAsync(string providerId, MonitoringConfig config = null) => AddAuthorAsync(providerId, config, null);
+
+        private async Task<Author> AddAuthorAsync(string providerId, MonitoringConfig config, Author fetchedAuthor)
         {
             _logger.Debug("AddAuthorAsync called with provider ID: {0}", providerId);
             var overallStopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -297,7 +306,7 @@ namespace NzbDrone.Core.Books.Services
                 // Fetch author info from metadata server
                 _logger.Debug("Calling GetAuthorInfo with provider ID: {0}", providerId);
                 var apiStopwatch = System.Diagnostics.Stopwatch.StartNew();
-                author = await FetchAuthorBlobAsync(providerId);
+                author = fetchedAuthor ?? await FetchAuthorBlobAsync(providerId);
                 apiStopwatch.Stop();
                 _logger.Debug("GetAuthorInfo returned author: {0} (ID: {1}) in {2}ms", 
                     author?.Name, author?.Id, apiStopwatch.ElapsedMilliseconds);
@@ -412,6 +421,7 @@ namespace NzbDrone.Core.Books.Services
                 // while holding SQLite's unrelated-author insertion gate.
                 writeGate?.Release();
                 writeGate = null;
+                if (config?.ExactSelection != null) return existing;
                 return HandleExistingAuthor(existing, author, config, out existingIdentityVerified);
             }
 
@@ -665,6 +675,116 @@ namespace NzbDrone.Core.Books.Services
                 };
                 throw new ValidationException(new[] { failure });
             }
+        }
+
+        public async Task<Book> AddExactAudiobookAsync(string providerId, MonitoringConfig config, RequestedNarration request, bool monitor, bool search)
+        {
+            var work = request.WorkProviderId;
+            var source = request.SourceEditionId;
+            void CheckVersion()
+            {
+                if (config.PendingImportId is int id && !_pendingImportService.IsActiveRequest(id, config.PendingImportVersion))
+                    throw new OperationCanceledException("Pending audiobook request changed.");
+            }
+            Book Verify(Book pinned)
+            {
+                CheckVersion();
+                if (!BookEditionIdentity.HasExactAudiobookPin(pinned, work, source) || pinned.IsMonitored() != monitor ||
+                    !AuthorIdentity.GetProviderIdentityTokens(pinned.Author).Contains(providerId))
+                    throw new ExactAudiobookEditionException(work, source, "the stored pin changed.");
+                return pinned;
+            }
+            Book Complete(Book pinned)
+            {
+                Verify(pinned);
+                if (search && (pinned.IsMonitored() || !pinned.Author.IsMonitoredForMediaType(true)))
+                {
+                    if (request.PinnedBookId == 0)
+                    {
+                        request.PinnedBookId = pinned.Id;
+                        config.SaveExactPin?.Invoke();
+                    }
+                    pinned = Verify(_bookService.GetBook(pinned.Id));
+                    try
+                    {
+                        _commandQueueManager.Push(new BookSearchCommand(new() { pinned.Id })
+                        {
+                            ExactAudiobookWorkId = work, ExactAudiobookEditionId = source
+                        }, trigger: BookSearchCommand.SearchOnAddTrigger(pinned.Author, pinned.MediaType));
+                    }
+                    catch (Exception ex) when (!config.IsFromQueue && ex is not OperationCanceledException)
+                    {
+                        var id = _pendingImportService.EnqueueAsync(providerId, config, "UserInterface").GetAwaiter().GetResult();
+                        throw new PendingBookRequestException(id);
+                    }
+                    return Verify(_bookService.GetBook(pinned.Id));
+                }
+                return pinned;
+            }
+            var remote = await FetchAuthorBlobAsync(providerId);
+            var works = (remote.Books ?? new List<Book>()).Where(book => BookIdentity.GetStableWorkProviderIdentityTokens(book).Contains(work)).ToList();
+            if (!AuthorIdentity.GetProviderIdentityTokens(remote).Contains(providerId) || works.Count == 0)
+                throw new BookNotFoundException(work);
+            var parents = works.Where(book => book.MediaType == BookMediaType.Audiobook).ToList();
+            if (parents.Count == 0) throw new ExactAudiobookEditionException(work, source, "the authoritative catalog has no audio edition.", false);
+            if (parents.Count > 1) throw new ExactAudiobookEditionException(work, source, "multiple catalog books match.");
+            var parent = parents[0];
+            var matches = (parent.Editions ?? new List<Edition>()).Where(edition => source != null &&
+                BookEditionIdentity.AudiobookSourceEditionId(edition.ForeignEditionId) == source).ToList();
+            if (matches.Count > 1) throw new ExactAudiobookEditionException(work, source, "multiple catalog editions match.");
+            if (matches.Count == 0 || !EditionReadingFormat.IsAudiobook(matches[0].ReadingFormatId))
+                throw new ExactAudiobookEditionException(work, source, "the authoritative catalog has no matching audio edition.", false);
+            var edition = matches[0];
+            var lookupIds = ImportListExclusionBookMatcher.GetLookupIds(parent)
+                .Concat(AuthorIdentity.GetProviderIdentityTokenList(remote)).Concat(BookEditionIdentity.GetEditionProviderIds(edition))
+                .Append(source).Append(edition.ForeignEditionId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            void CheckRequest(IDbConnection connection = null, IDbTransaction transaction = null)
+            {
+                if (connection != null && config.PendingImportId is int pendingId)
+                {
+                    var sql = "SELECT \"Version\" FROM \"PendingAuthorImport\" WHERE \"Id\" = @pendingId" +
+                        (connection is NpgsqlConnection ? " FOR UPDATE" : "");
+                    if (connection.QuerySingleOrDefault<long?>(sql, new { pendingId }, transaction) != config.PendingImportVersion)
+                        throw new OperationCanceledException("Pending audiobook request changed before selection.");
+                }
+                else CheckVersion();
+                if (_importListExclusionService.FindByForeignId(lookupIds, connection, transaction)
+                    .Any(exclusion => ImportListExclusionBookMatcher.AppliesToMediaType(exclusion, BookMediaType.Audiobook)))
+                    throw new ExactAudiobookEditionException(work, source, "an import list exclusion applies.");
+            }
+            CheckRequest();
+            if (config.IsFromQueue && !string.Equals(config.PendingProviderId, providerId, StringComparison.OrdinalIgnoreCase) &&
+                _pendingImportService.HasExactOverlap(providerId, work, incomingExact: true))
+                throw new ExactAudiobookEditionException(work, source, "the selected primary author has another pending request for this work.");
+            config.ExactSelection = request;
+            config.QueueIfUnavailable = false;
+            var owner = FindExistingAuthor(providerId, remote);
+            var local = _bookService.FindAllByWorkProviderId(work[..work.IndexOf(':')], ProviderIdHelper.StripPrefix(work), BookMediaType.Audiobook);
+            if (local.Any(book => book.AuthorId != owner?.Id))
+                throw new ExactAudiobookEditionException(work, source, "another author owns the local audiobook.");
+            owner ??= await AddAuthorAsync(providerId, config, remote);
+            using var requestWriter = PendingAuthorImportService.EnterWriter(config.PendingProviderId ?? providerId);
+            using var writer = BookService.EnterWantedEditionLock(owner, _logger);
+            CheckRequest();
+            if (!config.IsFromQueue && _pendingImportService.HasExactOverlap(providerId, work, true))
+                throw new PendingBookRequestException(_pendingImportService.EnqueueAsync(providerId, config, "UserInterface").GetAwaiter().GetResult());
+            if (!AuthorIdentity.GetProviderIdentityTokens(owner).Contains(providerId))
+                throw new AuthorIdentityUnverifiedException("The requested audiobook's primary author is not yet verified.");
+            if (request.PinnedBookId > 0)
+            {
+                if (!local.Any(book => book.Id == request.PinnedBookId))
+                    throw new ExactAudiobookEditionException(work, source, "the pinned audiobook was removed.");
+                return Complete(_bookService.GetBook(request.PinnedBookId));
+            }
+            if (!RequestedWorkExists(owner.Id, work, BookMediaType.Audiobook))
+            {
+                PrepareRequestedNarrations(remote, config);
+                ProcessBooksForAuthor(owner, new() { parent }, config, remote.Series);
+            }
+            var book = _bookService.PinExactAudiobook(owner, request, edition, monitor, CheckRequest);
+            if (!owner.HasMediaTypeSettings(BookMediaType.Audiobook))
+                book.Author = ApplyExistingAuthorProgressiveSettings(owner, config);
+            return Complete(book);
         }
 
         private async Task<Author> RetainPendingCatalogRequest(Author author, string authorProviderId, MonitoringConfig config, bool force = false)
@@ -1118,6 +1238,14 @@ namespace NzbDrone.Core.Books.Services
                 {
                     var id = BookEditionIdentity.NormalizeRequestedEditionProviderId(request.EditionProviderId);
                     var parentWorks = new HashSet<Book>(workLookup[(request.MediaType, request.WorkProviderId.ToLowerInvariant())], ReferenceEqualityComparer.Instance);
+                    if (request.RequireExactEdition)
+                    {
+                        protectedWorks.UnionWith(parentWorks.SelectMany(BookIdentity.GetStableWorkProviderIdentityTokens));
+                        foreach (var edition in parentWorks.SelectMany(book => book.Editions ?? new List<Edition>())
+                            .Where(edition => BookEditionIdentity.AudiobookSourceEditionId(edition.ForeignEditionId) == request.SourceEditionId))
+                            protectedEditions.Add(edition.ForeignEditionId);
+                        continue;
+                    }
                     var matches = parentWorks.SelectMany(book => book.Editions ?? new List<Edition>())
                         .Where(edition => BookEditionIdentity.MatchesRequestedNarration(edition, request.EditionProviderId,
                             request.MediaType == BookMediaType.Audiobook ? request.NarratorNames : null)).ToList();
@@ -2537,6 +2665,7 @@ namespace NzbDrone.Core.Books.Services
                 var monitorThisBook = hasSpecificBookMode
                     ? shouldMonitorThisBook
                     : !initialPolicyPending && ShouldMonitorCurrentBook(book, monitorMode, selectedCurrentBookByMedia.GetValueOrDefault(book.MediaType));
+                if (config?.ExactSelection != null) monitorThisBook = false;
 
                 if (book.MediaType == BookMediaType.Audiobook)
                 {

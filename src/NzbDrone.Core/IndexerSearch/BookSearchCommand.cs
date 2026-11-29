@@ -9,6 +9,8 @@ namespace NzbDrone.Core.IndexerSearch
         public List<int> BookIds { get; set; }
 
         public bool MonitoredOnly { get; set; }
+        public string ExactAudiobookWorkId { get; set; }
+        public string ExactAudiobookEditionId { get; set; }
 
         public static CommandTrigger SearchOnAddTrigger(Book book) => SearchOnAddTrigger(book.Author, book.MediaType);
 
