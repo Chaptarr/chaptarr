@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NLog;
 using NzbDrone.Core.MetadataSource;
+using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Books
 {
@@ -25,6 +26,42 @@ namespace NzbDrone.Core.Books
         public static bool HasNarration(Edition edition) => GetNarratorNames(edition).Count > 0;
 
         public static bool IsNarratedAudiobookEdition(Edition edition) => EditionReadingFormat.IsAudiobook(edition?.ReadingFormatId) && HasNarration(edition);
+
+        public static string AudiobookSourceEditionId(string value)
+        {
+            value = value?.Trim();
+            if (string.IsNullOrEmpty(value)) return null;
+            if (value.EndsWith("-audiobook", StringComparison.OrdinalIgnoreCase)) value = value[..^10];
+            if (value.EndsWith("-ebook", StringComparison.OrdinalIgnoreCase) || value.EndsWith("-default", StringComparison.OrdinalIgnoreCase)) return null;
+            var separator = value.IndexOf(':');
+            if (separator <= 0) return null;
+            var source = value[..separator].ToLowerInvariant();
+            var id = value[(separator + 1)..];
+            if (source == "hc" && id.StartsWith("edition:", StringComparison.OrdinalIgnoreCase))
+            {
+                source = "hc-ed";
+                id = id[8..];
+            }
+            if (!ProviderIdValidator.IsValidId(id) || id != id.Trim()) return null;
+            return source switch
+            {
+                "hc-ed" when id.All(char.IsAsciiDigit) => $"hc:edition:{id}",
+                "gr" or "gr-ed" when id.All(char.IsAsciiDigit) => $"gr:{id}",
+                "az" => $"az:{id.ToUpperInvariant()}",
+                "ol" when id.EndsWith("M", StringComparison.OrdinalIgnoreCase) => $"ol:{id.ToUpperInvariant()}",
+                "gb" => $"gb:{id}",
+                _ => null
+            };
+        }
+
+        public static bool HasExactAudiobookPin(Book book, string work, string source)
+        {
+            if (book?.MediaType != BookMediaType.Audiobook || book.AnyEditionOk || source == null ||
+                !BookIdentity.GetStableWorkProviderIdentityTokens(book).Contains(work)) return false;
+            var selected = book.Editions?.Where(edition => edition.Monitored).ToList();
+            return selected?.Count == 1 && selected[0].ManualAdd && EditionReadingFormat.IsAudiobook(selected[0].ReadingFormatId) &&
+                AudiobookSourceEditionId(selected[0].ForeignEditionId) == source;
+        }
 
         public static bool HasSameNarration(Edition left, Edition right)
         {

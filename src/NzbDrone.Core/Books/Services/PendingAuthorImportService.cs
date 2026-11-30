@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json;
@@ -26,6 +27,7 @@ namespace NzbDrone.Core.Books.Services
         PagingSpec<PendingAuthorImport> GetPaged(PagingSpec<PendingAuthorImport> pagingSpec);
         List<PendingAuthorImport> GetDueForProcessing(int limit = 10);
         PendingAuthorImport GetByProviderId(string providerId);
+        bool HasExactOverlap(string authorId, string workId, bool incomingExact) => false;
         bool UpdateStatus(PendingAuthorImport item, PendingImportStatus status, string error, long? expectedVersion = null);
         bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous);
         void ScheduleRetry(PendingAuthorImport item, string error);
@@ -49,6 +51,19 @@ namespace NzbDrone.Core.Books.Services
         private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
         private readonly IProviderAliasService _providerAliases;
+        private static readonly object[] WriterLocks = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
+
+        internal static IDisposable EnterWriter(string providerId)
+        {
+            var gate = WriterLocks[(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(providerId) % WriterLocks.Length];
+            Monitor.Enter(gate);
+            return new WriterLease(gate);
+        }
+
+        private sealed class WriterLease(object gate) : IDisposable
+        {
+            public void Dispose() => Monitor.Exit(gate);
+        }
 
         public PendingAuthorImportService(
             IPendingAuthorImportRepository repository,
@@ -62,6 +77,17 @@ namespace NzbDrone.Core.Books.Services
             _eventAggregator = eventAggregator;
             _logger = logger;
             _providerAliases = providerAliases;
+        }
+
+        public bool HasExactOverlap(string authorId, string workId, bool incomingExact)
+        {
+            var pending = _repository.GetActiveByProviderId(NormalizeProviderId(authorId));
+            if (pending?.HasAudiobook() != true) return false;
+            if (!incomingExact && !HasStrictNarration(pending.AudiobookNarrations)) return false;
+            if (incomingExact && new[] { pending.AudiobookBooksToAdd, pending.AudiobookBooksToMonitor, pending.AudiobookBooksToSearch }
+                .Any(ids => ParseRequestedProviderIds(ids).Contains(workId))) return true;
+            return ParseRequestedNarrations(pending.AudiobookNarrations, activeRequest: true).Any(request => request.MediaType == BookMediaType.Audiobook &&
+                (incomingExact || request.RequireExactEdition) && string.Equals(request.WorkProviderId, workId, StringComparison.OrdinalIgnoreCase));
         }
 
         public Task<int> EnqueueAsync(string providerId, MonitoringConfig config, string sourceApplication)
@@ -107,9 +133,37 @@ namespace NzbDrone.Core.Books.Services
             {
                 // Check for existing active pending
                 var existing = _repository.GetActiveByProviderId(providerId);
+                using var writer = EnterWriter(providerId);
+                if (existing != null && (HasStrictNarration(existing.AudiobookNarrations) ||
+                    config.AudiobookNarrations?.Any(request => request.RequireExactEdition) == true) && !IsActiveRequest(existing.Id, existing.Version))
+                    continue;
                 if (existing != null)
                 {
                     _logger.Debug("Found existing pending import for {0}, merging configuration", providerId);
+
+                    var incomingNarrations = config.AudiobookNarrations?.Select(request => request.Copy()).ToList() ?? new();
+                    var checkSources = incomingNarrations.Any(request => request.SourceEditionId != null || request.RequireExactEdition) ||
+                        existing.AudiobookNarrations?.Contains(nameof(RequestedNarration.SourceEditionId), StringComparison.OrdinalIgnoreCase) == true;
+                    var savedNarrations = checkSources ? ParseRequestedNarrations(existing.AudiobookNarrations, activeRequest: true) : new();
+                    var comparer = StringComparer.OrdinalIgnoreCase;
+                    var savedWorks = checkSources ? new[] { existing.AudiobookBooksToAdd, existing.AudiobookBooksToMonitor, existing.AudiobookBooksToSearch }
+                        .SelectMany(ParseRequestedProviderIds).ToHashSet(comparer) : new(comparer);
+                    var incomingWorks = new[] { config.AudiobookBooksToAdd, config.AudiobookBooksToMonitor, config.AudiobookBooksToSearch }
+                        .SelectMany(ids => ids ?? new List<string>()).ToHashSet(comparer);
+                    var audioIncoming = incomingNarrations.Where(request => request.MediaType == BookMediaType.Audiobook).ToList();
+                    var audioSaved = savedNarrations.Where(request => request.MediaType == BookMediaType.Audiobook).ToList();
+                    foreach (var exact in incomingNarrations.Where(request => request.RequireExactEdition))
+                    {
+                        var sameWork = savedNarrations.Where(request => request.MediaType == exact.MediaType &&
+                            string.Equals(request.WorkProviderId, exact.WorkProviderId, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (sameWork.Any(request => request.SourceEditionId != exact.SourceEditionId) ||
+                            !sameWork.Any(request => !request.RequireExactEdition) && savedWorks.Contains(exact.WorkProviderId) ||
+                            RequestedBookSearch.Read(existing.ExplicitBookSearches).Any(permission => permission.Matches(exact.MediaType, exact.WorkProviderId, null)))
+                        {
+                            throw new ExactAudiobookEditionException(exact.WorkProviderId, exact.SourceEditionId,
+                                $"pending request {existing.Id} has overlapping work without a matching source edition. Retry after it finishes.");
+                        }
+                    }
 
                     // Keep explicit author setup choices when automatic list demand shares this request.
                     var authored = existing.IsAuthorSettingsRequest && !config.IsAuthorSettingsRequest;
@@ -118,7 +172,58 @@ namespace NzbDrone.Core.Books.Services
                     var gates = (existing.AudiobookMonitored, existing.EbookMonitored);
                     // Merge compatible settings (widen scope if needed)
                     bool updated = false;
-                    var explicitJson = RequestedBookSearch.Write(RequestedBookSearch.Read(existing.ExplicitBookSearches).Concat(explicitSearches));
+                    var savedPermissions = RequestedBookSearch.Read(existing.ExplicitBookSearches);
+                    var incomingPermissions = explicitSearches.Select(search => new RequestedBookSearch { MediaType = search.MediaType,
+                        WorkProviderId = search.WorkProviderId, EditionProviderId = search.EditionProviderId, RequireExactEdition = search.RequireExactEdition }).ToList();
+                    var strictTargets = savedNarrations.Concat(incomingNarrations).Where(request => request.RequireExactEdition).ToList();
+                    // The row-wide settings flag can belong to an ebook-only request.
+                    var separateSetup = strictTargets.Any(request => request.HasSeparateAudiobookSetup) ||
+                        existing.HasAudiobook() && !audioSaved.Any(request => request.RequireExactEdition) &&
+                            (existing.IsAuthorSettingsRequest || audioSaved.Count == 0 && savedWorks.Count == 0) ||
+                        config.CreateAudiobook && !audioIncoming.Any(request => request.RequireExactEdition) &&
+                            (config.IsAuthorSettingsRequest || audioIncoming.Count == 0 && incomingWorks.Count == 0);
+                    if (separateSetup && strictTargets.Any(request => !request.HasSeparateAudiobookSetup))
+                    {
+                        foreach (var target in strictTargets) target.HasSeparateAudiobookSetup = true;
+                        updated = true;
+                    }
+                    var promotedSaved = new HashSet<string>(comparer);
+                    var promotedIncoming = new HashSet<string>(comparer);
+                    foreach (var exact in strictTargets)
+                    {
+                        void Promote(IEnumerable<RequestedNarration> requests, List<RequestedBookSearch> permissions, HashSet<string> works)
+                        {
+                            foreach (var legacy in requests.Where(request => !request.RequireExactEdition &&
+                                request.MediaType == exact.MediaType && request.SourceEditionId == exact.SourceEditionId &&
+                                comparer.Equals(request.WorkProviderId, exact.WorkProviderId)))
+                            {
+                                works.Add(legacy.WorkProviderId);
+                                foreach (var permission in permissions.Where(search => search.Matches(legacy.MediaType, legacy.WorkProviderId, legacy.EditionProviderId)))
+                                {
+                                    permission.EditionProviderId = exact.SourceEditionId;
+                                    permission.RequireExactEdition = true;
+                                }
+                            }
+                        }
+                        Promote(savedNarrations, savedPermissions, promotedSaved);
+                        Promote(incomingNarrations, incomingPermissions, promotedIncoming);
+                    }
+                    var explicitJson = RequestedBookSearch.Write(savedPermissions.Concat(incomingPermissions));
+                    List<string> Remaining(List<string> ids) => ids?.Where(id => !promotedIncoming.Contains(id)).ToList();
+                    var audioMonitor = Remaining(config.AudiobookBooksToMonitor);
+                    var audioAdd = Remaining(config.AudiobookBooksToAdd);
+                    var audioSearch = Remaining(config.AudiobookBooksToSearch);
+                    // A shared work ID cannot prove which request selected an edition.
+                    foreach (var legacy in audioSaved.Where(request => !request.RequireExactEdition && request.SourceEditionId != null &&
+                        incomingWorks.Contains(request.WorkProviderId) && !audioIncoming.Any(other => comparer.Equals(other.WorkProviderId, request.WorkProviderId))))
+                    {
+                        legacy.SourceEditionId = null;
+                        updated = true;
+                    }
+                    if (updated) existing.AudiobookNarrations = JsonConvert.SerializeObject(savedNarrations);
+                    foreach (var legacy in audioIncoming.Where(request => !request.RequireExactEdition && savedWorks.Contains(request.WorkProviderId) &&
+                        !audioSaved.Any(other => comparer.Equals(other.WorkProviderId, request.WorkProviderId))))
+                        legacy.SourceEditionId = null;
                     if (explicitJson != (existing.ExplicitBookSearches ?? "[]"))
                     {
                         existing.ExplicitBookSearches = explicitJson;
@@ -131,6 +236,7 @@ namespace NzbDrone.Core.Books.Services
                     {
                         // Preserve legacy typed monitoring before an explicit incoming phase separates new search-only demand.
                         var legacyMonitoring = ParseRequestedNarrations(existing.AudiobookNarrations, activeRequest: true)
+                            .Where(request => !request.RequireExactEdition)
                             .ToLookup(request => request.MediaType, request => request.WorkProviderId);
                         if (config.CreateAudiobook && existing.HasAudiobook() && existing.AudiobookBooksToMonitor == null &&
                             config.AudiobookBooksToMonitor != null && legacyMonitoring[BookMediaType.Audiobook].Any())
@@ -145,9 +251,9 @@ namespace NzbDrone.Core.Books.Services
                             updated = true;
                         }
                     }
-                    if (config.AudiobookNarrations?.Any() == true)
+                    if (incomingNarrations.Count > 0)
                     {
-                        var json = MergeRequestedNarrations(existing.AudiobookNarrations, config.AudiobookNarrations);
+                        var json = MergeRequestedNarrations(existing.AudiobookNarrations, incomingNarrations);
                         if (json != existing.AudiobookNarrations)
                         {
                             existing.AudiobookNarrations = json;
@@ -190,17 +296,17 @@ namespace NzbDrone.Core.Books.Services
                     }
                     else if (config.CreateAudiobook && existing.HasAudiobook() && TryMergeProviderIds(
                             existing.AudiobookBooksToMonitor,
-                            config.AudiobookBooksToMonitor,
+                            audioMonitor,
                             nameof(existing.AudiobookBooksToMonitor),
                             providerId,
-                            out var audiobookBooksToMonitor, config.AudiobookBooksToAdd))
+                            out var audiobookBooksToMonitor, (audioAdd ?? new()).Concat(promotedSaved)))
                     {
                         existing.AudiobookBooksToMonitor = audiobookBooksToMonitor;
                         updated = true;
                     }
 
                     if (config.CreateAudiobook && TryMergeProviderIds(existing.AudiobookBooksToAdd,
-                            config.AudiobookBooksToAdd, nameof(existing.AudiobookBooksToAdd), providerId, out var audiobookBooksToAdd, config.AudiobookBooksToMonitor))
+                            audioAdd, nameof(existing.AudiobookBooksToAdd), providerId, out var audiobookBooksToAdd, (audioMonitor ?? new()).Concat(promotedSaved)))
                     {
                         existing.AudiobookBooksToAdd = audiobookBooksToAdd;
                         updated = true;
@@ -274,10 +380,10 @@ namespace NzbDrone.Core.Books.Services
 
                     if (config.CreateAudiobook && TryMergeProviderIds(
                             existing.AudiobookBooksToSearch,
-                            config.AudiobookBooksToSearch,
+                            audioSearch,
                             nameof(existing.AudiobookBooksToSearch),
                             providerId,
-                            out var audiobookBooksToSearch))
+                            out var audiobookBooksToSearch, promotedSaved))
                     {
                         existing.AudiobookBooksToSearch = audiobookBooksToSearch;
                         updated = true;
@@ -563,10 +669,11 @@ namespace NzbDrone.Core.Books.Services
                     .Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var narration in (config.AudiobookNarrations ?? new()).Where(request => request != null && request.MediaType == media && !string.IsNullOrWhiteSpace(request.WorkProviderId)))
                 {
-                    var genericSearch = ids.Remove(narration.WorkProviderId);
-                    if (narration.Search || genericSearch) searches.Add(new RequestedBookSearch
+                    var genericSearch = !narration.RequireExactEdition && ids.Remove(narration.WorkProviderId);
+                    if (narration.Search || !narration.RequireExactEdition && genericSearch) searches.Add(new RequestedBookSearch
                     {
-                        MediaType = media, WorkProviderId = narration.WorkProviderId, EditionProviderId = narration.EditionProviderId
+                        MediaType = media, WorkProviderId = narration.WorkProviderId, EditionProviderId = narration.EditionProviderId,
+                        RequireExactEdition = narration.RequireExactEdition
                     });
                 }
                 searches.AddRange(ids.Select(id => new RequestedBookSearch { MediaType = media, WorkProviderId = id }));
@@ -650,13 +757,27 @@ namespace NzbDrone.Core.Books.Services
         {
             var saved = string.IsNullOrEmpty(savedJson) ? new List<RequestedNarration>() :
                 JsonConvert.DeserializeObject<List<RequestedNarration>>(savedJson) ?? new List<RequestedNarration>();
-            var merged = saved.Concat(incoming).Where(request => request != null)
-                .GroupBy(request => (request.MediaType, request.WorkProviderId.ToLowerInvariant(), request.EditionProviderId.ToLowerInvariant()))
+            var requests = saved.Concat(incoming).Where(request => request != null).ToList();
+            var exact = requests.Where(request => request.RequireExactEdition)
+                .Select(request => (request.MediaType, request.WorkProviderId.ToLowerInvariant(), request.SourceEditionId)).ToHashSet();
+            var merged = requests
+                .GroupBy(request =>
+                {
+                    var work = request.WorkProviderId.ToLowerInvariant();
+                    var strict = exact.Contains((request.MediaType, work, request.SourceEditionId));
+                    return (request.MediaType, work, strict, id: strict ? request.SourceEditionId : request.EditionProviderId.ToLowerInvariant());
+                })
                 .Select(group => new RequestedNarration
                 {
                     MediaType = group.Key.MediaType,
                     WorkProviderId = group.First().WorkProviderId,
-                    EditionProviderId = group.First().EditionProviderId,
+                    EditionProviderId = group.Key.strict ? group.Key.id : group.First().EditionProviderId,
+                    RequireExactEdition = group.Key.strict,
+                    MonitorBook = group.Key.strict ? group.Last(request => request.RequireExactEdition).MonitorBook : null,
+                    PinnedBookId = group.Key.strict ? group.Select(request => request.PinnedBookId).FirstOrDefault(id => id > 0) : 0,
+                    PinnedAuthorId = group.Key.strict ? group.FirstOrDefault(request => request.PinnedBookId > 0)?.PinnedAuthorId ?? 0 : 0,
+                    HasSeparateAudiobookSetup = group.Any(request => request.HasSeparateAudiobookSetup),
+                    SourceEditionId = group.All(request => request.SourceEditionId == group.First().SourceEditionId) ? group.First().SourceEditionId : null,
                     NarratorNames = group.LastOrDefault(request => request.NarratorNames?.Count > 0)?.NarratorNames.ToList() ?? new List<string>(),
                     RequiresEdition = group.Any(request => request.RequiresEdition),
                     Search = group.Any(request => request.Search)
@@ -668,6 +789,9 @@ namespace NzbDrone.Core.Books.Services
         {
             return incoming.Count == saved.Count && incoming.Zip(saved).All(pair =>
                 SameNarrationTarget(pair.First, pair.Second) &&
+                (!pair.First.RequireExactEdition || pair.First.SourceEditionId == pair.Second.SourceEditionId && pair.First.MonitorBook == pair.Second.MonitorBook &&
+                    pair.First.HasSeparateAudiobookSetup == pair.Second.HasSeparateAudiobookSetup && pair.First.PinnedBookId == pair.Second.PinnedBookId &&
+                    pair.First.PinnedAuthorId == pair.Second.PinnedAuthorId) &&
                 pair.First.Search == pair.Second.Search &&
                 // Metadata may have filled an absent cast after the request was queued.
                 (pair.First.NarratorNames?.Count > 0 != true || pair.Second.NarratorNames?.Count > 0 != true ||
@@ -915,13 +1039,16 @@ namespace NzbDrone.Core.Books.Services
                 item.AudiobookBooksToSearch == previous.AudiobookBooksToSearch && item.EbookBooksToSearch == previous.EbookBooksToSearch &&
                 item.AudiobookNarrations == previous.AudiobookNarrations && item.SearchForMissingBooks == previous.SearchForMissingBooks &&
                 item.ExplicitBookSearches == previous.ExplicitBookSearches)
-                return true;
+                return !HasStrictNarration(previous.AudiobookNarrations) || IsActiveRequest(item.Id, item.Version);
 
             while (true)
             {
                 var current = _repository.Find(item.Id);
                 if (current == null || !current.IsActive()) return false;
                 var unchanged = current.Version == item.Version;
+                // A stale worker's work-level arrays cannot acknowledge an exact edition.
+                if (!unchanged && (HasStrictNarration(current.AudiobookNarrations) || HasStrictNarration(previous.AudiobookNarrations)))
+                    return false;
                 var savedExplicit = current.ExplicitBookSearches;
                 var savedProgress = (current.AudiobookBooksToMonitor, current.EbookBooksToMonitor, current.AudiobookBooksToSearch,
                     current.EbookBooksToSearch, current.AudiobookNarrations, current.SearchForMissingBooks, current.AudiobookBooksToAdd, current.EbookBooksToAdd);
@@ -1005,9 +1132,12 @@ namespace NzbDrone.Core.Books.Services
             (left.NarratorNames ?? new List<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(right.NarratorNames ?? new List<string>());
 
         private static bool SameNarrationTarget(RequestedNarration left, RequestedNarration right) =>
-            left.MediaType == right.MediaType &&
+            left.MediaType == right.MediaType && left.RequireExactEdition == right.RequireExactEdition &&
             string.Equals(left.WorkProviderId, right.WorkProviderId, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(left.EditionProviderId, right.EditionProviderId, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool HasStrictNarration(string json) => json?.Contains(nameof(RequestedNarration.RequireExactEdition), StringComparison.OrdinalIgnoreCase) == true &&
+            ParseRequestedNarrations(json, activeRequest: true).Any(request => request.RequireExactEdition);
 
         public void ScheduleRetry(PendingAuthorImport item, string error)
         {
@@ -1306,6 +1436,7 @@ namespace NzbDrone.Core.Books.Services
                 {
                     return item;
                 }
+                using var writer = HasStrictNarration(item.AudiobookNarrations) ? EnterWriter(item.ProviderId) : null;
 
                 if (!mediaType.HasValue || mediaType == BookMediaType.Audiobook)
                 {
@@ -1361,6 +1492,7 @@ namespace NzbDrone.Core.Books.Services
                     return;
                 }
 
+                using var writer = HasStrictNarration(item.AudiobookNarrations) ? EnterWriter(item.ProviderId) : null;
                 item.NextAttemptAt = DateTime.UtcNow;
                 item.OverallStatus = PendingImportStatus.Retrying;
                 item.MaxAttempts = 0;

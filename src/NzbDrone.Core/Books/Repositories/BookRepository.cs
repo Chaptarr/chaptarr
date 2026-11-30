@@ -49,6 +49,8 @@ namespace NzbDrone.Core.Books
         void SetMonitored(IEnumerable<int> ids, bool monitored);
         void SetMonitoring(IList<Book> books) => throw new NotImplementedException();
         void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated);
+        void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated,
+            Action<IDbConnection, IDbTransaction> beforeWrite) => throw new NotImplementedException();
         void DeleteManyAtomic(IEnumerable<int> ids, IEnumerable<int> deletedFileIds = null);
         List<Book> GetAuthorBooksWithFiles(Author author);
         List<Book> GetBooksBySeries(int seriesId);
@@ -78,10 +80,19 @@ namespace NzbDrone.Core.Books
                 .ToList();
         }
 
-        public void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated)
+        public void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated) =>
+            UpdateManyAtomic(books, writeRelated, null);
+
+        public void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated,
+            Action<IDbConnection, IDbTransaction> beforeWrite)
         {
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            if (beforeWrite != null)
+            {
+                EditionRepository.LockSelectionBooks(books.Select(book => book.Id).Order().ToArray(), connection, transaction, _database.DatabaseType);
+                beforeWrite(connection, transaction);
+            }
             var updated = base.UpdateMany(books, connection, transaction);
             if (updated != books.Count)
             {

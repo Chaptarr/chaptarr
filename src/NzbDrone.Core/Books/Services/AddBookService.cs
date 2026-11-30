@@ -24,6 +24,7 @@ namespace NzbDrone.Core.Books
     public interface IAddBookService
     {
         Task<Book> AddBook(Book book, bool doRefresh = true);
+        Task<Book> AddExactAudiobook(Book book, string sourceEditionId);
         Task<List<Book>> AddBooks(List<Book> books, bool doRefresh = true);
     }
 
@@ -46,6 +47,7 @@ namespace NzbDrone.Core.Books
         private readonly IEditionSelector _editionSelector;
         private readonly IEditionMetadataProfileFilter _editionMetadataProfileFilter;
         private readonly IManageCommandQueue _commandQueueManager;
+        private readonly IPendingAuthorImportService _pendingImports;
 
         public AddBookService(IAuthorService authorService,
                                IAuthorLibraryService authorLibraryService,
@@ -63,7 +65,7 @@ namespace NzbDrone.Core.Books
                                IEditionMetadataProfileFilter editionMetadataProfileFilter,
                                IMetadataProfileService metadataProfileService,
                                Logger logger,
-                               IManageCommandQueue commandQueueManager)
+                               IManageCommandQueue commandQueueManager, IPendingAuthorImportService pendingImports = null)
         {
             _authorService = authorService;
             _authorLibraryService = authorLibraryService;
@@ -80,9 +82,13 @@ namespace NzbDrone.Core.Books
             _editionSelector = editionSelector;
             _editionMetadataProfileFilter = editionMetadataProfileFilter;
             _commandQueueManager = commandQueueManager;
+            _pendingImports = pendingImports;
             _metadataProfileService = metadataProfileService;
             _logger = logger;
         }
+
+        public Task<Book> AddExactAudiobook(Book book, string sourceEditionId) =>
+            RequestBookThroughAuthorCatalog(book, sourceEditionId);
 
         public async Task<Book> AddBook(Book book, bool doRefresh = true)
         {
@@ -101,6 +107,13 @@ namespace NzbDrone.Core.Books
             // we allow adding extra editions, so check if the book already exists
             Book dbBook = null;
             var requestedEditionProviderIdsForAdd = GetRequestedEditionProviderIdsFromPayload(book?.Editions);
+            if (book.MediaType == BookMediaType.Audiobook && _pendingImports != null)
+            {
+                var authorId = GetAuthorProviderId(book.Author);
+                var workId = BookIdentity.GetStableWorkProviderIdentityTokens(book).FirstOrDefault();
+                if (authorId != null && workId != null && _pendingImports.HasExactOverlap(authorId, workId, incomingExact: false))
+                    return await RequestBookThroughAuthorCatalog(book);
+            }
 
             // Canonicalize inbound provider IDs so legacy search/add payloads cannot recreate malformed rows.
                 if (!string.IsNullOrEmpty(book.HardcoverBookId))
@@ -424,7 +437,7 @@ namespace NzbDrone.Core.Books
             return book;
         }
 
-        private async Task<Book> RequestBookThroughAuthorCatalog(Book requestedBook)
+        private async Task<Book> RequestBookThroughAuthorCatalog(Book requestedBook, string exactSource = null)
         {
             var workProviderId = ResolveRequestedWorkProviderId(requestedBook, out var metadata);
             if (string.IsNullOrWhiteSpace(workProviderId))
@@ -436,6 +449,7 @@ namespace NzbDrone.Core.Books
             }
 
             var authorProviderId = GetAuthorProviderId(requestedBook.Author);
+            var requestedAuthorId = authorProviderId;
             if (metadata == null)
             {
                 try
@@ -454,7 +468,7 @@ namespace NzbDrone.Core.Books
             }
 
             var primary = metadata == null ? null : BookIdentity.GetRequestedWorkPrimaryAuthor(metadata, workProviderId, requestedBook.MediaType);
-            if (metadata != null && primary == null)
+            if (exactSource == null && metadata != null && primary == null)
             {
                 throw new ValidationException(new[]
                 {
@@ -475,16 +489,40 @@ namespace NzbDrone.Core.Books
             var searchRequested = requestedBook.AddOptions?.SearchForNewBook == true;
             var requestedIds = new List<string> { workProviderId };
 
-            // An explicit add reverses a matching import-list exclusion before the
-            // authoritative author blob is normalized. Waiting until after import
-            // would let the exclusion remove the requested work and strand the
-            // pending request forever.
-            RemoveMatchingImportListExclusions(requestedBook, primary);
-
-            var config = BuildRequestedBookMonitoringConfig(requestedBook, requestedIds, searchRequested);
+            var config = BuildRequestedBookMonitoringConfig(requestedBook, requestedIds, searchRequested, exactSource);
+            if (exactSource != null)
+            {
+                var ids = ImportListExclusionBookMatcher.GetLookupIds(requestedBook)
+                    .Concat(AuthorIdentity.GetProviderIdentityTokenList(primary ?? requestedBook.Author)).Append(exactSource).ToList();
+                if (_importListExclusionService.FindByForeignId(ids).Any(exclusion => ImportListExclusionBookMatcher.AppliesToMediaType(exclusion, mediaType)))
+                    throw new ExactAudiobookEditionException(workProviderId, exactSource, "an import list exclusion applies.");
+            }
             if (primary != null && (!string.IsNullOrWhiteSpace(primary.Name) ||
                 !AuthorIdentity.MatchesByProviderIdIntersection(requestedBook.Author, primary)))
                 config.AuthorName = primary.Name;
+            if (mediaType == BookMediaType.Audiobook && _pendingImports != null)
+            {
+                foreach (var owner in new[] { requestedAuthorId, authorProviderId }.Where(id => id != null).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (_pendingImports.HasExactOverlap(owner, workProviderId, exactSource != null))
+                        throw new PendingBookRequestException(await _pendingImports.EnqueueAsync(owner, config, "UserInterface"));
+                }
+            }
+            if (exactSource != null)
+            {
+                try
+                {
+                    if (primary == null) throw new BookNotFoundException(workProviderId);
+                    return await _authorLibraryService.AddExactAudiobookAsync(authorProviderId, config, config.AudiobookNarrations.Single(),
+                        requestedBook.AddOptions?.MonitorBook ?? true, searchRequested);
+                }
+                catch (Exception ex) when (ex is AuthorNotFoundException or BookNotFoundException or AuthorIdentityUnverifiedException)
+                {
+                    throw new PendingBookRequestException(await _pendingImports.EnqueueAsync(authorProviderId, config, "UserInterface"));
+                }
+            }
+            // Legacy adds reverse exclusions before catalog filtering can drop the requested work.
+            RemoveMatchingImportListExclusions(requestedBook, primary);
             var author = await _authorLibraryService.AddAuthorAsync(authorProviderId, config);
             if (author?.Id < 0)
             {
@@ -561,7 +599,7 @@ namespace NzbDrone.Core.Books
             }
         }
 
-        private MonitoringConfig BuildRequestedBookMonitoringConfig(Book book, List<string> requestedIds, bool searchRequested)
+        private MonitoringConfig BuildRequestedBookMonitoringConfig(Book book, List<string> requestedIds, bool searchRequested, string exactSource = null)
         {
             var author = book.Author ?? new Author();
             var mediaType = book.MediaType;
@@ -569,13 +607,17 @@ namespace NzbDrone.Core.Books
             var initialPolicy = GetInitialBookPolicy(book);
             var initialMonitorMode = initialPolicy ?? author.AddOptions?.Monitor ?? MonitorTypes.SpecificBook;
             var monitorRequested = book.AddOptions?.MonitorBook ?? true;
+            var narration = exactSource == null ? GetRequestedNarration(book) : book.Editions.Single(edition => edition.Monitored);
 
             return new MonitoringConfig
             {
                 IsManualAddition = true,
-                AudiobookNarrations = GetRequestedNarration(book) is Edition narration
+                AudiobookNarrations = narration != null
                     ? new List<RequestedNarration> { new() { WorkProviderId = requestedIds[0],
-                        EditionProviderId = BookEditionIdentity.GetTrustedForeignEditionId(narration),
+                        EditionProviderId = exactSource ?? BookEditionIdentity.GetTrustedForeignEditionId(narration),
+                        SourceEditionId = exactSource ?? BookEditionIdentity.AudiobookSourceEditionId(narration.ForeignEditionId),
+                        RequireExactEdition = exactSource != null,
+                        MonitorBook = exactSource == null ? null : monitorRequested,
                         NarratorNames = BookEditionIdentity.GetNarratorNames(narration), RequiresEdition = true, Search = searchRequested } }
                     : null,
                 AuthorName = author.Name,
@@ -604,11 +646,11 @@ namespace NzbDrone.Core.Books
                 MonitorMode = author.AddOptions?.Monitor ?? MonitorTypes.SpecificBook,
                 SpecificBookProviderIds = new HashSet<string>(requestedIds, StringComparer.OrdinalIgnoreCase),
                 SpecificBookMediaType = mediaType,
-                AudiobookBooksToAdd = isAudiobook && !monitorRequested ? requestedIds : null,
+                AudiobookBooksToAdd = isAudiobook && exactSource == null && !monitorRequested ? requestedIds : null,
                 EbookBooksToAdd = !isAudiobook && !monitorRequested ? requestedIds : null,
-                AudiobookBooksToMonitor = isAudiobook && monitorRequested ? requestedIds : null,
+                AudiobookBooksToMonitor = isAudiobook && exactSource == null && monitorRequested ? requestedIds : null,
                 EbookBooksToMonitor = !isAudiobook && monitorRequested ? requestedIds : null,
-                AudiobookBooksToSearch = isAudiobook && searchRequested ? requestedIds : null,
+                AudiobookBooksToSearch = isAudiobook && exactSource == null && searchRequested ? requestedIds : null,
                 EbookBooksToSearch = !isAudiobook && searchRequested ? requestedIds : null
             };
         }

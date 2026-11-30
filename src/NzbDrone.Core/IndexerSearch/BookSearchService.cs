@@ -231,6 +231,11 @@ namespace NzbDrone.Core.IndexerSearch
                     _logger.Debug("Loaded selected-search catalog for author {0}: {1} books in {2} ms", book.AuthorId, catalog.Count, timer.ElapsedMilliseconds);
                 }
 
+                if (message.ExactAudiobookEditionId != null)
+                {
+                    book = catalog.FirstOrDefault(candidate => candidate.Id == bookId);
+                    if (!BookEditionIdentity.HasExactAudiobookPin(book, message.ExactAudiobookWorkId, message.ExactAudiobookEditionId)) continue;
+                }
                 var grabbed = SearchForBooks(new[] { book }, message.Trigger == CommandTrigger.Manual,
                     authorCatalog: catalog, allowUnmonitored: allowUnmonitored).GetAwaiter().GetResult();
                 _logger.ProgressInfo("Book search completed. {0} reports downloaded.", grabbed);

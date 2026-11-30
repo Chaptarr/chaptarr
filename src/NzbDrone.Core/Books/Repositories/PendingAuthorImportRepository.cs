@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using Dapper;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Messaging.Events;
 
@@ -96,6 +99,35 @@ namespace NzbDrone.Core.Books
         public List<PendingAuthorImport> GetAll()
         {
             return All().OrderByDescending(x => x.CreatedAt).ToList();
+        }
+
+        internal static void RecordExactPin(IDbConnection connection, IDbTransaction transaction, PendingAuthorImport locked,
+            RequestedNarration target, int bookId, int authorId)
+        {
+            var narrations = JArray.Parse(locked.AudiobookNarrations ?? "[]");
+            var matches = narrations.OfType<JObject>().Select(entry => (Entry: entry, Request: entry.ToObject<RequestedNarration>()))
+                .Where(pair => pair.Request.RequireExactEdition && pair.Request.MediaType == BookMediaType.Audiobook &&
+                    string.Equals(pair.Request.WorkProviderId, target.WorkProviderId, StringComparison.OrdinalIgnoreCase) &&
+                    pair.Request.SourceEditionId == target.SourceEditionId).ToList();
+            if (!target.RequireExactEdition || target.MediaType != BookMediaType.Audiobook || target.SourceEditionId == null ||
+                matches.Count != 1 || matches[0].Request.PinnedBookId != 0 || matches[0].Request.MonitorBook != target.MonitorBook)
+                throw new OperationCanceledException("Pending audiobook selection changed before its pin was saved.");
+
+            var entry = matches[0].Entry;
+            var pinField = nameof(RequestedNarration.PinnedBookId);
+            entry[entry.Property(pinField, StringComparison.OrdinalIgnoreCase)?.Name ?? pinField] = bookId;
+            var ownerField = nameof(RequestedNarration.PinnedAuthorId);
+            entry[entry.Property(ownerField, StringComparison.OrdinalIgnoreCase)?.Name ?? ownerField] = authorId;
+            var saved = narrations.ToString(Formatting.None);
+            var updated = connection.Execute(@"
+                UPDATE ""PendingAuthorImport""
+                   SET ""AudiobookNarrations"" = @saved, ""Version"" = ""Version"" + 1, ""UpdatedAt"" = @now
+                 WHERE ""Id"" = @Id AND ""Version"" = @Version AND ""OverallStatus"" = @OverallStatus
+                   AND ""AudiobookNarrations"" = @AudiobookNarrations",
+                new { locked.Id, locked.Version, locked.OverallStatus, locked.AudiobookNarrations, saved, now = DateTime.UtcNow }, transaction);
+            if (updated != 1) throw new OperationCanceledException("Pending audiobook request changed before its pin was saved.");
+            locked.AudiobookNarrations = saved;
+            locked.Version++;
         }
 
         public bool TryUpdateRequest(PendingAuthorImport item, long expectedVersion)
