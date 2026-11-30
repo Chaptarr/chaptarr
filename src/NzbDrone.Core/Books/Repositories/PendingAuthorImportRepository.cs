@@ -102,7 +102,7 @@ namespace NzbDrone.Core.Books
         }
 
         internal static void RecordExactPin(IDbConnection connection, IDbTransaction transaction, PendingAuthorImport locked,
-            RequestedNarration target, int bookId)
+            RequestedNarration target, int bookId, int authorId)
         {
             var narrations = JArray.Parse(locked.AudiobookNarrations ?? "[]");
             var matches = narrations.OfType<JObject>().Select(entry => (Entry: entry, Request: entry.ToObject<RequestedNarration>()))
@@ -116,6 +116,8 @@ namespace NzbDrone.Core.Books
             var entry = matches[0].Entry;
             var pinField = nameof(RequestedNarration.PinnedBookId);
             entry[entry.Property(pinField, StringComparison.OrdinalIgnoreCase)?.Name ?? pinField] = bookId;
+            var ownerField = nameof(RequestedNarration.PinnedAuthorId);
+            entry[entry.Property(ownerField, StringComparison.OrdinalIgnoreCase)?.Name ?? ownerField] = authorId;
             var saved = narrations.ToString(Formatting.None);
             var updated = connection.Execute(@"
                 UPDATE ""PendingAuthorImport""

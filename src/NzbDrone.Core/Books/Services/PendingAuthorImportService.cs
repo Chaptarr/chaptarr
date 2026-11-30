@@ -775,6 +775,7 @@ namespace NzbDrone.Core.Books.Services
                     RequireExactEdition = group.Key.strict,
                     MonitorBook = group.Key.strict ? group.Last(request => request.RequireExactEdition).MonitorBook : null,
                     PinnedBookId = group.Key.strict ? group.Select(request => request.PinnedBookId).FirstOrDefault(id => id > 0) : 0,
+                    PinnedAuthorId = group.Key.strict ? group.FirstOrDefault(request => request.PinnedBookId > 0)?.PinnedAuthorId ?? 0 : 0,
                     HasSeparateAudiobookSetup = group.Any(request => request.HasSeparateAudiobookSetup),
                     SourceEditionId = group.All(request => request.SourceEditionId == group.First().SourceEditionId) ? group.First().SourceEditionId : null,
                     NarratorNames = group.LastOrDefault(request => request.NarratorNames?.Count > 0)?.NarratorNames.ToList() ?? new List<string>(),
@@ -789,7 +790,8 @@ namespace NzbDrone.Core.Books.Services
             return incoming.Count == saved.Count && incoming.Zip(saved).All(pair =>
                 SameNarrationTarget(pair.First, pair.Second) &&
                 (!pair.First.RequireExactEdition || pair.First.SourceEditionId == pair.Second.SourceEditionId && pair.First.MonitorBook == pair.Second.MonitorBook &&
-                    pair.First.HasSeparateAudiobookSetup == pair.Second.HasSeparateAudiobookSetup && pair.First.PinnedBookId == pair.Second.PinnedBookId) &&
+                    pair.First.HasSeparateAudiobookSetup == pair.Second.HasSeparateAudiobookSetup && pair.First.PinnedBookId == pair.Second.PinnedBookId &&
+                    pair.First.PinnedAuthorId == pair.Second.PinnedAuthorId) &&
                 pair.First.Search == pair.Second.Search &&
                 // Metadata may have filled an absent cast after the request was queued.
                 (pair.First.NarratorNames?.Count > 0 != true || pair.Second.NarratorNames?.Count > 0 != true ||

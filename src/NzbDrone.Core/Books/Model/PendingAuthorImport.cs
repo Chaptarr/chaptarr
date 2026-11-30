@@ -35,6 +35,8 @@ namespace NzbDrone.Core.Books
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public int PinnedBookId { get; set; }
         [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public int PinnedAuthorId { get; set; }
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
         public bool HasSeparateAudiobookSetup { get; set; }
         public List<string> NarratorNames { get; set; }
         public bool RequiresEdition { get; set; }

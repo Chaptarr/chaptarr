@@ -12,6 +12,7 @@ using NLog;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.Books.Services;
+using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.ImportLists;
 using NzbDrone.Core.IndexerSearch;
@@ -262,9 +263,23 @@ namespace NzbDrone.Core.Books.Commands
                     try
                     {
                         if (!_pendingImportService.IsActiveRequest(item.Id, item.Version)) throw new OperationCanceledException();
-                        var metadata = _bookInfo.GetWorkInfo(target.ProviderId, target.MediaType,
-                            AuthorIdentity.NormalizeWorkLookupAuthorHint(target.ProviderId, item.ProviderId));
-                        var primary = BookIdentity.GetRequestedWorkPrimaryAuthor(metadata, target.ProviderId, target.MediaType);
+                        Author primary;
+                        if (request.PinnedBookId > 0 && request.PinnedAuthorId > 0)
+                        {
+                            // The checkpoint belongs to the original local book and owner, not to a fresh catalog response.
+                            Book pinned;
+                            try { pinned = _bookService.GetBook(request.PinnedBookId); }
+                            catch (ModelNotFoundException) { pinned = null; }
+                            if (pinned == null || pinned.AuthorId != request.PinnedAuthorId || pinned.Author?.Id != request.PinnedAuthorId)
+                                throw new ExactAudiobookEditionException(request.WorkProviderId, request.SourceEditionId, "the pinned audiobook or its original author was changed or removed.");
+                            primary = pinned.Author;
+                        }
+                        else
+                        {
+                            var metadata = _bookInfo.GetWorkInfo(target.ProviderId, target.MediaType,
+                                AuthorIdentity.NormalizeWorkLookupAuthorHint(target.ProviderId, item.ProviderId));
+                            primary = BookIdentity.GetRequestedWorkPrimaryAuthor(metadata, target.ProviderId, target.MediaType);
+                        }
                         var providerId = AuthorIdentity.GetPreferredProviderId(primary);
                         if (providerId == null) throw new BookNotFoundException(target.ProviderId);
                         var scoped = BuildRoutedBookConfig(item, primary, new() { target }, config);
