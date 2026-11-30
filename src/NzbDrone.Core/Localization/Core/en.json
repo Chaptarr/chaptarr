@@ -26,6 +26,8 @@
   "DownloadCleanupCheckWarning": "Chaptarr cannot verify these downloads before cleanup: {0}. Files are kept and checks retry automatically.",
   "AddBookUsesExistingAuthorSettings": "Uses this author’s saved settings. Change them in Edit Author.",
   "MonitorThisBook": "Monitor this book",
+  "MonitorThisBookAsAudiobook": "Monitor this book as an audiobook",
+  "MonitorThisBookAsEbook": "Monitor this book as an ebook",
   "UnableToLoadAuthor": "Unable to load the author’s saved settings. Close this dialog and try again.",
   "IndexerNarratorMetadataHelpText": "Use extra API requests for missing narrator or production information when an audiobook pin or scored custom format needs it.",
   "IndexerNfoUnsupported": "This endpoint does not support NFO requests. Test again to recheck.",

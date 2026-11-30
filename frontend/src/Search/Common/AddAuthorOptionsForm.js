@@ -87,7 +87,6 @@ class AddAuthorOptionsForm extends Component {
       includeNoneMetadataProfile,
       includeSpecificBookMonitor,
       includeBothMediaType,
-      bothMediaTypeAccessibleLabel,
       includeSyncMonitoredAcrossFormats,
       syncMonitoredAcrossFormats,
       canSyncMonitoredAcrossFormats,
@@ -143,7 +142,7 @@ class AddAuthorOptionsForm extends Component {
             <FormInputGroup
               type={inputTypes.CHECK}
               name={`${mediaType}MonitorThisBook`}
-              aria-label={translate('MonitorThisBook')}
+              aria-label={translate(mediaType === 'audiobook' ? 'MonitorThisBookAsAudiobook' : 'MonitorThisBookAsEbook')}
               value={selectedMonitor?.value !== 'none'}
               onChange={({ value }) => onInputChange({ name: `${mediaType}Monitor`, value: value ? 'specificBook' : 'none' })}
             />
@@ -246,7 +245,7 @@ class AddAuthorOptionsForm extends Component {
           hasAudiobookRootFolder={hasAudiobookRootFolder}
           hasEbookRootFolder={hasEbookRootFolder}
           includeBoth={includeBothMediaType}
-          bothAccessibleLabel={bothMediaTypeAccessibleLabel}
+          bothAccessibleLabel={includeBothMediaType ? translate('BothAudiobookAndEbook') : undefined}
         >
           {
             showSetDefaultButton ?
@@ -534,7 +533,6 @@ AddAuthorOptionsForm.propTypes = {
   includeNoneMetadataProfile: PropTypes.bool.isRequired,
   includeSpecificBookMonitor: PropTypes.bool.isRequired,
   includeBothMediaType: PropTypes.bool,
-  bothMediaTypeAccessibleLabel: PropTypes.string,
   includeSyncMonitoredAcrossFormats: PropTypes.bool,
   syncMonitoredAcrossFormats: PropTypes.object,
   canSyncMonitoredAcrossFormats: PropTypes.bool,

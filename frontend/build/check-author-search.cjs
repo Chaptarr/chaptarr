@@ -41,6 +41,7 @@ async function checkAddNewKeyboard(page) {
     await trigger.press('Enter');
     const dialog = page.getByRole('dialog', { name: `Add New ${kind}: ${name}`, exact: true });
     await dialog.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true }).innerText(), 'Both');
     const rootFolder = dialog.getByRole('combobox', { name: 'Audiobook Root Folder', exact: true });
     await rootFolder.press('ArrowDown');
     assert.equal(await rootFolder.getAttribute('aria-expanded'), 'true');
@@ -130,6 +131,23 @@ async function checkAddNewKeyboard(page) {
   } finally {
     await page.unroute('**/api/v1/book');
   }
+
+  const existingAuthor = { ...author, id: 701, audiobookRootFolderPath: '/fixture/audio', ebookRootFolderPath: '/fixture/ebook' };
+  await page.evaluate(({ item, savedAuthor }) => window.renderAddAuthorFixture('audiobook', 'add-new-keyboard', [
+    { ...item, book: { ...item.book, author: savedAuthor } }
+  ], { existingAuthor: savedAuthor }), { item: result, savedAuthor: existingAuthor });
+  await search.fill(book.title);
+  await addBook.press('Enter');
+  await bookDialog.getByRole('button', { name: 'Both: audiobook and ebook', exact: true }).press('Space');
+  const monitorAudio = bookDialog.getByRole('checkbox', { name: 'Monitor this book as an audiobook', exact: true });
+  const monitorEbook = bookDialog.getByRole('checkbox', { name: 'Monitor this book as an ebook', exact: true });
+  assert.equal(await bookDialog.getByText('Monitor this book', { exact: true }).count(), 2);
+  assert.equal(await monitorAudio.isChecked(), true);
+  assert.equal(await monitorEbook.isChecked(), true);
+  await monitorAudio.press('Space');
+  assert.equal(await monitorAudio.isChecked(), false);
+  assert.equal(await monitorEbook.isChecked(), true);
+  await bookDialog.getByRole('button', { name: 'Close', exact: true }).first().press('Enter');
 
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 720 });
