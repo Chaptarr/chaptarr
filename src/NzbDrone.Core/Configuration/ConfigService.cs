@@ -365,6 +365,12 @@ namespace NzbDrone.Core.Configuration
             set { SetValue("AudiobookConversionAudioChannels", value); }
         }
 
+        public bool AudiobookConversionPreserveTagsOnDurationMismatch
+        {
+            get { return GetValueBoolean("AudiobookConversionPreserveTagsOnDurationMismatch", true); }
+            set { SetValue("AudiobookConversionPreserveTagsOnDurationMismatch", value); }
+        }
+
         public string AudiobookConversionTagMode
         {
             get { return ConversionTagModes.Normalize(GetValue("AudiobookConversionTagMode", ConversionTagModes.Preserve)); }
@@ -461,6 +467,12 @@ namespace NzbDrone.Core.Configuration
             get { return GetValueEnum("WriteAudioTags", WriteAudioTagsType.No); }
 
             set { SetValue("WriteAudioTags", value); }
+        }
+
+        public bool RequireAudioTagDurationMatch
+        {
+            get { return GetValueBoolean("RequireAudioTagDurationMatch", true); }
+            set { SetValue("RequireAudioTagDurationMatch", value); }
         }
 
         public bool EmbedCoverArt

@@ -24,7 +24,7 @@ namespace NzbDrone.Core.MediaFiles
     {
         Dictionary<string, List<string>> ReadAllTags(string file);
         (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(string file);
-        void WriteTags(BookFile trackfile, bool newDownload, bool force = false);
+        void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null);
         void SyncTags(List<Edition> tracks);
         List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId);
         List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId);
@@ -198,21 +198,27 @@ namespace NzbDrone.Core.MediaFiles
             }
         }
 
-        public void WriteTags(BookFile trackfile, bool newDownload, bool force = false)
+        public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null)
         {
-            var batch = new TagBatch();
+            if (batch != null)
+            {
+                WriteTagsInBatch(trackfile, newDownload, force, batch);
+                return;
+            }
+
+            batch = new TagBatch();
             try
             {
-                WriteTags(trackfile, newDownload, force, batch);
+                WriteTagsInBatch(trackfile, newDownload, force, batch);
             }
             finally
             {
                 batch.Timer.Stop();
-                LogBatch("Import", batch);
+                LogBatch("Import", batch, _logger);
             }
         }
 
-        private void WriteTags(BookFile trackfile, bool newDownload, bool force, TagBatch batch)
+        private void WriteTagsInBatch(BookFile trackfile, bool newDownload, bool force, TagBatch batch)
         {
             var path = trackfile.Path;
             if (!force)
@@ -230,7 +236,13 @@ namespace NzbDrone.Core.MediaFiles
             {
                 LoadSeries(new[] { trackfile.Edition?.Book });
                 var scrub = _configService.ScrubAudioTags;
-                var changes = ReadTagChanges(trackfile, scrub, batch);
+                var changes = ReadTagChanges(trackfile, scrub, batch, false, out var mismatch);
+                if (mismatch != null)
+                {
+                    batch.Skipped++;
+                    return;
+                }
+
                 batch.Read++;
                 if (!changes.WouldWrite)
                 {
@@ -293,17 +305,52 @@ namespace NzbDrone.Core.MediaFiles
             }
         }
 
-        private void LogComparisons(string operation, TagBatch batch)
+        private AudioTagDurationMismatch GetDurationMismatch(Edition edition, TagBatch batch, bool preview)
         {
-            _logger.Debug("Audio tag comparisons ({0}): {1} files in {2:F2} ms; {3} cover conversions in {4:F2} ms",
+            if (edition?.DurationSeconds is not > 0 || edition.BookFiles == null || edition.Book?.MediaType != BookMediaType.Audiobook)
+            {
+                return null;
+            }
+
+            if (batch.AudioDurations.TryGetValue(edition.Id, out var mismatch)) return mismatch;
+            batch.AudioDurations[edition.Id] = null;
+            if (!_configService.RequireAudioTagDurationMatch) return null;
+
+            long seconds = 0;
+            foreach (var file in edition.BookFiles)
+            {
+                if (MediaFileExtensions.TextExtensions.Contains(Path.GetExtension(file.Path))) continue;
+                var duration = MediaDuration.GetStoredDurationSeconds(file);
+                if (!duration.HasValue) return null;
+                seconds += duration.Value;
+            }
+
+            var listed = edition.DurationSeconds.Value;
+            if (!MediaDuration.OutsideAudioTagTolerance(seconds, listed)) return null;
+
+            mismatch = new AudioTagDurationMismatch(edition.Id, edition.Title, seconds, listed);
+            batch.AudioDurations[edition.Id] = mismatch;
+            if (!preview)
+            {
+                _logger.Warn("Skipping audio tags for {0} (edition {1}): linked files run {2}; matched edition lists {3}.",
+                    edition.Title, edition.Id, MediaDuration.FormatDuration(TimeSpan.FromSeconds(seconds)),
+                    MediaDuration.FormatDuration(TimeSpan.FromSeconds(listed)));
+            }
+
+            return mismatch;
+        }
+
+        private static void LogComparisons(string operation, TagBatch batch, Logger logger)
+        {
+            logger.Debug("Audio tag comparisons ({0}): {1} files in {2:F2} ms; {3} cover conversions in {4:F2} ms",
                 operation, batch.AudioComparisons, batch.AudioComparisonMilliseconds, batch.AudioCoverConversions, batch.AudioCoverConversionMilliseconds);
         }
 
-        private void LogBatch(string operation, TagBatch batch)
+        internal static void LogBatch(string operation, TagBatch batch, Logger logger)
         {
-            LogComparisons(operation, batch);
+            LogComparisons(operation, batch, logger);
             if (!batch.HasProblems) return;
-            _logger.Warn("Audio tags {0}: {1} read, {2} skipped, {3} failed, {4} separated, {5} written in {6} ms, {7} stored totals preserved through scrub, {8} incomplete",
+            logger.Warn("Audio tags {0}: {1} read, {2} skipped, {3} failed, {4} separated, {5} written in {6} ms, {7} stored totals preserved through scrub, {8} incomplete",
                 operation, batch.Read, batch.Skipped + batch.SkippedSymlinks + batch.Unsupported, batch.Failed, batch.Separated, batch.Written, batch.Timer.ElapsedMilliseconds, batch.RestoredTotals, batch.Incomplete);
         }
 
@@ -319,7 +366,7 @@ namespace NzbDrone.Core.MediaFiles
                     continue;
                 }
 
-                WriteTags(file, false, true, batch);
+                WriteTagsInBatch(file, false, true, batch);
             }
         }
 
@@ -340,11 +387,11 @@ namespace NzbDrone.Core.MediaFiles
                 foreach (var file in (edition.BookFiles ?? new List<BookFile>()).Where(x => MediaFileExtensions.CanWriteAudioTags(Path.GetExtension(x.Path))))
                 {
                     file.Edition = edition;
-                    WriteTags(file, false, false, batch);
+                    WriteTagsInBatch(file, false, false, batch);
                 }
             }
 
-            LogBatch("Sync", batch);
+            LogBatch("Sync", batch, _logger);
         }
 
         public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId)
@@ -372,7 +419,23 @@ namespace NzbDrone.Core.MediaFiles
             {
                 try
                 {
-                    var changes = ReadTagChanges(file, _configService.ScrubAudioTags, batch);
+                    var changes = ReadTagChanges(file, _configService.ScrubAudioTags, batch, true, out var mismatch);
+                    if (mismatch != null)
+                    {
+                        previews.Add(new RetagBookFilePreview
+                        {
+                            AuthorId = file.Author.Id,
+                            BookId = file.Edition.BookId,
+                            BookFileId = file.Id,
+                            Title = file.Edition.Title,
+                            Path = file.Path,
+                            SkipReason = RetagSkipReason.DurationMismatch,
+                            DurationMismatch = mismatch
+                        });
+                        batch.Skipped++;
+                        continue;
+                    }
+
                     batch.Read++;
                     if (changes.WouldWrite)
                     {
@@ -412,7 +475,7 @@ namespace NzbDrone.Core.MediaFiles
                 }
             }
 
-            LogComparisons("Preview", batch);
+            LogComparisons("Preview", batch, _logger);
             return previews;
         }
 
@@ -432,7 +495,7 @@ namespace NzbDrone.Core.MediaFiles
             }
             catch (Exception ex)
             {
-                logger.Warn(ex, "Unable to load linked audio files. Keeping existing file titles.");
+                logger.Warn(ex, "Unable to load linked audio files. Skipping the duration check and keeping existing file titles.");
             }
         }
 
@@ -467,7 +530,7 @@ namespace NzbDrone.Core.MediaFiles
             ReloadAudioEditionFiles(files.Select(file => file.Edition).ToList(), _mediaFileService, _logger);
             _logger.ProgressInfo("Re-tagging {0} audio files", files.Count);
             RetagBatch(files, batch);
-            LogComparisons("Retag files", batch);
+            LogComparisons("Retag files", batch, _logger);
             return batch;
         }
 
@@ -480,7 +543,7 @@ namespace NzbDrone.Core.MediaFiles
                 RetagBatch(files, batch);
             });
 
-            LogComparisons("Retag authors", batch);
+            LogComparisons("Retag authors", batch, _logger);
             return batch;
         }
 
@@ -646,8 +709,11 @@ namespace NzbDrone.Core.MediaFiles
         }
 
         private (Dictionary<string, string> Desired, Dictionary<string, Tuple<string, string>> Diff, string[] Narrators, string Conflict, int RestoredTotals, bool WouldWrite, (bool Ready, IPicture Picture) Cover)
-            ReadTagChanges(BookFile trackfile, bool scrub, TagBatch batch)
+            ReadTagChanges(BookFile trackfile, bool scrub, TagBatch batch, bool preview, out AudioTagDurationMismatch mismatch)
         {
+            mismatch = GetDurationMismatch(trackfile.Edition, batch, preview);
+            if (mismatch != null) return default;
+
             var started = Stopwatch.GetTimestamp();
             try
             {

@@ -10,6 +10,8 @@ using System.Text.Json;
 using System.Threading;
 using Chaptarr.Core.Test.Common;
 using NLog;
+using NLog.Config;
+using NLog.Targets;
 using NUnit.Framework;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Common.Disk;
@@ -240,7 +242,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public Dictionary<string, List<string>> ReadAllTags(System.IO.Abstractions.IFileInfo file) => new();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(System.IO.Abstractions.IFileInfo file) => (new Dictionary<string, List<string>>(), null);
             public string ReadAllTagsAsJson(System.IO.Abstractions.IFileInfo file) => "{}";
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false)
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null)
             {
                 Writes.Add((trackfile, newDownload));
                 OnWrite?.Invoke(trackfile, newDownload);
@@ -599,6 +601,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private class ConfigServiceProxy : DispatchProxy
         {
             public WriteAudioTagsType TagMode { get; set; } = WriteAudioTagsType.No;
+            public string ConversionTagMode { get; set; } = ConversionTagModes.Preserve;
             public bool SkipFreeSpaceCheckWhenImporting { get; set; }
             public int MinimumFreeSpaceWhenImporting { get; set; } = 100;
             public int AudiobookConversionConcurrentConversions { get; set; } = 1;
@@ -654,9 +657,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     return "keep";
                 }
 
+                if (targetMethod?.Name == "get_AudiobookConversionPreserveTagsOnDurationMismatch") return true;
                 if (targetMethod?.Name == "get_AudiobookConversionTagMode")
                 {
-                    return "preserve";
+                    return ConversionTagMode;
                 }
 
                 throw new NotImplementedException($"Unexpected call to IConfigService.{targetMethod?.Name}");
@@ -2924,14 +2928,22 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
         }
 
-        [Test]
-        public void should_reuse_stale_tracked_destination_row_when_conversion_succeeds()
+        [TestCase(ConversionTagModes.Preserve, false)]
+        [TestCase(ConversionTagModes.Clean, false)]
+        [TestCase(ConversionTagModes.Clean, true)]
+        public void should_reuse_stale_tracked_destination_row_when_conversion_succeeds(string mode, bool durationMismatch)
         {
             var tempPath = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"conversion-destination-reuse-{Guid.NewGuid():N}.mp3");
             var destinationDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"conversion-destination-{Guid.NewGuid():N}");
             var destinationPath = Path.Combine(destinationDir, "Black Sheep.m4b");
             File.WriteAllText(tempPath, "fake mp3");
             Directory.CreateDirectory(destinationDir);
+
+            using var logs = new LogFactory();
+            var warnings = new MemoryTarget { Layout = "${message}" };
+            var logging = new LoggingConfiguration();
+            logging.AddRule(LogLevel.Warn, LogLevel.Fatal, warnings);
+            logs.Configuration = logging;
 
             try
             {
@@ -2951,6 +2963,13 @@ namespace Chaptarr.Core.Test.MediaFiles
                 mediaFileService.FilesByPath[destinationPath] = staleRow;
                 mediaFileService.FilesByBook.Add(staleRow);
 
+                var tags = new StubMetadataTagService();
+                var mediaInfo = new StubMediaInfoExtractor();
+                var config = CreateConfigService();
+                ((ConfigServiceProxy)(object)config).ConversionTagMode = mode;
+                ((ConfigServiceProxy)(object)config).TagMode = WriteAudioTagsType.NewFiles;
+                edition.DurationSeconds = 10000;
+                mediaInfo.Durations[tempPath] = TimeSpan.FromSeconds(durationMismatch ? 6000 : 10000);
                 var conversion = new SuccessfulM4bConversionService();
                 var mover = new StubMoveBookFiles
                 {
@@ -2959,8 +2978,8 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                 var service = new ImportApprovedBooks(
                     mediaFileService,
-                    new StubMetadataTagService(),
-                    new StubMediaInfoExtractor(),
+                    tags,
+                    mediaInfo,
                     Proxy<IAuthorService>(),
                     CreateBookService(new List<Book> { book }).Service,
                     CreateEditionService(new List<Edition> { edition }),
@@ -2975,7 +2994,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Proxy<ISeriesService>(),
                     Proxy<IQualityProfileService>(),
                     conversion,
-                    LogManager.GetLogger("ImportApprovedBooksAdditionalCopyFixture"),
+                    logs.GetLogger("conversion-duration"),
+                    configService: config,
                     conversionJobService: CreateConversionJobs(conversion, null, null, mediaFileService));
 
                 var localBook = new LocalBook
@@ -3005,6 +3025,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(results[0].Errors, Is.Empty);
                 Assert.That(results[0].Result, Is.EqualTo(ImportResultType.Imported));
                 Assert.That(results[0].ImportDecision.Item.MatchProvenance?.DecisionId, Is.EqualTo("conversion-provenance"), "generated LocalBook should retain the matcher decision");
+                Assert.That(results[0].ImportDecision.Item.ConversionPreservedTagsForDurationMismatch, Is.EqualTo(durationMismatch));
+                Assert.That(warnings.Logs.Count(line => line.Contains("Preserving source tags on M4B conversion") &&
+                    line.Contains("source audio runs 1h 40m, matched edition lists 2h 46m")), Is.EqualTo(durationMismatch ? 1 : 0));
+                Assert.That(tags.Writes.Count, Is.EqualTo(durationMismatch ? 0 : 1),
+                    "The post-conversion import must honor the encoder's decision");
                 Assert.That(conversion.ConvertCalls, Is.EqualTo(1));
                 Assert.That(mediaFileService.DeletedFiles, Is.Empty);
                 Assert.That(mediaFileService.UpdatedFiles.Select(file => file.Id), Is.EqualTo(new[] { 456 }));
@@ -3106,9 +3131,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void conversion_uses_only_verified_artwork_and_keeps_its_own_snapshot(bool ready)
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        public void conversion_uses_only_verified_artwork_and_keeps_its_own_snapshot(bool ready, bool durationMismatch)
         {
             var tempDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"conversion-cover-{Guid.NewGuid():N}");
             var destinationDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"conversion-destination-{Guid.NewGuid():N}");
@@ -3136,6 +3162,14 @@ namespace Chaptarr.Core.Test.MediaFiles
                 };
                 book.Editions = new List<Edition> { edition };
 
+                var config = CreateConfigService();
+                var mediaInfo = new StubMediaInfoExtractor();
+                if (durationMismatch)
+                {
+                    ((ConfigServiceProxy)(object)config).ConversionTagMode = ConversionTagModes.Clean;
+                    edition.DurationSeconds = 112860;
+                    mediaInfo.Durations[sourcePath] = TimeSpan.FromSeconds(22860);
+                }
                 var coverMapper = new StubCoverMapper { CoverPath = coverPath, CoverReady = ready };
                 var conversion = new FailingM4bConversionService
                 {
@@ -3144,7 +3178,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var service = new ImportApprovedBooks(
                     new StubMediaFileService(),
                     new StubMetadataTagService(),
-                    Proxy<IMediaInfoExtractor>(),
+                    mediaInfo,
                     Proxy<IAuthorService>(),
                     Proxy<IBookService>(),
                     CreateEditionService(new List<Edition> { edition }),
@@ -3160,7 +3194,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Proxy<IQualityProfileService>(),
                     conversion,
                         LogManager.GetLogger("ImportApprovedBooksAdditionalCopyFixture"),
-                    coverMapper: coverMapper,
+                    coverMapper: coverMapper, configService: durationMismatch ? config : null,
                     conversionJobService: CreateConversionJobs(conversion, null, null, new StubMediaFileService()));
 
                 var localBook = new LocalBook
@@ -3182,7 +3216,8 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                 Assert.That(conversion.ConvertCalls, Is.EqualTo(1));
                 var tags = conversion.LastOptions.TagOptions;
-                if (ready)
+                Assert.That(tags.PreservedForDurationMismatch, Is.EqualTo(durationMismatch));
+                if (ready && !durationMismatch)
                 {
                     Assert.That(tags.Cover, Is.Not.EqualTo(coverPath));
                     Assert.That(Path.GetDirectoryName(tags.Cover), Is.EqualTo(conversion.LastOptions.TempDirectory));
@@ -3194,7 +3229,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(method.Invoke(null, new object[] { tags }), Is.EqualTo(signature), "The work-folder path must not prevent reuse of the same verified artwork");
                 }
                 else Assert.That(tags.Cover, Is.Null, "A cached file is not permission to embed it");
-                Assert.That(coverMapper.EnsureBookCoversCalls, Is.EqualTo(ready ? 1 : 2), "Each import attempt can request artwork once; the verified second read needs no download");
+                Assert.That(coverMapper.EnsureBookCoversCalls, Is.EqualTo(durationMismatch ? 0 : ready ? 1 : 2), "Each import attempt can request artwork once; the verified second read needs no download");
             }
             finally
             {

@@ -143,7 +143,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public Dictionary<string, List<string>> ReadAllTags(System.IO.Abstractions.IFileInfo file) => new();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(System.IO.Abstractions.IFileInfo file) => (new Dictionary<string, List<string>>(), null);
             public string ReadAllTagsAsJson(System.IO.Abstractions.IFileInfo file) => "{}";
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false)
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null)
             {
                 OperationOrder?.Add("tags");
 

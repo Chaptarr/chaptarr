@@ -38,7 +38,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }, 123);
             }
 
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> tracks) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId) => throw new NotImplementedException();
@@ -77,7 +77,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return (_tags, _durationSeconds);
             }
 
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> tracks) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId) => throw new NotImplementedException();

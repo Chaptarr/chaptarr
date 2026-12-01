@@ -287,6 +287,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
         public WriteAudioTagsType? WriteAudioTags { get; set; }
         public bool? ScrubAudioTags { get; set; }
         public bool? EmbedCoverArt { get; set; }
+        public bool? RequireAudioTagDurationMatch { get; set; }
         public WriteBookTagsType? WriteBookTags { get; set; }
         public bool? UpdateCovers { get; set; }
         public bool? EmbedMetadata { get; set; }
@@ -322,6 +323,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
         public bool AudiobookConversionNoUpscale { get; set; }
         public string AudiobookConversionAudioChannels { get; set; }
         public string AudiobookConversionTagMode { get; set; }
+        public bool? AudiobookConversionPreserveTagsOnDurationMismatch { get; set; }
         // Legacy restore shim for backups created before the setting was renamed.
         public int AudiobookConversionConcurrentDownloads { get; set; }
         // Legacy restore shim for backups created before AudiobookConversionMaxCpuThreads.

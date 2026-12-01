@@ -19,6 +19,10 @@ const row = (id) => ({ id, bookFileId: id, path: `/library/${id}.mp3`, changes: 
 const items = scenario === 'unregistered' ? [skipped] : [row(1), skipped, { ...row(3), isFileSymlink: true },
   { ...row(15), path: '/library/scrub-only.m4b', changes: [{ field: 'SCRUB', oldValue: null, newValue: 'Rebuilds tags from the matched edition' }] },
   { id: 4, bookFileId: 4, path: '/library/offline.epub', changes: [], skipReason: 'libraryUnavailable', calibreLibrary: 'http://server:8080/ [books]', retryAfter: '2000-11-11T12:01:00Z', retryNow: false },
+  ...[16, 17].map((id) => ({
+    ...row(id), changes: [], skipReason: 'durationMismatch',
+    durationMismatch: { editionId: 42, title: 'Matched Edition', filesSeconds: 22860, editionSeconds: 112860 }
+  })),
   { ...row(5), skipReason: 'previewFailed' },
   { ...row(7), path: '/library/ebook.epub', isCalibreFormat: true, skipReason: 'previewFailed' },
   { ...row(8), path: '/library/error.epub', skipReason: 'libraryPreviewFailed', calibreLibrary: 'broken' },

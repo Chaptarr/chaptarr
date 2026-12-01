@@ -99,7 +99,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return (Tags, DurationSeconds);
             }
             public string ReadAllTagsAsJson(IFileInfo file) => "{}";
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> books) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();

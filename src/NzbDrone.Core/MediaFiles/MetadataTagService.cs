@@ -24,7 +24,7 @@ namespace NzbDrone.Core.MediaFiles
         Dictionary<string, List<string>> ReadAllTags(IFileInfo file);
         (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file);
         string ReadAllTagsAsJson(IFileInfo file);
-        void WriteTags(BookFile trackfile, bool newDownload, bool force = false);
+        void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null);
         void SyncTags(List<Edition> books);
         List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, BookMediaType? mediaType = null);
         List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, BookMediaType? mediaType = null);
@@ -425,12 +425,12 @@ namespace NzbDrone.Core.MediaFiles
             public long FileSize { get; }
         }
 
-        public void WriteTags(BookFile bookFile, bool newDownload, bool force = false)
+        public void WriteTags(BookFile bookFile, bool newDownload, bool force = false, TagBatch batch = null)
         {
             var extension = Path.GetExtension(bookFile.Path);
             if (MediaFileExtensions.CanWriteAudioTags(extension))
             {
-                _audioTagService.WriteTags(bookFile, newDownload, force);
+                _audioTagService.WriteTags(bookFile, newDownload, force, batch);
             }
             else if (bookFile.CalibreId > 0)
             {

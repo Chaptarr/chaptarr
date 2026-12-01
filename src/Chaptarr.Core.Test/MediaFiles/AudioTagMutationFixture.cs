@@ -67,6 +67,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private int _coverLookups;
         private bool _scrub;
         private bool _embedCover;
+        private bool _requireDurationMatch;
         private int _scrubReads;
         private WriteAudioTagsType _mode;
         private Func<WriteAudioTagsType> _readMode;
@@ -93,6 +94,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             _seriesRead = null;
             _scrub = false;
             _embedCover = true;
+            _requireDurationMatch = true;
             _coverPath = null;
             _coverReady = true;
             _scrubDescription = null;
@@ -123,6 +125,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 "get_WriteAudioTags" => _readMode(),
                 "get_ScrubAudioTags" => ReadScrubSetting(),
                 "get_EmbedCoverArt" => _embedCover,
+                "get_RequireAudioTagDurationMatch" => _requireDurationMatch,
                 "get_SetPermissionsLinux" => false,
                 _ => throw new NotImplementedException(m.Name)
             });
@@ -370,7 +373,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             using var audio = TagLib.File.Create(file.Path);
             Assert.That(audio.Tag.Title, Is.EqualTo("CD 01"));
             Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
-            Assert.That(_warnings.Logs, Has.One.Contains("Keeping existing file titles"));
+            Assert.That(_warnings.Logs, Has.One.Contains("Skipping the duration check and keeping existing file titles"));
         }
 
         [TestCase(".mka", "CD 01")]
@@ -1411,6 +1414,82 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_warnings.Logs, Is.Empty);
         }
 
+        [TestCase("Import")]
+        [TestCase("Sync")]
+        [TestCase("Retag")]
+        public void duration_guard_preserves_all_parts_and_reports_one_warning_per_edition(string route)
+        {
+            _scrub = true;
+            var files = Enumerable.Range(0, 34).Select(i => Add()).ToList();
+            var before = files.Select(f => File.ReadAllBytes(f.Path)).ToList();
+            foreach (var f in files)
+            {
+                f.DurationSeconds = 672;
+                f.Edition.DurationSeconds = 112860;
+                f.Edition.Title = "Matched Edition";
+            }
+            files[0].DurationSeconds += 12;
+
+            var previews = _service.GetRetagPreviewsByAuthor(1).Select(x => x.ToResource()).ToList();
+            Assert.That(previews, Has.Count.EqualTo(34));
+            Assert.That(previews.Select(x => x.DurationMismatch).Distinct().Single(),
+                Is.EqualTo(new AudioTagDurationMismatch(3, "Matched Edition", 22860, 112860)));
+            Assert.That(previews.All(x => x.SkipReason == RetagSkipReason.DurationMismatch && x.Changes.Count == 0), Is.True);
+            Assert.That(_warnings.Logs, Is.Empty);
+
+            switch (route)
+            {
+                case "Import":
+                    Assert.That(TagCommittedFiles(), Is.EqualTo(34));
+                    break;
+                case "Sync":
+                    _service.SyncTags(new List<Edition> { files[0].Edition });
+                    break;
+                case "Retag":
+                    var batch = RetagAuthors(new RetagAuthorCommand { AuthorIds = new List<int> { 1 } });
+                    Assert.That(batch.Skipped, Is.EqualTo(34));
+                    Assert.That(batch.Failed, Is.Zero);
+                    break;
+            }
+            Assert.That(_warnings.Logs, Has.Count.EqualTo(1));
+            Assert.That(_warnings.Logs.Single(), Does.Contain("Matched Edition").And.Contain("6h 21m").And.Contain("31h 21m"));
+            Assert.That(_events, Is.Empty);
+            Assert.That(_updates, Is.Zero);
+            Assert.That(_guards, Is.Zero);
+            Assert.That(_coverLookups, Is.Zero);
+            for (var i = 0; i < files.Count; i++)
+                Assert.That(File.ReadAllBytes(files[i].Path), Is.EqualTo(before[i]));
+        }
+
+        [TestCase(10000, 9501, true, true)]
+        [TestCase(10000, 9500, true, true)]
+        [TestCase(10000, 9499, true, false)]
+        [TestCase(10000, 10499, true, true)]
+        [TestCase(10000, 10500, true, true)]
+        [TestCase(10000, 10501, true, false)]
+        [TestCase(112860, 22860, false, true)]
+        [TestCase(0, 22860, true, true)]
+        [TestCase(10000, 0, true, true)]
+        public void duration_guard_uses_the_entire_edition_even_for_one_selected_file(int listed, int total, bool enabled, bool writes)
+        {
+            _requireDurationMatch = enabled;
+            var selected = Add();
+            var sibling = Add();
+            selected.DurationSeconds = 600;
+            selected.Edition.DurationSeconds = sibling.Edition.DurationSeconds = listed;
+            // Old rows may have a measured length only in MediaInfo.
+            sibling.MediaInfo = MediaDuration.CreateMediaInfo(total == 0 ? null : total - 600);
+            var result = RetagFiles(new RetagFilesCommand { Files = new List<int> { selected.Id } });
+            Assert.That(result.Written, Is.EqualTo(writes ? 1 : 0));
+            Assert.That(result.Skipped, Is.EqualTo(writes ? 0 : 1));
+            Assert.That(result.Failed, Is.Zero);
+            Assert.That(_queries, Is.EqualTo(1));
+            using var saved = TagLib.File.Create(selected.Path);
+            Assert.That(saved.Tag.Album, writes ? Is.EqualTo(selected.Edition.Title) : Is.Null.Or.Empty);
+            using var other = TagLib.File.Create(sibling.Path);
+            Assert.That(other.Tag.Album, Is.Null.Or.Empty);
+        }
+
         private int TagCommittedFiles()
         {
             var added = 0;
@@ -1427,12 +1506,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 commits.SetValue(commit, i);
             }
 
-            var tags = Proxy<IMetadataTagService>((_, args) =>
-            {
-                var file = (BookFile)args[0];
-                _service.WriteTags(file, (bool)args[1]);
-                return null;
-            });
+            var tags = new MetadataTagService(_service, null, _logs.GetLogger("import-fixture"), _localization,
+                new NzbDrone.Core.Messaging.Commands.CommandResultReporter(null), _media, null);
             var importer = new NzbDrone.Core.MediaFiles.BookImport.ImportApprovedBooks(_media, tags,
                 null, null, null, null, null, null, null, null, null,
                 Proxy<IEventAggregator>((_, _) => { added++; return null; }), new NzbDrone.Core.MediaCover.DeferredCoverService(_logs.GetLogger("import-fixture"), null), null, null, null, null, null,

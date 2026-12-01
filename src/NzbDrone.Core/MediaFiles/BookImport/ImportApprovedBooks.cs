@@ -2255,15 +2255,28 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     }
 
                     outputPath = Path.Combine(workFolder, outputFileName);
+                    var sourceDuration = GetAudiobookConversionSourceDuration(inputFiles);
+                    var mode = _configService?.AudiobookConversionTagMode;
                     var tagOptions = ConversionTagProposalBuilder.BuildOptions(
                         bookDecisions.Select(d => d.Item),
                         book,
                         author,
                         first.Edition,
                         _containmentValidator,
-                        _configService?.AudiobookConversionTagMode);
-                    var sourceDuration = GetAudiobookConversionSourceDuration(inputFiles);
-                    TryApplyMatchedEditionChapters(tagOptions, first.Edition, sourceDuration, book);
+                        mode,
+                        _configService?.AudiobookConversionPreserveTagsOnDurationMismatch == true,
+                        sourceDuration,
+                        _logger);
+                    if (tagOptions.PreservedForDurationMismatch)
+                    {
+                        _logger.Warn("Preserving source tags on M4B conversion for {0}: source audio runs {1}, matched edition lists {2}.",
+                            first.Edition.Title, MediaDuration.FormatDuration(sourceDuration),
+                            MediaDuration.FormatDuration(TimeSpan.FromSeconds(first.Edition.DurationSeconds.Value)));
+                    }
+                    else
+                    {
+                        TryApplyMatchedEditionChapters(tagOptions, first.Edition, sourceDuration, book);
+                    }
                     TryApplySourceSidecarCover(tagOptions, inputFiles, book, first.Edition);
                     var matchedCover = ApplyConversionCoverFallback(tagOptions, book, first.Edition);
                     ConversionTagProposalBuilder.RefreshManifestJson(tagOptions, bookDecisions.Select(d => d.Item));
@@ -2438,7 +2451,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             {
                 if (tagOptions == null) return (null, null);
                 tagOptions.CoverPolicySignature = BuildConversionCoverPolicySignature(tagOptions.Cover);
-                if (tagOptions.Cover.IsNotNullOrWhiteSpace() || _coverMapper == null || book == null || book.Id <= 0 || matchedEdition == null)
+                if (tagOptions.PreservedForDurationMismatch || tagOptions.Cover.IsNotNullOrWhiteSpace() || _coverMapper == null || book == null || book.Id <= 0 || matchedEdition == null)
                     return (null, null);
 
                 try
@@ -2741,6 +2754,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 generated.Modified = outputInfo.LastWriteTimeUtc;
                 generated.GeneratedConversionOutputSize = outputInfo.Length;
                 generated.GeneratedConversionTagMode = tagOptions.Mode;
+                generated.ConversionPreservedTagsForDurationMismatch = tagOptions.PreservedForDurationMismatch;
                 generated.GeneratedConversionTagManifestJson = tagOptions.ManifestJson;
                 return generated;
             }
@@ -2977,7 +2991,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     tagOptions.ProviderChapterCount?.ToString(CultureInfo.InvariantCulture),
                     tagOptions.CoverPolicySignature,
                     tagOptions.MatchedCoverContentHash,
-                    HashString(tagOptions.ChaptersTxtContent));
+                    HashString(tagOptions.ChaptersTxtContent)) + (tagOptions.PreservedForDurationMismatch ? "\u001fpreserve-source-duration" : string.Empty);
             }
 
             private static string HashString(string value)
@@ -3574,10 +3588,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         private void WriteTagsForCommittedFiles(IEnumerable<PendingFileCommit> pendingFileCommits)
         {
             var commits = (pendingFileCommits ?? Enumerable.Empty<PendingFileCommit>()).Where(commit => commit.DatabaseCommitted).ToList();
+            static bool WritesTags(PendingFileCommit commit) => commit.LocalBook?.ConversionPreservedTagsForDurationMismatch != true;
+            var tagCommits = commits.Where(WritesTags).ToList();
             var mode = _configService?.WriteAudioTags ?? WriteAudioTagsType.No;
             try
             {
-                var audioEditions = commits.Where(commit => AudioTagService.ShouldWriteTags(mode, commit.NewDownload) &&
+                var audioEditions = tagCommits.Where(commit => AudioTagService.ShouldWriteTags(mode, commit.NewDownload) &&
                     MediaFileExtensions.CanWriteAudioTags(Path.GetExtension(commit.BookFile.Path)))
                     .Select(commit => commit.BookFile.Edition).Where(edition => edition != null).ToList();
                 AudioTagService.ReloadAudioEditionFiles(audioEditions, _mediaFileService, _logger);
@@ -3590,7 +3606,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
             // Do this before any per-file events can queue another cover request. A failed
             // host is attempted once for the book, not once for each audio part.
-            foreach (var group in commits.Where(commit => commit.NewDownload && commit.BookFile.Edition != null &&
+            foreach (var group in tagCommits.Where(commit => commit.NewDownload && commit.BookFile.Edition != null &&
                 (commit.BookFile.CalibreId > 0 || (AudioTagService.ShouldWriteTags(mode, true) &&
                     _configService.EmbedCoverArt && MediaFileExtensions.CanWriteAudioTags(Path.GetExtension(commit.BookFile.Path))))).GroupBy(commit => commit.BookFile.Edition.BookId))
             {
@@ -3605,6 +3621,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     _logger.Debug(ex, "Unable to ensure the imported book cover for book {0}; keeping existing embedded art", group.Key);
                 }
             }
+            var audioBatch = new TagBatch();
             foreach (var commit in commits)
             {
                 if (commit.PublishAddedEvent)
@@ -3617,8 +3634,15 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     _eventAggregator.PublishEvent(new BookFileRenamedEvent(commit.Author, commit.BookFile, commit.RenamedFrom));
                 }
 
-                TryWriteTags(commit.BookFile, commit.NewDownload, "COMMITTED-IMPORT");
+                // The immediate import tag pass must respect the conversion's choice too.
+                if (WritesTags(commit))
+                {
+                    TryWriteTags(commit.BookFile, commit.NewDownload, "COMMITTED-IMPORT", audioBatch);
+                }
             }
+
+            audioBatch.Timer.Stop();
+            AudioTagService.LogBatch("Import", audioBatch, _logger);
         }
 
         private void RollbackPendingFileCommits(IEnumerable<PendingFileCommit> pendingFileCommits)
@@ -3741,11 +3765,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
         }
 
-        private void TryWriteTags(BookFile bookFile, bool newDownload, string route)
+        private void TryWriteTags(BookFile bookFile, bool newDownload, string route, TagBatch audioBatch)
         {
             try
             {
-                _metadataTagService.WriteTags(bookFile, newDownload);
+                _metadataTagService.WriteTags(bookFile, newDownload, batch: audioBatch);
             }
             catch (Exception ex)
             {

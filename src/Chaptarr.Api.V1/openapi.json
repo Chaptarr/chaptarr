@@ -14433,6 +14433,28 @@
         },
         "additionalProperties": false
       },
+      "AudioTagDurationMismatch": {
+        "type": "object",
+        "properties": {
+          "editionId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "filesSeconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "editionSeconds": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthenticationRequiredType": {
         "enum": [
           "enabled",
@@ -16824,6 +16846,10 @@
           },
           "audiobookConversionTagMode": {
             "type": "string",
+            "nullable": true
+          },
+          "audiobookConversionPreserveTagsOnDurationMismatch": {
+            "type": "boolean",
             "nullable": true
           },
           "ebookConversionEnabled": {
@@ -20099,6 +20125,10 @@
           "embedCoverArt": {
             "type": "boolean"
           },
+          "requireAudioTagDurationMatch": {
+            "type": "boolean",
+            "nullable": true
+          },
           "writeBookTags": {
             "allOf": [
               {
@@ -22625,6 +22655,14 @@
             ],
             "nullable": true
           },
+          "durationMismatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioTagDurationMismatch"
+              }
+            ],
+            "nullable": true
+          },
           "rootFolderPath": {
             "type": "string",
             "nullable": true
@@ -22660,7 +22698,8 @@
           "invalidCalibreSettings",
           "libraryPreviewFailed",
           "previewFailed",
-          "rootNotLinkedToCalibre"
+          "rootNotLinkedToCalibre",
+          "durationMismatch"
         ],
         "type": "string"
       },

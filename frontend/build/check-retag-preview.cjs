@@ -2,11 +2,25 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const webpack = require('webpack');
 const { chromium } = require('playwright');
 const translations = require('../../src/NzbDrone.Core/Localization/Core/en.json');
 
 const schema = require('../../src/Chaptarr.Api.V1/openapi.json');
+
+const history = fs.readFileSync(path.join(__dirname, '../src/Activity/History/Details/HistoryDetails.js'), 'utf8');
+const formatter = history.slice(history.indexOf('function formatConversionTagMode('), history.indexOf('function HistoryDetails('));
+const formatConversionTagMode = vm.runInNewContext(`${formatter}
+formatConversionTagMode`, {
+  translate: (key) => translations[key]
+});
+assert.equal(
+  formatConversionTagMode('preserve', '{"preservedForDurationMismatch":true}'),
+  translations.ConversionPreservedTagsDurationMismatch
+);
+assert.equal(formatConversionTagMode('preserve', 'malformed'), translations.ConversionPreserveSourceTags);
+assert.equal(formatConversionTagMode('clean', '{}'), translations.ConversionCleanMatchedTags);
 
 const component = fs.readFileSync(path.join(__dirname, '../src/Retag/RetagPreviewModalContent.js'), 'utf8');
 const mapping = component.match(/const skipMessages = \{([\s\S]*?)\};/)[1];
@@ -96,6 +110,12 @@ for (const rule of config.module.rules) {
             assert.equal(await page.getByText(/retrying after 2000-11-11 12:01/).count(), 1);
             assert.equal(await page.getByText(/Files unable to preview: 2/).count(), 1);
             assert.equal(await page.getByText(/Files no longer available in Calibre library missing: 1/).count(), 1);
+            const duration = page.locator('summary').filter({ hasText: 'Matched Edition' });
+            assert.equal(await duration.count(), 1);
+            assert.match(await duration.innerText(), /Matched Edition: 2.*6hr 21min.*31hr 21min.*Settings > Metadata/);
+            await duration.click();
+            assert.equal(await page.getByText('/library/17.mp3', { exact: true }).isVisible(), true);
+            assert.equal((await page.evaluate(() => window.retag.getSelectedIds())).includes(17), false);
             assert.equal(await page.getByText(/Files unable to preview in Calibre library broken: 1/).count(), 1);
             assert.equal(await page.getByText(/Files not in any root folder: 1/).count(), 1);
             assert.equal(await page.getByText(/Calibre settings for \/invalid-root are incomplete/).count(), 1);

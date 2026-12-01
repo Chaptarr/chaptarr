@@ -12,8 +12,11 @@ namespace NzbDrone.Core.MediaFiles
         InvalidCalibreSettings,
         LibraryPreviewFailed,
         PreviewFailed,
-        RootNotLinkedToCalibre
+        RootNotLinkedToCalibre,
+        DurationMismatch
     }
+
+    public record AudioTagDurationMismatch(int EditionId, string Title, long FilesSeconds, int EditionSeconds);
 
     public class RetagBookFilePreview
     {
@@ -26,6 +29,7 @@ namespace NzbDrone.Core.MediaFiles
         public bool IsFileSymlink { get; set; }
         public bool IsCalibreFormat { get; set; }
         public RetagSkipReason? SkipReason { get; set; }
+        public AudioTagDurationMismatch DurationMismatch { get; set; }
         public string RootFolderPath { get; set; }
         public string CalibreLibrary { get; set; }
         public DateTime? RetryAfter { get; set; }

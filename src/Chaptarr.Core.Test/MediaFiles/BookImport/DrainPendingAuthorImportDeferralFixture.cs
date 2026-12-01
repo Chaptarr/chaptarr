@@ -470,7 +470,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => throw Failure(file);
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => throw Failure(file);
             public string ReadAllTagsAsJson(IFileInfo file) => throw Failure(file);
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> books) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
             public List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();

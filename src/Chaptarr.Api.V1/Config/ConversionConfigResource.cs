@@ -11,6 +11,7 @@ namespace Chaptarr.Api.V1.Config
         public bool AudiobookConversionNoUpscale { get; set; }
         public string AudiobookConversionAudioChannels { get; set; }
         public string AudiobookConversionTagMode { get; set; }
+        public bool? AudiobookConversionPreserveTagsOnDurationMismatch { get; set; }
 
         public bool EbookConversionEnabled { get; set; }
         public string EbookConversionTargetFormat { get; set; }
@@ -28,6 +29,7 @@ namespace Chaptarr.Api.V1.Config
                 AudiobookConversionNoUpscale = model.AudiobookConversionNoUpscale,
                 AudiobookConversionAudioChannels = model.AudiobookConversionAudioChannels,
                 AudiobookConversionTagMode = model.AudiobookConversionTagMode,
+                AudiobookConversionPreserveTagsOnDurationMismatch = model.AudiobookConversionPreserveTagsOnDurationMismatch,
                 EbookConversionEnabled = model.EbookConversionEnabled,
                 EbookConversionTargetFormat = model.EbookConversionTargetFormat
             };

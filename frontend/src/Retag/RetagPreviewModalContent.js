@@ -10,6 +10,7 @@ import ModalFooter from 'Components/Modal/ModalFooter';
 import ModalHeader from 'Components/Modal/ModalHeader';
 import { kinds } from 'Helpers/Props';
 import formatDateTime from 'Utilities/Date/formatDateTime';
+import formatDurationMinutes from 'Utilities/Date/formatDurationMinutes';
 import translate from 'Utilities/String/translate';
 import getSelectedIds from 'Utilities/Table/getSelectedIds';
 import selectAll from 'Utilities/Table/selectAll';
@@ -18,6 +19,7 @@ import RetagPreviewRow from './RetagPreviewRow';
 import styles from './RetagPreviewModalContent.css';
 
 const skipMessages = {
+  durationMismatch: 'RetagPreviewDurationMismatch',
   notInCalibre: 'RetagEbookRequiresCalibre',
   missingCalibreBook: 'RetagMissingCalibreBook',
   libraryUnavailable: 'RetagPreviewBackoff',
@@ -109,8 +111,12 @@ class RetagPreviewModalContent extends Component {
     const selectAllValue = getValue(allSelected, allUnselected);
     const eligibleItems = items.filter((item) => !item.skipReason);
     const skippedGroups = Object.values(items.filter((item) => item.skipReason).reduce((groups, item) => {
-      const key = JSON.stringify([item.skipReason, item.calibreLibrary, item.rootFolderPath]);
-      const group = groups[key] || { key, reason: item.skipReason, library: item.calibreLibrary, rootFolderPath: item.rootFolderPath, retryAfter: item.retryAfter, retryNow: item.retryNow, count: 0 };
+      const key = JSON.stringify([item.skipReason, item.calibreLibrary, item.rootFolderPath, item.durationMismatch?.editionId]);
+      const group = groups[key] || { durationMismatch: item.durationMismatch, key, reason: item.skipReason, library: item.calibreLibrary, rootFolderPath: item.rootFolderPath, retryAfter: item.retryAfter, retryNow: item.retryNow, count: 0 };
+      if (item.durationMismatch) {
+        group.paths = group.paths || [];
+        group.paths.push(item.path);
+      }
       group.count++;
       groups[key] = group;
       return groups;
@@ -147,13 +153,28 @@ class RetagPreviewModalContent extends Component {
             !isFetching && isPopulated && !!items.length &&
               <div>
                 {
-                  skippedGroups.map((group) => (
-                    <Alert key={group.key} kind={kinds.WARNING}>
-                      {translate(group.reason === 'libraryUnavailable' && group.retryNow ? 'RetagPreviewRetryNow' : skipMessages[group.reason] || 'RetagPreviewUnknownSkip', {
-                        ...group, library: translate('RetagCalibreLibrary', { library: group.library }), retryAfter: formatDateTime(group.retryAfter, shortDateFormat, timeFormat)
-                      })}
-                    </Alert>
-                  ))
+                  skippedGroups.map((group) => {
+                    const key = group.reason === 'libraryUnavailable' && group.retryNow ? 'RetagPreviewRetryNow' : skipMessages[group.reason] || 'RetagPreviewUnknownSkip';
+                    const message = translate(key, group.durationMismatch ? {
+                      count: group.count,
+                      title: group.durationMismatch.title,
+                      filesDuration: formatDurationMinutes(group.durationMismatch.filesSeconds / 60),
+                      editionDuration: formatDurationMinutes(group.durationMismatch.editionSeconds / 60)
+                    } : {
+                      ...group, library: translate('RetagCalibreLibrary', { library: group.library }), retryAfter: formatDateTime(group.retryAfter, shortDateFormat, timeFormat)
+                    });
+
+                    return (
+                      <Alert key={group.key} kind={kinds.WARNING}>
+                        {group.paths ? (
+                          <details>
+                            <summary>{message}</summary>
+                            {group.paths.map((path) => <div key={path}>{path}</div>)}
+                          </details>
+                        ) : message}
+                      </Alert>
+                    );
+                  })
                 }
                 {
                   symlinkCount > 0 &&

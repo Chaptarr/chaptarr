@@ -22,6 +22,7 @@ namespace Chaptarr.Api.V1.Books
         public bool IsFileSymlink { get; set; }
         public bool IsCalibreFormat { get; set; }
         public NzbDrone.Core.MediaFiles.RetagSkipReason? SkipReason { get; set; }
+        public NzbDrone.Core.MediaFiles.AudioTagDurationMismatch DurationMismatch { get; set; }
         public string RootFolderPath { get; set; }
         public string CalibreLibrary { get; set; }
         public DateTime? RetryAfter { get; set; }
@@ -49,6 +50,7 @@ namespace Chaptarr.Api.V1.Books
                 IsFileSymlink = model.IsFileSymlink,
                 IsCalibreFormat = model.IsCalibreFormat,
                 SkipReason = model.SkipReason,
+                DurationMismatch = model.DurationMismatch,
                 RootFolderPath = model.RootFolderPath,
                 CalibreLibrary = model.CalibreLibrary,
                 RetryAfter = model.RetryAfter,
