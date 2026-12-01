@@ -214,6 +214,43 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_service.GetRetagPreviewsByBook(file.Edition.BookId), Is.Empty);
         }
 
+        [TestCase(3, false, 0u)]
+        [TestCase(3, true, 0u)]
+        [TestCase(1, false, 1u)]
+        [TestCase(1, true, 1u)]
+        public void a_whole_audiobook_still_follows_a_corrected_edition_title_after_a_second_write(int part, bool scrub, uint track)
+        {
+            _scrub = scrub;
+            var file = Add(".m4b");
+            file.Part = part;
+            file.Edition.Title = "Edition Before";
+            _service.SyncTags(new List<Edition> { file.Edition });
+            file.Edition.Title = "Edition Corrected";
+            _service.SyncTags(new List<Edition> { file.Edition });
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Album, Is.EqualTo("Edition Corrected"));
+            Assert.That(saved.Tag.Title, Is.EqualTo("Edition Corrected"));
+            Assert.That(saved.Tag.Track, Is.EqualTo(track));
+        }
+
+        [Test]
+        public void a_lone_file_whose_stored_total_marks_a_set_takes_its_part_number()
+        {
+            var file = Add(".flac");
+            file.Part = 3;
+            using (var audio = TagLib.File.Create(file.Path))
+            {
+                // Only the scanner reads this total, and the title already matches the edition.
+                ((TagLib.Ogg.XiphComment)audio.GetTag(TagLib.TagTypes.Xiph)).SetField("TOTALTRACKS", "5");
+                audio.Tag.Title = file.Edition.Title;
+                audio.Save();
+            }
+
+            _service.WriteTags(file, false);
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Track, Is.EqualTo(3u));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void first_imported_part_keeps_its_title_when_its_own_tags_identify_a_set(bool scrub)
@@ -922,14 +959,17 @@ namespace Chaptarr.Core.Test.MediaFiles
             foreach (var key in tags.Keys) Assert.That(withDuration[key], Is.EqualTo(tags[key]), key);
         }
 
-        [TestCase(4, 0u, 4u)]
-        [TestCase(4, 10u, 10u)]
-        [TestCase(0, 0u, 0u)]
-        public void part_only_fills_a_missing_track_without_inventing_a_total(int part, uint existing, uint expected)
+        [TestCase(4, 0u, false, 4u)]
+        [TestCase(2, 0u, true, 0u)]
+        [TestCase(1, 0u, true, 1u)]
+        [TestCase(4, 10u, true, 10u)]
+        [TestCase(0, 0u, true, 0u)]
+        public void part_only_fills_a_missing_track_without_inventing_a_total(int part, uint existing, bool lone, uint expected)
         {
             var file = Add(track: existing);
             file.Part = part;
-            file.Edition.BookFiles = new List<BookFile> { file };
+            // A second audio file makes this one part of a set; a lone file never gets a part number above 1.
+            file.Edition.BookFiles = lone ? new List<BookFile> { file } : new List<BookFile> { file, Add() };
             _service.WriteTags(file, false);
             using var audio = TagLib.File.Create(file.Path);
             Assert.That(audio.Tag.Track, Is.EqualTo(expected));

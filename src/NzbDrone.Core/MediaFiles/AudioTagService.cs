@@ -140,10 +140,11 @@ namespace NzbDrone.Core.MediaFiles
                 !string.Equals(storedSeries, series.Series.Value.Title, StringComparison.OrdinalIgnoreCase);
             desired["SERIES-PART"] = !string.IsNullOrEmpty(series?.Position) ? series.Position : (scrub || changedSeries) ? string.Empty : current.GetValueOrDefault("SERIES-PART") ?? string.Empty;
 
-            // Existing file numbering wins; Part only supplies a missing track.
+            // Existing file numbering wins; Part only supplies a missing track. A lone file treated as the
+            // whole audiobook never gets a part number above 1, which would mark it as one part of a set.
             current.TryGetValue("TRACKNUMBER", out var storedTrack);
             uint.TryParse(storedTrack, out var track);
-            if (track == 0 && trackfile.Part > 0)
+            if (track == 0 && trackfile.Part > 0 && (trackfile.Part == 1 || !useEditionTitle))
             {
                 track = (uint)trackfile.Part;
             }
@@ -904,7 +905,9 @@ namespace NzbDrone.Core.MediaFiles
             useEditionTitle = audioFiles is { Length: 1 } && audioFiles[0].Id == trackfile.Id &&
                 file.Tag.Track <= 1 && file.Tag.TrackCount <= 1 && file.Tag.Disc <= 1 && file.Tag.DiscCount <= 1;
             var titleWouldChange = useEditionTitle && !string.IsNullOrWhiteSpace(edition.Title) && current["TITLE"] != edition.Title;
-            if ((scrub || titleWouldChange) && (file.Tag.TrackCount == 0 || file.Tag.DiscCount == 0))
+            // The track choice also depends on this when Part would number a lone, unnumbered file.
+            var partWouldNumber = useEditionTitle && file.Tag.Track == 0 && trackfile.Part > 1;
+            if ((scrub || titleWouldChange || partWouldNumber) && (file.Tag.TrackCount == 0 || file.Tag.DiscCount == 0))
             {
                 // Reuse the scanner's existing interpretation, not another raw-field list or file read.
                 var stored = TagExtraction.TagLibSharpExtractor.ExtractTags(file);
