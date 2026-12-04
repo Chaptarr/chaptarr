@@ -480,6 +480,7 @@ namespace Chaptarr.Core.Test.MediaCover
             Assert.That(error.Status, Is.EqualTo(WebExceptionStatus.Timeout));
         }
 
+        // The Android identity is random per fetch, so one run would miss a per-hop re-pick 1 time in 25.
         [Test]
         [Repeat(8)]
         public async Task redirects_refresh_Goodreads_headers_and_allow_five_hops()
