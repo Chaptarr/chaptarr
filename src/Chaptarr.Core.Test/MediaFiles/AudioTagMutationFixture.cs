@@ -410,6 +410,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             using var audio = TagLib.File.Create(file.Path);
             Assert.That(audio.Tag.Title, Is.EqualTo("CD 01"));
             Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
+            Assert.That(_warnings.Logs, Has.One.Contains("Unable to load linked audio files for 1 tag targets after"));
             Assert.That(_warnings.Logs, Has.One.Contains("Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set"));
         }
 
@@ -444,6 +445,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [TestCase(".flac", "stored total")]
+        [TestCase(".flac", "stored disc total")]
         [TestCase(".mp3", "track count")]
         [TestCase(".mp3", "disc")]
         public void failed_membership_read_still_numbers_a_part_whose_own_tags_show_a_set(string extension, string evidence)
@@ -459,7 +461,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 else
                 {
-                    ((TagLib.Ogg.XiphComment)audio.GetTag(TagLib.TagTypes.Xiph)).SetField("TOTALTRACKS", "5");
+                    var (field, total) = evidence == "stored total" ? ("TOTALTRACKS", "5") : ("TOTALDISCS", "2");
+                    ((TagLib.Ogg.XiphComment)audio.GetTag(TagLib.TagTypes.Xiph)).SetField(field, total);
                 }
 
                 audio.Save();
@@ -469,6 +472,48 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
             using var saved = TagLib.File.Create(file.Path);
             Assert.That(saved.Tag.Track, Is.EqualTo(3u));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void failed_membership_read_during_import_leaves_a_lone_part_unnumbered_until_a_retag(bool scrub)
+        {
+            _scrub = scrub;
+            _mode = WriteAudioTagsType.NewFiles;
+            var file = Add(".m4b");
+            file.Part = 3;
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "Source title";
+                source.Save();
+            }
+
+            _fileReadFails = true;
+            Assert.That(TagCommittedFiles(), Is.EqualTo(1));
+            using (var imported = TagLib.File.Create(file.Path))
+            {
+                Assert.That(imported.Tag.Album, Is.EqualTo(file.Edition.Title));
+                Assert.That(imported.Tag.Title, Is.EqualTo("Source title"));
+                Assert.That(imported.Tag.Track, Is.Zero);
+            }
+
+            _fileReadFails = false;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Title, Is.EqualTo(file.Edition.Title));
+            Assert.That(saved.Tag.Track, Is.Zero);
+        }
+
+        [Test]
+        public void failed_membership_read_keeps_a_native_track_number()
+        {
+            var file = Add(track: 5);
+            file.Part = 3;
+
+            _fileReadFails = true;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Track, Is.EqualTo(5u));
         }
 
         [Test]

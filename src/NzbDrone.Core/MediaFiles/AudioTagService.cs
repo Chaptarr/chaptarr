@@ -496,7 +496,7 @@ namespace NzbDrone.Core.MediaFiles
             }
             catch (Exception ex)
             {
-                logger.Warn(ex, "Unable to load linked audio files. Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set. Retag once the files load.");
+                logger.Warn(ex, "Unable to load linked audio files for {0} tag targets after {1} ms. Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set. Retag once the files load.", editions.Count, timer.ElapsedMilliseconds);
             }
         }
 
