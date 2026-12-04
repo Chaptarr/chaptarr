@@ -410,7 +410,97 @@ namespace Chaptarr.Core.Test.MediaFiles
             using var audio = TagLib.File.Create(file.Path);
             Assert.That(audio.Tag.Title, Is.EqualTo("CD 01"));
             Assert.That(audio.Tag.Album, Is.EqualTo(file.Edition.Title));
-            Assert.That(_warnings.Logs, Has.One.Contains("Skipping the duration check and keeping existing file titles"));
+            Assert.That(_warnings.Logs, Has.One.Contains("Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void failed_membership_read_leaves_a_lone_part_unnumbered_so_the_next_sync_corrects_its_title(bool scrub)
+        {
+            _scrub = scrub;
+            var file = Add(".m4b");
+            file.Part = 3;
+            using (var source = TagLib.File.Create(file.Path))
+            {
+                source.Tag.Title = "Source title";
+                source.Save();
+            }
+
+            _fileReadFails = true;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using (var retagged = TagLib.File.Create(file.Path))
+            {
+                Assert.That(retagged.Tag.Title, Is.EqualTo("Source title"));
+                Assert.That(retagged.Tag.Track, Is.Zero);
+            }
+
+            _fileReadFails = false;
+            file.Edition.Title = "Edition corrected";
+            _service.SyncTags(new List<Edition> { file.Edition });
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Album, Is.EqualTo("Edition corrected"));
+            Assert.That(saved.Tag.Title, Is.EqualTo("Edition corrected"));
+            Assert.That(saved.Tag.Track, Is.Zero);
+        }
+
+        [TestCase(".flac", "stored total")]
+        [TestCase(".mp3", "track count")]
+        [TestCase(".mp3", "disc")]
+        public void failed_membership_read_still_numbers_a_part_whose_own_tags_show_a_set(string extension, string evidence)
+        {
+            var file = Add(extension, count: evidence == "track count" ? 5u : 0u);
+            file.Part = 3;
+            if (evidence != "track count")
+            {
+                using var audio = TagLib.File.Create(file.Path);
+                if (evidence == "disc")
+                {
+                    audio.Tag.Disc = 2;
+                }
+                else
+                {
+                    ((TagLib.Ogg.XiphComment)audio.GetTag(TagLib.TagTypes.Xiph)).SetField("TOTALTRACKS", "5");
+                }
+
+                audio.Save();
+            }
+
+            _fileReadFails = true;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Track, Is.EqualTo(3u));
+        }
+
+        [Test]
+        public void failed_membership_read_still_numbers_part_one()
+        {
+            var file = Add();
+            file.Part = 1;
+
+            _fileReadFails = true;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Track, Is.EqualTo(1u));
+        }
+
+        [Test]
+        public void failed_membership_read_leaves_a_set_part_unnumbered_until_the_next_sync_loads_the_set()
+        {
+            Add();
+            var file = Add();
+            file.Part = 2;
+
+            _fileReadFails = true;
+            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            using (var retagged = TagLib.File.Create(file.Path))
+            {
+                Assert.That(retagged.Tag.Track, Is.Zero);
+            }
+
+            _fileReadFails = false;
+            _service.SyncTags(new List<Edition> { file.Edition });
+            using var saved = TagLib.File.Create(file.Path);
+            Assert.That(saved.Tag.Track, Is.EqualTo(2u));
         }
 
         [TestCase(".mka", "CD 01")]

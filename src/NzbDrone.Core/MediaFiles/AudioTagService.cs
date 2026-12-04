@@ -93,7 +93,7 @@ namespace NzbDrone.Core.MediaFiles
             return (tags ?? new Dictionary<string, List<string>>(), durationSeconds);
         }
 
-        private Dictionary<string, string> BuildDesiredTagMap(BookFile trackfile, Dictionary<string, string> current, SeriesBookLink series, bool scrub, bool useEditionTitle, out string[] narrators)
+        private Dictionary<string, string> BuildDesiredTagMap(BookFile trackfile, Dictionary<string, string> current, SeriesBookLink series, bool scrub, bool useEditionTitle, bool partOfSet, out string[] narrators)
         {
             narrators = trackfile?.Edition?.NarratorNames?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToArray() ?? Array.Empty<string>();
             if (trackfile?.Edition == null)
@@ -140,11 +140,11 @@ namespace NzbDrone.Core.MediaFiles
                 !string.Equals(storedSeries, series.Series.Value.Title, StringComparison.OrdinalIgnoreCase);
             desired["SERIES-PART"] = !string.IsNullOrEmpty(series?.Position) ? series.Position : (scrub || changedSeries) ? string.Empty : current.GetValueOrDefault("SERIES-PART") ?? string.Empty;
 
-            // Existing file numbering wins; Part only supplies a missing track. A lone file treated as the
-            // whole audiobook never gets a part number above 1, which would mark it as one part of a set.
+            // Existing file numbering wins; Part only supplies a missing track. A part number above 1 marks the file
+            // as one part of a set, so it is written only when the loaded file list or the file's own totals show a set.
             current.TryGetValue("TRACKNUMBER", out var storedTrack);
             uint.TryParse(storedTrack, out var track);
-            if (track == 0 && trackfile.Part > 0 && (trackfile.Part == 1 || !useEditionTitle))
+            if (track == 0 && trackfile.Part > 0 && (trackfile.Part == 1 || partOfSet))
             {
                 track = (uint)trackfile.Part;
             }
@@ -496,7 +496,7 @@ namespace NzbDrone.Core.MediaFiles
             }
             catch (Exception ex)
             {
-                logger.Warn(ex, "Unable to load linked audio files. Skipping the duration check and keeping existing file titles.");
+                logger.Warn(ex, "Unable to load linked audio files. Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set. Retag once the files load.");
             }
         }
 
@@ -737,8 +737,8 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var series = BookSeries.SelectForAudioTags(trackfile.Edition?.Book);
-            var current = ReadWritableTagMap(file, trackfile, scrub, out var useEditionTitle, out var conflict, out var restoredTotals);
-            var desired = BuildDesiredTagMap(trackfile, current, series, scrub, useEditionTitle, out var narrators);
+            var current = ReadWritableTagMap(file, trackfile, scrub, out var useEditionTitle, out var partOfSet, out var conflict, out var restoredTotals);
+            var desired = BuildDesiredTagMap(trackfile, current, series, scrub, useEditionTitle, partOfSet, out var narrators);
             var diff = ComputeDiff(current, desired);
             // An empty map signals an incomplete edition/book/author graph; never scrub it.
             if (desired.Count == 0) return (desired, diff, narrators, conflict, restoredTotals, false, default);
@@ -894,7 +894,7 @@ namespace NzbDrone.Core.MediaFiles
             return contents.OrderBy(value => value, StringComparer.Ordinal).ToArray();
         }
 
-        private static Dictionary<string, string> ReadWritableTagMap(TagLib.File file, BookFile trackfile, bool scrub, out bool useEditionTitle, out string conflict, out int restoredTotals)
+        private static Dictionary<string, string> ReadWritableTagMap(TagLib.File file, BookFile trackfile, bool scrub, out bool useEditionTitle, out bool partOfSet, out string conflict, out int restoredTotals)
         {
             conflict = null;
             restoredTotals = 0;
@@ -902,11 +902,14 @@ namespace NzbDrone.Core.MediaFiles
             // The first imported part can be the only linked file while its tags still identify a set.
             var edition = trackfile.Edition;
             var audioFiles = edition?.BookFiles?.Where(f => !MediaFileExtensions.TextExtensions.Contains(Path.GetExtension(f.Path))).Take(2).ToArray();
-            useEditionTitle = audioFiles is { Length: 1 } && audioFiles[0].Id == trackfile.Id &&
-                file.Tag.Track <= 1 && file.Tag.TrackCount <= 1 && file.Tag.Disc <= 1 && file.Tag.DiscCount <= 1;
+            var ownNumberingShowsSet = file.Tag.Track > 1 || file.Tag.TrackCount > 1 || file.Tag.Disc > 1 || file.Tag.DiscCount > 1;
+            // Another linked audio file or the file's own numbering shows a set (stored totals are checked below).
+            // A file list that failed to load proves nothing.
+            partOfSet = ownNumberingShowsSet || audioFiles?.Any(f => f.Id != trackfile.Id) == true;
+            useEditionTitle = audioFiles is { Length: 1 } && !partOfSet;
             var titleWouldChange = useEditionTitle && !string.IsNullOrWhiteSpace(edition.Title) && current["TITLE"] != edition.Title;
-            // The track choice also depends on this when Part would number a lone, unnumbered file.
-            var partWouldNumber = useEditionTitle && file.Tag.Track == 0 && trackfile.Part > 1;
+            // The track choice also depends on this when Part would number an unnumbered file not yet known to be in a set.
+            var partWouldNumber = !partOfSet && file.Tag.Track == 0 && trackfile.Part > 1;
             if ((scrub || titleWouldChange || partWouldNumber) && (file.Tag.TrackCount == 0 || file.Tag.DiscCount == 0))
             {
                 // Reuse the scanner's existing interpretation, not another raw-field list or file read.
@@ -917,7 +920,11 @@ namespace NzbDrone.Core.MediaFiles
                     if (current[field] != "0" || !stored.TryGetValue(canonical, out var values)) continue;
                     var numbers = values.Select(value => uint.TryParse(value, out var number) ? number : 0u)
                         .Where(number => number > 0).Distinct().Take(2).ToArray();
-                    if (numbers.Any(number => number > 1)) useEditionTitle = false;
+                    if (numbers.Any(number => number > 1))
+                    {
+                        useEditionTitle = false;
+                        partOfSet = true;
+                    }
                     if (!scrub) continue;
                     if (numbers.Length > 1)
                     {
