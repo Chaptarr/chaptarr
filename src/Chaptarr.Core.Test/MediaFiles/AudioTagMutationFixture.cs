@@ -523,7 +523,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         [TestCase(true)]
         public void failed_membership_read_leaves_a_set_part_unnumbered_until_the_set_loads(bool import)
         {
-            Add();
+            Add().Part = 1;
             var file = Add();
             file.Part = 2;
             var ids = _files.Select(f => f.Id).ToList();
@@ -541,6 +541,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             using (var failed = TagLib.File.Create(file.Path))
             {
+                Assert.That(failed.Tag.Album, Is.EqualTo(file.Edition.Title));
                 Assert.That(failed.Tag.Track, Is.Zero);
             }
 
@@ -550,7 +551,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             _fileReadFails = false;
             if (import)
             {
-                Assert.That(RetagFiles(new RetagFilesCommand { Files = ids }).Written, Is.EqualTo(1));
+                // Retagging the part alone must find its set through the loaded file list.
+                Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
             }
             else
             {
