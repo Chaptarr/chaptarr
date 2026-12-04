@@ -124,8 +124,8 @@ namespace NzbDrone.Core.Books.Services
                         existing.ExplicitBookSearches = explicitJson;
                         updated = true;
                     }
-                    var nameChanged = !string.IsNullOrWhiteSpace(config.AuthorName) && config.AuthorName != existing.AuthorName;
-                    if (nameChanged) existing.AuthorName = config.AuthorName;
+                    var displayChanged = !string.IsNullOrWhiteSpace(config.AuthorName) && config.AuthorName != existing.AuthorName;
+                    if (displayChanged) existing.AuthorName = config.AuthorName;
                     if (config.CreateAudiobook && existing.HasAudiobook() && existing.AudiobookBooksToMonitor == null && config.AudiobookBooksToMonitor != null ||
                         config.CreateEbook && existing.HasEbook() && existing.EbookBooksToMonitor == null && config.EbookBooksToMonitor != null)
                     {
@@ -147,8 +147,9 @@ namespace NzbDrone.Core.Books.Services
                     }
                     if (config.AudiobookNarrations?.Any() == true)
                     {
+                        // Both sides in merged form, so repeating the saved request is not new demand.
                         var json = MergeRequestedNarrations(existing.AudiobookNarrations, config.AudiobookNarrations);
-                        if (json != existing.AudiobookNarrations)
+                        if (json != MergeRequestedNarrations(existing.AudiobookNarrations, Array.Empty<RequestedNarration>()))
                         {
                             existing.AudiobookNarrations = json;
                             updated = true;
@@ -212,7 +213,6 @@ namespace NzbDrone.Core.Books.Services
                             out var audiobookMonitorExistingMode))
                     {
                         existing.AudiobookMonitorExistingMode = audiobookMonitorExistingMode;
-                        updated = true;
                     }
 
                     // An additional request may enable the side, but never turns an
@@ -221,7 +221,6 @@ namespace NzbDrone.Core.Books.Services
                     if (config.CreateAudiobook && config.AudiobookMonitored == true && existing.AudiobookMonitored != true)
                     {
                         existing.AudiobookMonitored = true;
-                        updated = true;
                     }
 
                     if (config.CreateAudiobook && MergeNewItemMonitorType(
@@ -230,7 +229,6 @@ namespace NzbDrone.Core.Books.Services
                             out var audiobookMonitorNewItems))
                     {
                         existing.AudiobookMonitorNewItems = audiobookMonitorNewItems;
-                        updated = true;
                     }
 
                     if (config.CreateAudiobook && TryMergeTags(
@@ -286,7 +284,6 @@ namespace NzbDrone.Core.Books.Services
                     if (config.CreateEbook && config.EbookMonitored == true && existing.EbookMonitored != true)
                     {
                         existing.EbookMonitored = true;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && MergeNewItemMonitorType(
@@ -295,7 +292,6 @@ namespace NzbDrone.Core.Books.Services
                             out var ebookMonitorNewItems))
                     {
                         existing.EbookMonitorNewItems = ebookMonitorNewItems;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && TryMergeProviderIds(existing.EbookBooksToAdd,
@@ -311,7 +307,6 @@ namespace NzbDrone.Core.Books.Services
                             out var ebookMonitorExistingMode))
                     {
                         existing.EbookMonitorExistingMode = ebookMonitorExistingMode;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && TryMergeProviderIds(
@@ -352,7 +347,7 @@ namespace NzbDrone.Core.Books.Services
                         !string.Equals(existing.LastSelectedMediaType, config.LastSelectedMediaType, StringComparison.OrdinalIgnoreCase))
                     {
                         existing.LastSelectedMediaType = config.LastSelectedMediaType;
-                        updated = true;
+                        displayChanged = true;
                     }
 
                     // Preserve discovered author folder path if provided and not already set
@@ -371,6 +366,12 @@ namespace NzbDrone.Core.Books.Services
                         existing.AudiobookMonitored = gates.AudiobookMonitored ?? existing.AudiobookMonitored;
                         existing.EbookMonitored = gates.EbookMonitored ?? existing.EbookMonitored;
                     }
+
+                    // Judged on the final values: list demand that differs only in the author's own
+                    // choices restored above is not new demand.
+                    updated |= (existing.AudiobookMonitorExistingMode, existing.EbookMonitorExistingMode) != initialChoices ||
+                        (existing.AudiobookMonitorNewItems, existing.EbookMonitorNewItems) != newChoices ||
+                        (existing.AudiobookMonitored, existing.EbookMonitored) != gates;
                     if ((config.IsAuthorSettingsRequest || config.RequestedBy == MonitoringConfig.NativeAuthorAddOrigin) &&
                         config.SyncMonitoredAcrossFormats.HasValue && existing.SyncMonitoredAcrossFormats != config.SyncMonitoredAcrossFormats)
                     {
@@ -395,12 +396,13 @@ namespace NzbDrone.Core.Books.Services
                         }
                     }
 
-                    if (updated || nameChanged)
+                    if (updated || displayChanged)
                     {
                         existing.UpdatedAt = DateTime.UtcNow;
                         if (updated)
                         {
-                            // Changed request intent needs processing; a display-name update preserves the schedule.
+                            // New demand is checked once straight away and keeps its step on the ladder.
+                            // A display change (the name, or the format tab last used) keeps the schedule.
                             existing.NextAttemptAt = DateTime.UtcNow;
                             existing.UpdateOverallStatus();
                         }
@@ -646,12 +648,15 @@ namespace NzbDrone.Core.Books.Services
                 .ThenBy(request => request.Search).ToList();
         }
 
+        private static (BookMediaType MediaType, string WorkProviderId, string EditionProviderId) NarrationTargetKey(RequestedNarration request) =>
+            (request.MediaType, request.WorkProviderId?.ToLowerInvariant(), request.EditionProviderId?.ToLowerInvariant());
+
         private static string MergeRequestedNarrations(string savedJson, IEnumerable<RequestedNarration> incoming)
         {
             var saved = string.IsNullOrEmpty(savedJson) ? new List<RequestedNarration>() :
                 JsonConvert.DeserializeObject<List<RequestedNarration>>(savedJson) ?? new List<RequestedNarration>();
             var merged = saved.Concat(incoming).Where(request => request != null)
-                .GroupBy(request => (request.MediaType, request.WorkProviderId.ToLowerInvariant(), request.EditionProviderId.ToLowerInvariant()))
+                .GroupBy(NarrationTargetKey)
                 .Select(group => new RequestedNarration
                 {
                     MediaType = group.Key.MediaType,
@@ -957,13 +962,11 @@ namespace NzbDrone.Core.Books.Services
                             (savedProgress.Item1, savedProgress.Item2, savedProgress.Item3, savedProgress.Item4))
                         {
                             // Carry prepared metadata into later acknowledgements only after a request phase completed.
-                            static (BookMediaType, string, string) TargetKey(RequestedNarration request) =>
-                                (request.MediaType, request.WorkProviderId?.ToLowerInvariant(), request.EditionProviderId?.ToLowerInvariant());
-                            var originals = before.ToLookup(TargetKey);
-                            var prepared = after.ToLookup(TargetKey);
+                            var originals = before.ToLookup(NarrationTargetKey);
+                            var prepared = after.ToLookup(NarrationTargetKey);
                             foreach (var request in saved)
                             {
-                                var key = TargetKey(request);
+                                var key = NarrationTargetKey(request);
                                 if (!originals[key].Any(old => SameNarrationIntent(old, request))) continue;
                                 var next = prepared[key].FirstOrDefault();
                                 if (next == null) continue;
@@ -1005,9 +1008,7 @@ namespace NzbDrone.Core.Books.Services
             (left.NarratorNames ?? new List<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(right.NarratorNames ?? new List<string>());
 
         private static bool SameNarrationTarget(RequestedNarration left, RequestedNarration right) =>
-            left.MediaType == right.MediaType &&
-            string.Equals(left.WorkProviderId, right.WorkProviderId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(left.EditionProviderId, right.EditionProviderId, StringComparison.OrdinalIgnoreCase);
+            NarrationTargetKey(left) == NarrationTargetKey(right);
 
         public void ScheduleRetry(PendingAuthorImport item, string error)
         {
@@ -1015,6 +1016,17 @@ namespace NzbDrone.Core.Books.Services
             {
                 var current = _repository.Find(item.Id);
                 if (current == null || !current.IsActive()) return;
+
+                // A merge or manual retry owns the new schedule. An older result cannot
+                // record a failure against it. A display change leaves the schedule alone.
+                // item is the row as this worker read it, so an untouched due time compares equal.
+                if (current.NextAttemptAt != item.NextAttemptAt)
+                {
+                    _logger.Debug("Pending import {0} attempt result was not counted because a newer request rescheduled the row", item.Id);
+                    CopyMutableState(current, item);
+                    return;
+                }
+
                 // A concurrent merge can contain new search intent. Only narrow the unchanged
                 // request that this worker processed; keep newer merged requests intact.
                 if (current.Version == item.Version)
@@ -1025,13 +1037,7 @@ namespace NzbDrone.Core.Books.Services
                 current.MaxAttempts = 0;
                 current.LastAttemptAt = DateTime.UtcNow;
                 current.LastError = error;
-                var backoff = AuthorRetrySchedule.NextPendingImportAttempt(current.AttemptCount);
-
-                // A request merged in after this worker read the row may be due sooner; the backoff
-                // is for the request this worker processed, so it must not push the newer one back.
-                current.NextAttemptAt = current.Version != item.Version && current.NextAttemptAt < backoff
-                    ? current.NextAttemptAt
-                    : backoff;
+                current.NextAttemptAt = AuthorRetrySchedule.NextPendingImportAttempt(current.AttemptCount);
                 current.OverallStatus = PendingImportStatus.Retrying;
                 current.UpdatedAt = DateTime.UtcNow;
 

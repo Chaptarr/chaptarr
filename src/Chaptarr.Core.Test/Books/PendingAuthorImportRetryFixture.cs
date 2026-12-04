@@ -159,7 +159,7 @@ namespace Chaptarr.Core.Test.Books
                 var reloaded = new PendingAuthorImportService(new PendingAuthorImportRepository(database, events),
                     authors, events, LogManager.GetCurrentClassLogger());
                 var saved = reloaded.GetByProviderId("hc:9001");
-                Assert.That(saved.NextAttemptAt, Is.InRange(before.AddSeconds(239), DateTime.UtcNow.AddSeconds(361)));
+                Assert.That(saved.NextAttemptAt, Is.InRange(before.AddMinutes(23.9), DateTime.UtcNow.AddMinutes(36.1)));
                 Assert.That(saved.AttemptCount, Is.EqualTo(4));
                 Assert.That(saved.OverallStatus, Is.EqualTo(PendingImportStatus.Retrying));
                 Assert.That(reloaded.GetDueForProcessing(), Is.Empty);
@@ -210,13 +210,13 @@ namespace Chaptarr.Core.Test.Books
 
             // The worker processed version 5 at attempt 99; meanwhile a new request was merged
             // in (version 6) and made due straight away.
+            var dueNow = DateTime.UtcNow;
             var processed = new PendingAuthorImport
             {
-                Id = 42, ProviderId = "gr:42", AttemptCount = 99, Version = 5,
+                Id = 42, ProviderId = "gr:42", AttemptCount = 99, Version = 5, NextAttemptAt = dueNow.AddHours(-6),
                 AudiobookStatus = PendingImportStatus.Pending, EbookStatus = PendingImportStatus.NotRequested,
                 OverallStatus = PendingImportStatus.Retrying
             };
-            var dueNow = DateTime.UtcNow;
             repositoryProxy.Active = new PendingAuthorImport
             {
                 Id = 42, ProviderId = "gr:42", AttemptCount = 99, Version = 6, NextAttemptAt = dueNow,
@@ -226,7 +226,11 @@ namespace Chaptarr.Core.Test.Books
 
             subject.ScheduleRetry(processed, PendingAuthorImportRetryReason.AuthorNotYetAvailable);
 
-            Assert.That(repositoryProxy.Updated.NextAttemptAt, Is.EqualTo(dueNow));
+            Assert.That(repositoryProxy.FencedUpdateCount, Is.Zero);
+            Assert.That(repositoryProxy.Active.NextAttemptAt, Is.EqualTo(dueNow));
+            Assert.That(repositoryProxy.Active.AttemptCount, Is.EqualTo(99));
+            Assert.That(repositoryProxy.Active.LastError, Is.Null);
+            Assert.That(processed.Version, Is.EqualTo(6));
         }
 
         [Test]
@@ -250,18 +254,216 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [TestCase(1, 60)]
-        [TestCase(3, 60)]
-        [TestCase(4, 300)]
-        [TestCase(15, 300)]
-        [TestCase(16, 600)]
-        [TestCase(17, 1200)]
-        [TestCase(21, 19200)]
-        [TestCase(22, 21600)]
+        [TestCase(2, 300)]
+        [TestCase(3, 900)]
+        [TestCase(4, 1800)]
+        [TestCase(5, 3600)]
+        [TestCase(6, 10800)]
+        [TestCase(7, 21600)]
+        [TestCase(8, 21600)]
         [TestCase(8727, 21600)]
         [TestCase(int.MaxValue, 21600)]
         public void pending_import_retry_should_keep_the_first_hour_fast_then_back_off_to_a_ceiling(int attemptCount, double expectedSeconds)
         {
-            Assert.That(AuthorRetrySchedule.PendingImportDelaySeconds(attemptCount), Is.EqualTo(expectedSeconds));
+            var before = DateTime.UtcNow;
+            var next = AuthorRetrySchedule.NextPendingImportAttempt(attemptCount);
+            Assert.That(next, Is.InRange(before.AddSeconds(expectedSeconds * 0.8), DateTime.UtcNow.AddSeconds(expectedSeconds * 1.2)));
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void pending_import_attempts_persist_the_ladder([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var events = new RecordingEventAggregator();
+                var repository = new PendingAuthorImportRepository(database, events);
+                var pending = new PendingAuthorImportService(repository, DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                    events, LogManager.GetCurrentClassLogger());
+                var id = pending.EnqueueAsync("hc:9001", new MonitoringConfig
+                {
+                    AuthorName = "Queued author", CreateAudiobook = true, AudiobookBooksToAdd = new List<string> { "hc:1001" }
+                }, "UserInterface").GetAwaiter().GetResult();
+                var ladder = new[] { 60, 300, 900, 1800, 3600, 10800, 21600, 21600 };
+
+                for (var attempt = 1; attempt <= ladder.Length; attempt++)
+                {
+                    var before = DateTime.UtcNow;
+                    pending.ScheduleRetry(repository.Find(id), "Still waiting");
+                    var saved = repository.Find(id);
+                    Assert.That(saved.AttemptCount, Is.EqualTo(attempt));
+                    Assert.That(saved.NextAttemptAt, Is.InRange(before.AddSeconds(ladder[attempt - 1] * 0.8 - 1),
+                        DateTime.UtcNow.AddSeconds(ladder[attempt - 1] * 1.2 + 1)), $"attempt {attempt}");
+                }
+            });
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void an_identical_list_resync_preserves_pending_backoff(
+            [Values(false, true)] bool postgres, [Values(BookMediaType.Audiobook, BookMediaType.Ebook)] BookMediaType mediaType,
+            [Values("gr:5001", null)] string editionProviderId)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var events = new RecordingEventAggregator();
+                var repository = new PendingAuthorImportRepository(database, events);
+                var pending = new PendingAuthorImportService(repository, DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                    events, LogManager.GetCurrentClassLogger());
+                var ebook = mediaType == BookMediaType.Ebook;
+
+                // A requested edition with no narrator names, exactly as list sync builds it on every run.
+                // Add Book can also send one with no edition ID (a manual edition without provider IDs).
+                MonitoringConfig Request() => new()
+                {
+                    AuthorName = "List author", QueueIfUnavailable = true, RequestedBy = "ImportList:Shelf",
+                    CreateAudiobook = !ebook, CreateEbook = ebook,
+                    AudiobookBooksToMonitor = ebook ? null : new List<string> { "hc:1001" },
+                    EbookBooksToMonitor = ebook ? new List<string> { "hc:1001" } : null,
+                    AudiobookNarrations = new List<RequestedNarration>
+                    {
+                        new() { MediaType = mediaType, WorkProviderId = "hc:1001", EditionProviderId = editionProviderId, RequiresEdition = true, Search = true }
+                    }
+                };
+
+                var id = pending.EnqueueAsync("hc:9001", Request(), "ImportList:Shelf").GetAwaiter().GetResult();
+                var waiting = repository.Find(id);
+                waiting.AttemptCount = 5;
+                waiting.NextAttemptAt = DateTime.UtcNow.AddHours(1);
+                waiting.OverallStatus = PendingImportStatus.Retrying;
+                Assert.That(repository.TryUpdateRequest(waiting, waiting.Version), Is.True);
+                var before = repository.Find(id);
+
+                for (var sync = 1; sync <= 3; sync++)
+                {
+                    Assert.That(pending.EnqueueAsync("hc:9001", Request(), "ImportList:Shelf").GetAwaiter().GetResult(), Is.EqualTo(id));
+                    var after = repository.Find(id);
+                    Assert.That(after.AttemptCount, Is.EqualTo(5), $"sync {sync}");
+                    Assert.That(after.NextAttemptAt, Is.EqualTo(before.NextAttemptAt), $"sync {sync}");
+                    Assert.That(after.Version, Is.EqualTo(before.Version), $"sync {sync}");
+                }
+            });
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void list_demand_that_differs_only_in_the_authors_own_choices_preserves_pending_backoff([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var events = new RecordingEventAggregator();
+                var repository = new PendingAuthorImportRepository(database, events);
+                var pending = new PendingAuthorImportService(repository, DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                    events, LogManager.GetCurrentClassLogger());
+
+                // Added by hand with nothing monitored while the author's metadata was not ready.
+                var id = pending.EnqueueAsync("hc:9001", new MonitoringConfig
+                {
+                    AuthorName = "Hand-added author", QueueIfUnavailable = true, IsAuthorSettingsRequest = true,
+                    CreateAudiobook = true, AudiobookMonitored = false,
+                    AudiobookMonitorExistingMode = MonitorTypes.None, AudiobookMonitorNewItems = NewItemMonitorTypes.None
+                }, MonitoringConfig.NativeAuthorAddOrigin).GetAwaiter().GetResult();
+
+                // A list that monitors one of the author's books, sent the same way on every sync.
+                MonitoringConfig ListRequest() => new()
+                {
+                    AuthorName = "Hand-added author", QueueIfUnavailable = true, RequestedBy = "ImportList:Shelf",
+                    CreateAudiobook = true, AudiobookMonitored = true,
+                    AudiobookMonitorExistingMode = MonitorTypes.SpecificBook, AudiobookMonitorNewItems = NewItemMonitorTypes.All,
+                    AudiobookBooksToMonitor = new List<string> { "hc:1001" }
+                };
+
+                // The first sync brings new demand: the listed book.
+                pending.EnqueueAsync("hc:9001", ListRequest(), "ImportList:Shelf").GetAwaiter().GetResult();
+                var waiting = repository.Find(id);
+                waiting.AttemptCount = 5;
+                waiting.NextAttemptAt = DateTime.UtcNow.AddHours(1);
+                waiting.OverallStatus = PendingImportStatus.Retrying;
+                Assert.That(repository.TryUpdateRequest(waiting, waiting.Version), Is.True);
+                var before = repository.Find(id);
+
+                for (var sync = 1; sync <= 3; sync++)
+                {
+                    Assert.That(pending.EnqueueAsync("hc:9001", ListRequest(), "ImportList:Shelf").GetAwaiter().GetResult(), Is.EqualTo(id));
+                    var after = repository.Find(id);
+                    Assert.That(after.AttemptCount, Is.EqualTo(5), $"sync {sync}");
+                    Assert.That(after.NextAttemptAt, Is.EqualTo(before.NextAttemptAt), $"sync {sync}");
+                    Assert.That(after.Version, Is.EqualTo(before.Version), $"sync {sync}");
+                    Assert.That(after.AudiobookMonitored, Is.False, $"sync {sync}");
+                    Assert.That(after.AudiobookMonitorExistingMode, Is.EqualTo(MonitorTypes.None), $"sync {sync}");
+                    Assert.That(after.AudiobookMonitorNewItems, Is.EqualTo(NewItemMonitorTypes.None), $"sync {sync}");
+                }
+            });
+        }
+
+        [Test]
+        [NonParallelizable]
+        public void pending_import_checks_keep_the_schedule_owned_by_the_latest_request(
+            [Values(false, true)] bool postgres, [Values("book", "name", "tab", "retry", "narration")] string change)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var events = new RecordingEventAggregator();
+                var repository = new PendingAuthorImportRepository(database, events);
+                var pending = new PendingAuthorImportService(repository, DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                    events, LogManager.GetCurrentClassLogger());
+                MonitoringConfig Request(string name, string work, string tab = "audiobook") => new()
+                {
+                    AuthorName = name, LastSelectedMediaType = tab, CreateAudiobook = true, AudiobookBooksToAdd = new List<string> { work },
+                    AudiobookNarrations = change == "narration" ? new List<RequestedNarration>
+                    {
+                        new() { WorkProviderId = work, EditionProviderId = "gr:5001", RequiresEdition = true, Search = true }
+                    } : null
+                };
+                var id = pending.EnqueueAsync("hc:9001", Request("Original name", "hc:1001"), "UserInterface").GetAwaiter().GetResult();
+                var queued = repository.Find(id);
+                queued.AttemptCount = 99;
+                queued.NextAttemptAt = DateTime.UtcNow.AddHours(1);
+                queued.OverallStatus = PendingImportStatus.Retrying;
+                Assert.That(repository.TryUpdateRequest(queued, queued.Version), Is.True);
+
+                // The worker read this row, then the change below lands before its result is saved.
+                var earlierCheck = repository.Find(id);
+                if (change == "retry")
+                {
+                    pending.RetryNow(id);
+                }
+                else
+                {
+                    pending.EnqueueAsync("hc:9001", change == "tab"
+                        ? Request("Original name", "hc:1001", "ebook")
+                        : Request("Display name", change == "book" ? "hc:1002" : "hc:1001"), "UserInterface").GetAwaiter().GetResult();
+                }
+
+                var saved = repository.Find(id);
+                var before = DateTime.UtcNow;
+                Assert.That(saved.AttemptCount, Is.EqualTo(99));
+                if (change is "name" or "tab" or "narration")
+                {
+                    // A display change is not new demand: the schedule stays and the result counts.
+                    Assert.That(saved.Version, Is.Not.EqualTo(earlierCheck.Version));
+                    Assert.That(saved.LastSelectedMediaType, Is.EqualTo(change == "tab" ? "ebook" : "audiobook"));
+                    Assert.That(saved.NextAttemptAt, Is.EqualTo(earlierCheck.NextAttemptAt));
+                    pending.ScheduleRetry(earlierCheck, "Still waiting");
+                    Assert.That(repository.Find(id).NextAttemptAt, Is.InRange(before.AddHours(4.79), DateTime.UtcNow.AddHours(7.21)));
+                    Assert.That(repository.Find(id).AttemptCount, Is.EqualTo(100));
+                    return;
+                }
+
+                Assert.That(pending.GetDueForProcessing().ConvertAll(row => row.Id), Is.EqualTo(new[] { id }));
+
+                pending.ScheduleRetry(earlierCheck, "Result from previous attempt");
+                var afterStaleResult = repository.Find(id);
+                Assert.That(afterStaleResult.Version, Is.EqualTo(saved.Version));
+                Assert.That(afterStaleResult.NextAttemptAt, Is.EqualTo(saved.NextAttemptAt));
+                Assert.That(afterStaleResult.AttemptCount, Is.EqualTo(saved.AttemptCount));
+                Assert.That(afterStaleResult.LastError, Is.EqualTo(saved.LastError));
+
+                pending.ScheduleRetry(afterStaleResult, "Still waiting");
+                var checkedRequest = repository.Find(id);
+                Assert.That(checkedRequest.AttemptCount, Is.EqualTo(100));
+                Assert.That(checkedRequest.NextAttemptAt, Is.InRange(before.AddHours(4.79), DateTime.UtcNow.AddHours(7.21)));
+            });
         }
 
         [Test]
@@ -846,6 +1048,8 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(repositoryProxy.Active.AudiobookMonitorNewItems, Is.EqualTo(NewItemMonitorTypes.All));
             Assert.That(repositoryProxy.Active.EbookMonitorExistingMode, Is.EqualTo(MonitorTypes.All));
             Assert.That(repositoryProxy.Active.EbookMonitorNewItems, Is.EqualTo(NewItemMonitorTypes.None));
+            // Widening the monitor mode is the only change, and it is saved.
+            Assert.That(repositoryProxy.FencedUpdateCount, Is.EqualTo(1));
         }
 
         [Test]

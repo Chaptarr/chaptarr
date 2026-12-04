@@ -1,48 +1,27 @@
 using System;
+using NzbDrone.Core.ThingiProvider.Status;
 
 namespace NzbDrone.Core.Books
 {
     internal static class AuthorRetrySchedule
     {
-        // Pending author imports keep the original cadence for roughly the first hour
-        // (three one-minute retries, then five-minute retries), then double the delay up
-        // to this ceiling. A request the metadata server never fulfils still retries
-        // forever, but a few times a day instead of 288 attempts (each a full author
-        // refresh) a day.
-        internal const int PendingImportFastAttempts = 15;
-        internal const double PendingImportMaxDelaySeconds = 6 * 60 * 60;
-
         public static bool ShouldWarn(int attemptCount) => attemptCount == 1 || attemptCount == 4 || attemptCount % 10 == 0;
 
         public static DateTime NextAttempt(int attemptCount)
         {
-            // Shared with pending author requests: three short retries, then a bounded
+            // Author refresh and local format setup: three short retries, then a bounded
             // five-minute delay. Jitter keeps a recovered server from receiving a burst.
             var seconds = attemptCount <= 3 ? 60 : 300;
             return WithJitter(seconds);
         }
 
-        public static DateTime NextPendingImportAttempt(int attemptCount)
-        {
-            return WithJitter(PendingImportDelaySeconds(attemptCount));
-        }
+        // Index of the six-hour step in EscalationBackOff.Periods.
+        private const int PendingImportCeilingStep = 7;
 
-        internal static double PendingImportDelaySeconds(int attemptCount)
-        {
-            if (attemptCount <= 3)
-            {
-                return 60;
-            }
-
-            if (attemptCount <= PendingImportFastAttempts)
-            {
-                return 300;
-            }
-
-            // Cap the exponent so very large legacy attempt counts cannot overflow.
-            var doublings = Math.Min(attemptCount - PendingImportFastAttempts, 16);
-            return Math.Min(300 * Math.Pow(2, doublings), PendingImportMaxDelaySeconds);
-        }
+        // A request the metadata server never fulfils still retries forever, but on the shared
+        // escalation ladder capped at its six-hour step instead of 288 full author refreshes a day.
+        public static DateTime NextPendingImportAttempt(int attemptCount) =>
+            WithJitter(EscalationBackOff.Periods[Math.Clamp(attemptCount, 1, PendingImportCeilingStep)]);
 
         private static DateTime WithJitter(double seconds)
         {

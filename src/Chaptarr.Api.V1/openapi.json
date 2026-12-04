@@ -20964,7 +20964,7 @@
           },
           "attemptCount": {
             "type": "integer",
-            "description": "Observational retry count; it is not a terminal-failure threshold.",
+            "description": "Retry count that sets the next wait; it is not a terminal-failure threshold.",
             "format": "int32"
           },
           "maxAttempts": {

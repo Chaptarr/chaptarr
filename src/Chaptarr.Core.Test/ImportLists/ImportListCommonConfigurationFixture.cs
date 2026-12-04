@@ -81,6 +81,124 @@ namespace Chaptarr.Core.Test.ImportLists
             Verify(provider, postgres, 3, false, 1, true);
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void repeated_list_sync_keeps_a_waiting_author_on_its_retry_schedule(bool postgres, bool handAdded)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var logger = LogManager.GetCurrentClassLogger();
+                var events = Proxy<IEventAggregator>((method, args) => null);
+                var author = new Author { Name = "Waiting Author", GoodreadsAuthorId = "gr:7101" };
+                var noAuthors = new List<Author>();
+                var authorService = Proxy<IAuthorService>((method, args) => method.Name switch
+                {
+                    nameof(IAuthorService.GetAllAuthors) => noAuthors,
+                    nameof(IAuthorService.GetExistingAuthors) => noAuthors,
+                    nameof(IAuthorService.FindByProviderId) => null,
+                    _ => throw new AssertionException(method.Name)
+                });
+                var editions = new EditionService(new EditionRepository(database, events), events, logger);
+                var books = new BookService(new BookRepository(database, events), editions, events, authorService,
+                    Proxy<IMediaFileService>((method, args) => new List<BookFile>()), null,
+                    new SeriesBookLinkRepository(database, events), null, logger);
+                var audiobookRoot = BuildAudiobookRoot(@"C:\Audio".AsOsAgnostic());
+                audiobookRoot.SetAudiobookSettings(new MediaTypeSettings
+                {
+                    QualityProfileId = 3, MetadataProfileId = 4, Monitored = true,
+                    MonitorExistingMode = MonitorTypes.Missing, MonitorNewItems = NewItemMonitorTypes.New
+                });
+                var roots = new StubRootFolderService(audiobookRoot, BuildEbookRoot(@"C:\Ebooks".AsOsAgnostic()));
+                var queue = Proxy<IManageCommandQueue>((method, args) => new CommandModel { Body = (Command)args[0] });
+                var repository = new PendingAuthorImportRepository(database, events);
+                var pending = new PendingAuthorImportService(repository, authorService, events, logger);
+                if (handAdded)
+                {
+                    // Added by hand with nothing monitored while the author's metadata was not ready.
+                    pending.EnqueueAsync(author.GoodreadsAuthorId, new MonitoringConfig
+                    {
+                        AuthorName = author.Name, QueueIfUnavailable = true, IsAuthorSettingsRequest = true,
+                        CreateAudiobook = true, AudiobookMonitored = false, AudiobookRootFolderPath = audiobookRoot.Path,
+                        AudiobookMonitorExistingMode = MonitorTypes.None, AudiobookMonitorNewItems = NewItemMonitorTypes.None
+                    }, MonitoringConfig.NativeAuthorAddOrigin).GetAwaiter().GetResult();
+                }
+
+                // A narrated edition, exactly as the list returns it on every sync.
+                var reports = new List<ImportListItemInfo>
+                {
+                    new()
+                    {
+                        ImportListId = 1, Author = author.Name, AuthorProviderId = author.GoodreadsAuthorId,
+                        Book = "Waiting Work", BookProviderId = "gr:8101", EditionProviderId = "gr:9101",
+                        EditionMediaType = BookMediaType.Audiobook, EditionHasNarration = true,
+                        EditionNarratorNames = new List<string> { "Ann Reader" }
+                    }
+                };
+                var sync = ImportListSyncServiceSearchOnAddFixture.BuildMissingMediaSideService(author, new Book(), BookMediaType.Audiobook, true,
+                    authorService, books, editions, pending, roots, queue, newAuthor: true, reports: reports, keep: false);
+
+                sync.Execute(new ImportListSyncCommand(1));
+                var id = pending.GetByProviderId(author.GoodreadsAuthorId).Id;
+                var waiting = repository.Find(id);
+                waiting.AttemptCount = 5;
+                waiting.NextAttemptAt = DateTime.UtcNow.AddHours(1);
+                waiting.OverallStatus = PendingImportStatus.Retrying;
+                Assert.That(repository.TryUpdateRequest(waiting, waiting.Version), Is.True);
+                var settings = repository.Find(id);
+
+                for (var run = 1; run <= 3; run++)
+                {
+                    // The worker finds the author still not ready, then the list syncs again.
+                    pending.ScheduleRetry(repository.Find(id), "Metadata for gr:7101 is not ready");
+                    var retried = repository.Find(id);
+                    sync.Execute(new ImportListSyncCommand(1));
+                    var after = repository.Find(id);
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(after.AttemptCount, Is.EqualTo(5 + run), $"run {run}");
+                        Assert.That(after.NextAttemptAt, Is.EqualTo(retried.NextAttemptAt), $"run {run}");
+                        Assert.That(after.NextAttemptAt, Is.GreaterThan(DateTime.UtcNow.AddHours(2)), $"run {run}");
+                        Assert.That(after.Version, Is.EqualTo(retried.Version), $"run {run}");
+                        Assert.That(after.AudiobookNarrations, Is.EqualTo(settings.AudiobookNarrations), $"run {run}");
+                        Assert.That(after.AudiobookMonitored, Is.EqualTo(settings.AudiobookMonitored), $"run {run}");
+                        Assert.That(after.AudiobookMonitorExistingMode, Is.EqualTo(settings.AudiobookMonitorExistingMode), $"run {run}");
+                        Assert.That(after.AudiobookMonitorNewItems, Is.EqualTo(settings.AudiobookMonitorNewItems), $"run {run}");
+                    });
+                }
+
+                // The list gains a book: the author is checked straight away and keeps its step.
+                reports.Add(new ImportListItemInfo
+                {
+                    ImportListId = 1, Author = author.Name, AuthorProviderId = author.GoodreadsAuthorId,
+                    Book = "Second Work", BookProviderId = "gr:8102", EditionProviderId = "gr:9102",
+                    EditionMediaType = BookMediaType.Audiobook, EditionHasNarration = true,
+                    EditionNarratorNames = new List<string> { "Ann Reader" }
+                });
+                sync = ImportListSyncServiceSearchOnAddFixture.BuildMissingMediaSideService(author, new Book(), BookMediaType.Audiobook, true,
+                    authorService, books, editions, pending, roots, queue, newAuthor: true, reports: reports, keep: false);
+                var beforeNewBook = repository.Find(id);
+                sync.Execute(new ImportListSyncCommand(1));
+                var added = repository.Find(id);
+                Assert.That(added.Version, Is.Not.EqualTo(beforeNewBook.Version));
+                Assert.That(added.AttemptCount, Is.EqualTo(8));
+                Assert.That(pending.GetDueForProcessing().ConvertAll(row => row.Id), Is.EqualTo(new[] { id }));
+                var before = DateTime.UtcNow;
+                pending.ScheduleRetry(added, "Metadata for gr:7101 is not ready");
+                var checkedRequest = repository.Find(id);
+                Assert.That(checkedRequest.AttemptCount, Is.EqualTo(9));
+                Assert.That(checkedRequest.NextAttemptAt, Is.InRange(before.AddHours(4.79), DateTime.UtcNow.AddHours(7.21)));
+
+                if (handAdded)
+                {
+                    Assert.That(settings.AudiobookMonitored, Is.False);
+                    Assert.That(settings.AudiobookMonitorExistingMode, Is.EqualTo(MonitorTypes.None));
+                    Assert.That(settings.AudiobookMonitorNewItems, Is.EqualTo(NewItemMonitorTypes.None));
+                }
+            });
+        }
+
         private static void Verify(int provider, bool postgres, int sides, bool existingAudio, int authorCount, bool clearTags = false)
         {
             DualDatabaseFixture.Run(postgres, database =>
