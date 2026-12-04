@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -32,7 +33,7 @@ namespace Chaptarr.Core.Test.MediaCover
         {
             private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
             private readonly ManagedSocketsHttpHandlerFactory _factory;
-            public readonly List<string> Resolved = new();
+            public readonly ConcurrentQueue<string> Resolved = new();
 
             public ResolvingFactory(Func<string, CancellationToken, Task<IPAddress[]>> resolve, Logger logger = null)
             {
@@ -48,7 +49,7 @@ namespace Chaptarr.Core.Test.MediaCover
                 {
                     _factory.ApplyTargetPolicy(handler, targetPolicy, (host, token) =>
                     {
-                        Resolved.Add(host);
+                        Resolved.Enqueue(host);
                         return _resolve(host, token);
                     });
                 }
@@ -290,7 +291,8 @@ namespace Chaptarr.Core.Test.MediaCover
             Assert.That(MediaCoverHttpRequest.Get(setup.Client, setup.Config, url).ResponseData, Is.EqualTo(Image));
             Assert.That(await serving, Does.Contain("Host: " + host + ":" + origin.Port));
             Assert.That(sni, Is.EqualTo(host));
-            Assert.That(sockets.Resolved, Is.EqualTo(new[] { host }));
+            // .NET can open a second connection for one request; every connection must still look up this host.
+            Assert.That(sockets.Resolved, Is.Not.Empty.And.All.EqualTo(host));
         }
 
         [TestCase(false)]
