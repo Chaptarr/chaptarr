@@ -414,9 +414,11 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(_warnings.Logs, Has.One.Contains("Skipping the duration check, keeping existing file titles, and numbering a file above part 1 only if its own tags show a set"));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void failed_membership_read_leaves_a_lone_part_unnumbered_so_the_next_sync_corrects_its_title(bool scrub)
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void failed_membership_read_leaves_a_lone_part_unnumbered_until_its_files_load(bool import, bool scrub)
         {
             _scrub = scrub;
             var file = Add(".m4b");
@@ -428,16 +430,35 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
 
             _fileReadFails = true;
-            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
-            using (var retagged = TagLib.File.Create(file.Path))
+            if (import)
             {
-                Assert.That(retagged.Tag.Title, Is.EqualTo("Source title"));
-                Assert.That(retagged.Tag.Track, Is.Zero);
+                _mode = WriteAudioTagsType.NewFiles;
+                Assert.That(TagCommittedFiles(), Is.EqualTo(1));
+            }
+            else
+            {
+                Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
             }
 
+            using (var failed = TagLib.File.Create(file.Path))
+            {
+                Assert.That(failed.Tag.Album, Is.EqualTo(file.Edition.Title));
+                Assert.That(failed.Tag.Title, Is.EqualTo("Source title"));
+                Assert.That(failed.Tag.Track, Is.Zero);
+            }
+
+            // In New Files mode only a Retag rewrites an imported file.
             _fileReadFails = false;
             file.Edition.Title = "Edition corrected";
-            _service.SyncTags(new List<Edition> { file.Edition });
+            if (import)
+            {
+                Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
+            }
+            else
+            {
+                _service.SyncTags(new List<Edition> { file.Edition });
+            }
+
             using var saved = TagLib.File.Create(file.Path);
             Assert.That(saved.Tag.Album, Is.EqualTo("Edition corrected"));
             Assert.That(saved.Tag.Title, Is.EqualTo("Edition corrected"));
@@ -474,36 +495,6 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(saved.Tag.Track, Is.EqualTo(3u));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void failed_membership_read_during_import_leaves_a_lone_part_unnumbered_until_a_retag(bool scrub)
-        {
-            _scrub = scrub;
-            _mode = WriteAudioTagsType.NewFiles;
-            var file = Add(".m4b");
-            file.Part = 3;
-            using (var source = TagLib.File.Create(file.Path))
-            {
-                source.Tag.Title = "Source title";
-                source.Save();
-            }
-
-            _fileReadFails = true;
-            Assert.That(TagCommittedFiles(), Is.EqualTo(1));
-            using (var imported = TagLib.File.Create(file.Path))
-            {
-                Assert.That(imported.Tag.Album, Is.EqualTo(file.Edition.Title));
-                Assert.That(imported.Tag.Title, Is.EqualTo("Source title"));
-                Assert.That(imported.Tag.Track, Is.Zero);
-            }
-
-            _fileReadFails = false;
-            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
-            using var saved = TagLib.File.Create(file.Path);
-            Assert.That(saved.Tag.Title, Is.EqualTo(file.Edition.Title));
-            Assert.That(saved.Tag.Track, Is.Zero);
-        }
-
         [Test]
         public void failed_membership_read_keeps_a_native_track_number()
         {
@@ -528,22 +519,44 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(saved.Tag.Track, Is.EqualTo(1u));
         }
 
-        [Test]
-        public void failed_membership_read_leaves_a_set_part_unnumbered_until_the_next_sync_loads_the_set()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void failed_membership_read_leaves_a_set_part_unnumbered_until_the_set_loads(bool import)
         {
             Add();
             var file = Add();
             file.Part = 2;
+            var ids = _files.Select(f => f.Id).ToList();
 
             _fileReadFails = true;
-            Assert.That(RetagFiles(new RetagFilesCommand { Files = new List<int> { file.Id } }).Written, Is.EqualTo(1));
-            using (var retagged = TagLib.File.Create(file.Path))
+            if (import)
             {
-                Assert.That(retagged.Tag.Track, Is.Zero);
+                _mode = WriteAudioTagsType.NewFiles;
+                Assert.That(TagCommittedFiles(), Is.EqualTo(2));
+            }
+            else
+            {
+                Assert.That(RetagFiles(new RetagFilesCommand { Files = ids }).Written, Is.EqualTo(2));
             }
 
+            using (var failed = TagLib.File.Create(file.Path))
+            {
+                Assert.That(failed.Tag.Track, Is.Zero);
+            }
+
+            Assert.That(_queries, Is.EqualTo(1));
+            Assert.That(_warnings.Logs, Has.One.Contains("Unable to load linked audio files for 2 tag targets after"));
+
             _fileReadFails = false;
-            _service.SyncTags(new List<Edition> { file.Edition });
+            if (import)
+            {
+                Assert.That(RetagFiles(new RetagFilesCommand { Files = ids }).Written, Is.EqualTo(1));
+            }
+            else
+            {
+                _service.SyncTags(new List<Edition> { file.Edition });
+            }
+
             using var saved = TagLib.File.Create(file.Path);
             Assert.That(saved.Tag.Track, Is.EqualTo(2u));
         }
