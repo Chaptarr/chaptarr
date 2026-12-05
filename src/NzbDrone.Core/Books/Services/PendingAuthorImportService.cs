@@ -30,11 +30,12 @@ namespace NzbDrone.Core.Books.Services
         bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous);
         void ScheduleRetry(PendingAuthorImport item, string error);
         void Cancel(int id);
+        void ReconcileSetupCancellation(Author author);
         bool IsActiveRequest(int id, long version);
         void RetryNow(int id);
         void CleanupOldCompleted();
         void Delete(int id);
-        bool TryDeleteIfUnchanged(PendingAuthorImport item)
+        bool TryDeleteIfUnchanged(PendingAuthorImport item, Author author = null)
         {
             Delete(item.Id);
             return true;
@@ -44,6 +45,7 @@ namespace NzbDrone.Core.Books.Services
     public class PendingAuthorImportService : IPendingAuthorImportService, IHandle<AuthorDeletedEvent>, IHandle<AuthorEditedEvent>,
                                              IHandle<AuthorSetupMetadataRefusedEvent>, IHandle<PendingAuthorImportFailedEvent>, IHandle<PendingAuthorImportCancelledEvent>
     {
+        private static readonly object SetupRefusalLock = new();
         private readonly IPendingAuthorImportRepository _repository;
         private readonly IAuthorService _authorService;
         private readonly IEventAggregator _eventAggregator;
@@ -124,8 +126,8 @@ namespace NzbDrone.Core.Books.Services
                         existing.ExplicitBookSearches = explicitJson;
                         updated = true;
                     }
-                    var nameChanged = !string.IsNullOrWhiteSpace(config.AuthorName) && config.AuthorName != existing.AuthorName;
-                    if (nameChanged) existing.AuthorName = config.AuthorName;
+                    var displayChanged = !string.IsNullOrWhiteSpace(config.AuthorName) && config.AuthorName != existing.AuthorName;
+                    if (displayChanged) existing.AuthorName = config.AuthorName;
                     if (config.CreateAudiobook && existing.HasAudiobook() && existing.AudiobookBooksToMonitor == null && config.AudiobookBooksToMonitor != null ||
                         config.CreateEbook && existing.HasEbook() && existing.EbookBooksToMonitor == null && config.EbookBooksToMonitor != null)
                     {
@@ -147,8 +149,9 @@ namespace NzbDrone.Core.Books.Services
                     }
                     if (config.AudiobookNarrations?.Any() == true)
                     {
+                        // Both sides in merged form, so repeating the saved request is not new demand.
                         var json = MergeRequestedNarrations(existing.AudiobookNarrations, config.AudiobookNarrations);
-                        if (json != existing.AudiobookNarrations)
+                        if (json != MergeRequestedNarrations(existing.AudiobookNarrations, Array.Empty<RequestedNarration>()))
                         {
                             existing.AudiobookNarrations = json;
                             updated = true;
@@ -212,7 +215,6 @@ namespace NzbDrone.Core.Books.Services
                             out var audiobookMonitorExistingMode))
                     {
                         existing.AudiobookMonitorExistingMode = audiobookMonitorExistingMode;
-                        updated = true;
                     }
 
                     // An additional request may enable the side, but never turns an
@@ -221,7 +223,6 @@ namespace NzbDrone.Core.Books.Services
                     if (config.CreateAudiobook && config.AudiobookMonitored == true && existing.AudiobookMonitored != true)
                     {
                         existing.AudiobookMonitored = true;
-                        updated = true;
                     }
 
                     if (config.CreateAudiobook && MergeNewItemMonitorType(
@@ -230,7 +231,6 @@ namespace NzbDrone.Core.Books.Services
                             out var audiobookMonitorNewItems))
                     {
                         existing.AudiobookMonitorNewItems = audiobookMonitorNewItems;
-                        updated = true;
                     }
 
                     if (config.CreateAudiobook && TryMergeTags(
@@ -286,7 +286,6 @@ namespace NzbDrone.Core.Books.Services
                     if (config.CreateEbook && config.EbookMonitored == true && existing.EbookMonitored != true)
                     {
                         existing.EbookMonitored = true;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && MergeNewItemMonitorType(
@@ -295,7 +294,6 @@ namespace NzbDrone.Core.Books.Services
                             out var ebookMonitorNewItems))
                     {
                         existing.EbookMonitorNewItems = ebookMonitorNewItems;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && TryMergeProviderIds(existing.EbookBooksToAdd,
@@ -311,7 +309,6 @@ namespace NzbDrone.Core.Books.Services
                             out var ebookMonitorExistingMode))
                     {
                         existing.EbookMonitorExistingMode = ebookMonitorExistingMode;
-                        updated = true;
                     }
 
                     if (config.CreateEbook && TryMergeProviderIds(
@@ -352,7 +349,7 @@ namespace NzbDrone.Core.Books.Services
                         !string.Equals(existing.LastSelectedMediaType, config.LastSelectedMediaType, StringComparison.OrdinalIgnoreCase))
                     {
                         existing.LastSelectedMediaType = config.LastSelectedMediaType;
-                        updated = true;
+                        displayChanged = true;
                     }
 
                     // Preserve discovered author folder path if provided and not already set
@@ -371,6 +368,12 @@ namespace NzbDrone.Core.Books.Services
                         existing.AudiobookMonitored = gates.AudiobookMonitored ?? existing.AudiobookMonitored;
                         existing.EbookMonitored = gates.EbookMonitored ?? existing.EbookMonitored;
                     }
+
+                    // Judged on the final values: list demand that differs only in the author's own
+                    // choices restored above is not new demand.
+                    updated |= (existing.AudiobookMonitorExistingMode, existing.EbookMonitorExistingMode) != initialChoices ||
+                        (existing.AudiobookMonitorNewItems, existing.EbookMonitorNewItems) != newChoices ||
+                        (existing.AudiobookMonitored, existing.EbookMonitored) != gates;
                     if ((config.IsAuthorSettingsRequest || config.RequestedBy == MonitoringConfig.NativeAuthorAddOrigin) &&
                         config.SyncMonitoredAcrossFormats.HasValue && existing.SyncMonitoredAcrossFormats != config.SyncMonitoredAcrossFormats)
                     {
@@ -395,12 +398,13 @@ namespace NzbDrone.Core.Books.Services
                         }
                     }
 
-                    if (updated || nameChanged)
+                    if (updated || displayChanged)
                     {
                         existing.UpdatedAt = DateTime.UtcNow;
                         if (updated)
                         {
-                            // Changed request intent needs processing; a display-name update preserves the schedule.
+                            // New demand is checked once straight away and keeps its step on the ladder.
+                            // A display change (the name, or the format tab last used) keeps the schedule.
                             existing.NextAttemptAt = DateTime.UtcNow;
                             existing.UpdateOverallStatus();
                         }
@@ -646,12 +650,15 @@ namespace NzbDrone.Core.Books.Services
                 .ThenBy(request => request.Search).ToList();
         }
 
+        private static (BookMediaType MediaType, string WorkProviderId, string EditionProviderId) NarrationTargetKey(RequestedNarration request) =>
+            (request.MediaType, request.WorkProviderId?.ToLowerInvariant(), request.EditionProviderId?.ToLowerInvariant());
+
         private static string MergeRequestedNarrations(string savedJson, IEnumerable<RequestedNarration> incoming)
         {
             var saved = string.IsNullOrEmpty(savedJson) ? new List<RequestedNarration>() :
                 JsonConvert.DeserializeObject<List<RequestedNarration>>(savedJson) ?? new List<RequestedNarration>();
             var merged = saved.Concat(incoming).Where(request => request != null)
-                .GroupBy(request => (request.MediaType, request.WorkProviderId.ToLowerInvariant(), request.EditionProviderId.ToLowerInvariant()))
+                .GroupBy(NarrationTargetKey)
                 .Select(group => new RequestedNarration
                 {
                     MediaType = group.Key.MediaType,
@@ -957,13 +964,11 @@ namespace NzbDrone.Core.Books.Services
                             (savedProgress.Item1, savedProgress.Item2, savedProgress.Item3, savedProgress.Item4))
                         {
                             // Carry prepared metadata into later acknowledgements only after a request phase completed.
-                            static (BookMediaType, string, string) TargetKey(RequestedNarration request) =>
-                                (request.MediaType, request.WorkProviderId?.ToLowerInvariant(), request.EditionProviderId?.ToLowerInvariant());
-                            var originals = before.ToLookup(TargetKey);
-                            var prepared = after.ToLookup(TargetKey);
+                            var originals = before.ToLookup(NarrationTargetKey);
+                            var prepared = after.ToLookup(NarrationTargetKey);
                             foreach (var request in saved)
                             {
-                                var key = TargetKey(request);
+                                var key = NarrationTargetKey(request);
                                 if (!originals[key].Any(old => SameNarrationIntent(old, request))) continue;
                                 var next = prepared[key].FirstOrDefault();
                                 if (next == null) continue;
@@ -1005,9 +1010,7 @@ namespace NzbDrone.Core.Books.Services
             (left.NarratorNames ?? new List<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(right.NarratorNames ?? new List<string>());
 
         private static bool SameNarrationTarget(RequestedNarration left, RequestedNarration right) =>
-            left.MediaType == right.MediaType &&
-            string.Equals(left.WorkProviderId, right.WorkProviderId, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(left.EditionProviderId, right.EditionProviderId, StringComparison.OrdinalIgnoreCase);
+            NarrationTargetKey(left) == NarrationTargetKey(right);
 
         public void ScheduleRetry(PendingAuthorImport item, string error)
         {
@@ -1015,6 +1018,17 @@ namespace NzbDrone.Core.Books.Services
             {
                 var current = _repository.Find(item.Id);
                 if (current == null || !current.IsActive()) return;
+
+                // A merge or manual retry owns the new schedule. An older result cannot
+                // record a failure against it. A display change leaves the schedule alone.
+                // item is the row as this worker read it, so an untouched due time compares equal.
+                if (current.NextAttemptAt != item.NextAttemptAt)
+                {
+                    _logger.Debug("Pending import {0} attempt result was not counted because a newer request rescheduled the row", item.Id);
+                    CopyMutableState(current, item);
+                    return;
+                }
+
                 // A concurrent merge can contain new search intent. Only narrow the unchanged
                 // request that this worker processed; keep newer merged requests intact.
                 if (current.Version == item.Version)
@@ -1025,7 +1039,7 @@ namespace NzbDrone.Core.Books.Services
                 current.MaxAttempts = 0;
                 current.LastAttemptAt = DateTime.UtcNow;
                 current.LastError = error;
-                current.NextAttemptAt = AuthorRetrySchedule.NextAttempt(current.AttemptCount);
+                current.NextAttemptAt = AuthorRetrySchedule.NextPendingImportAttempt(current.AttemptCount);
                 current.OverallStatus = PendingImportStatus.Retrying;
                 current.UpdatedAt = DateTime.UtcNow;
 
@@ -1042,7 +1056,8 @@ namespace NzbDrone.Core.Books.Services
                 }
 
                 CopyMutableState(current, item);
-                _logger.Warn("Pending import {0} attempt {1} waiting until {2}: {3}", current.Id, current.AttemptCount, current.NextAttemptAt, error);
+                var level = AuthorRetrySchedule.ShouldWarn(current.AttemptCount) ? LogLevel.Warn : LogLevel.Debug;
+                _logger.Log(level, "Pending import {0} attempt {1} waiting until {2}: {3}", current.Id, current.AttemptCount, current.NextAttemptAt, error);
                 return;
             }
         }
@@ -1119,7 +1134,8 @@ namespace NzbDrone.Core.Books.Services
 
         public void Handle(AuthorSetupMetadataRefusedEvent message)
         {
-            var author = message.Author;
+            using var writer = BookService.EnterWantedEditionLock(message.Author, _logger);
+            var author = _authorService.GetAuthor(message.Author.Id);
             var options = author.AddOptions;
             if (options?.AwaitingMetadata != true) return;
 
@@ -1134,34 +1150,62 @@ namespace NzbDrone.Core.Books.Services
                 return;
             }
 
-            var config = new MonitoringConfig
+            int id;
+            lock (SetupRefusalLock)
             {
-                CreateAudiobook = audio,
-                CreateEbook = ebook,
-                IsAuthorSettingsRequest = true,
-                RequestedBy = "AuthorSetup",
-                AuthorName = author.Name,
-                AudiobookMonitorExistingMode = audio ? options.AudiobookMonitor : null,
-                EbookMonitorExistingMode = ebook ? options.EbookMonitor : null,
-                AudiobookMonitored = audio ? author.AudiobookMonitored : null,
-                EbookMonitored = ebook ? author.EbookMonitored : null,
-                AudiobookMonitorNewItems = audio ? author.AudiobookMonitorNewItems : null,
-                EbookMonitorNewItems = ebook ? author.EbookMonitorNewItems : null,
-                AudiobookQualityProfileId = audio ? author.AudiobookQualityProfileId : null,
-                EbookQualityProfileId = ebook ? author.EbookQualityProfileId : null,
-                AudiobookMetadataProfileId = audio ? author.AudiobookMetadataProfileId : null,
-                EbookMetadataProfileId = ebook ? author.EbookMetadataProfileId : null,
-                AudiobookRootFolderPath = audio ? author.AudiobookRootFolderPath : null,
-                EbookRootFolderPath = ebook ? author.EbookRootFolderPath : null,
-                SearchForMissingBooks = audio && options.AudiobookSetupSearchForMissingBooks || ebook && options.EbookSetupSearchForMissingBooks,
-                SyncMonitoredAcrossFormats = author.SyncMonitoredAcrossFormats
-            };
-            var id = EnqueueAsync(message.ProviderId, config, config.RequestedBy).GetAwaiter().GetResult();
+                // Cancel writes the row before waiting for the author writer so a
+                // worker's next version-checked write cannot queue a cancelled search.
+                bool StillRequested(int? itemId, BookMediaType mediaType)
+                {
+                    if (!itemId.HasValue) return true;
+                    var request = _repository.Find(itemId.Value);
+                    return request != null && (mediaType == BookMediaType.Audiobook ? request.HasAudiobook() : request.HasEbook());
+                }
+
+                audio = audio && StillRequested(options.AudiobookSetupPendingImportId, BookMediaType.Audiobook);
+                ebook = ebook && StillRequested(options.EbookSetupPendingImportId, BookMediaType.Ebook);
+                if (!audio && !ebook)
+                {
+                    _logger.Debug("Ignoring metadata refusal for author {0} because its setup request was cancelled", author.Id);
+                    return;
+                }
+
+                var config = new MonitoringConfig
+                {
+                    CreateAudiobook = audio,
+                    CreateEbook = ebook,
+                    IsAuthorSettingsRequest = true,
+                    RequestedBy = "AuthorSetup",
+                    AuthorName = author.Name,
+                    AudiobookMonitorExistingMode = audio ? options.AudiobookMonitor : null,
+                    EbookMonitorExistingMode = ebook ? options.EbookMonitor : null,
+                    AudiobookMonitored = audio ? author.AudiobookMonitored : null,
+                    EbookMonitored = ebook ? author.EbookMonitored : null,
+                    AudiobookMonitorNewItems = audio ? author.AudiobookMonitorNewItems : null,
+                    EbookMonitorNewItems = ebook ? author.EbookMonitorNewItems : null,
+                    AudiobookQualityProfileId = audio ? author.AudiobookQualityProfileId : null,
+                    EbookQualityProfileId = ebook ? author.EbookQualityProfileId : null,
+                    AudiobookMetadataProfileId = audio ? author.AudiobookMetadataProfileId : null,
+                    EbookMetadataProfileId = ebook ? author.EbookMetadataProfileId : null,
+                    AudiobookRootFolderPath = audio ? author.AudiobookRootFolderPath : null,
+                    EbookRootFolderPath = ebook ? author.EbookRootFolderPath : null,
+                    SearchForMissingBooks = audio && options.AudiobookSetupSearchForMissingBooks || ebook && options.EbookSetupSearchForMissingBooks,
+                    SyncMonitoredAcrossFormats = author.SyncMonitoredAcrossFormats
+                };
+                id = EnqueueAsync(message.ProviderId, config, config.RequestedBy).GetAwaiter().GetResult();
+            }
             if (id <= 0) throw new InvalidOperationException("Unable to retain refused author media-side setup.");
-            if (audio) options.AudiobookSetupPendingImportId = id;
-            if (ebook) options.EbookSetupPendingImportId = id;
-            options.MetadataUnavailable = true;
-            _authorService.SetAddOptions(author);
+            if (!options.MetadataUnavailable ||
+                audio && options.AudiobookSetupPendingImportId != id ||
+                ebook && options.EbookSetupPendingImportId != id)
+            {
+                var updated = author.ShallowClone();
+                updated.AddOptions = options.ShallowClone();
+                if (audio) updated.AddOptions.AudiobookSetupPendingImportId = id;
+                if (ebook) updated.AddOptions.EbookSetupPendingImportId = id;
+                updated.AddOptions.MetadataUnavailable = true;
+                _authorService.SetAddOptions(updated);
+            }
 
             var pending = _repository.Find(id);
             if (pending == null)
@@ -1203,68 +1247,60 @@ namespace NzbDrone.Core.Books.Services
 
         private void SetOwnedSetupState(PendingAuthorImport item, BookMediaType? cancelledMediaType, bool cancelled)
         {
-            var author = _authorService.FindByProviderId(ExtractPrefix(item.ProviderId), ExtractIdWithoutPrefix(item.ProviderId));
+            var author = FindSetupAuthor(item);
             if (author == null) return;
             lock (BookService.GetWantedEditionLock(author.Id))
             {
                 author = _authorService.GetAuthor(author.Id);
-                var options = author?.AddOptions;
-                if (options == null) return;
-                var audio = options.AudiobookSetupPendingImportId == item.Id &&
-                    (!cancelledMediaType.HasValue || cancelledMediaType == BookMediaType.Audiobook);
-                var ebook = options.EbookSetupPendingImportId == item.Id &&
-                    (!cancelledMediaType.HasValue || cancelledMediaType == BookMediaType.Ebook);
-                if (!audio && !ebook) return;
-                var currentRequest = _repository.Find(item.Id);
-                if (currentRequest != null) item = currentRequest;
+                if (author?.AddOptions != null)
+                    ReconcileSetupState(author, item, cancelledMediaType, cancelled);
+            }
+        }
 
-                if (cancelled)
-                {
-                    audio &= currentRequest == null || !currentRequest.HasAudiobook();
-                    ebook &= currentRequest == null || !currentRequest.HasEbook();
-                    options.CancelInitialSearch(audio, ebook);
-                    if (audio)
-                    {
-                        options.AudiobookMonitor = null;
-                        options.AudiobookSetupPending = false;
-                        options.AudiobookAwaitingMetadata = false;
-                        options.AudiobookSetupPendingImportId = null;
-                    }
-                    if (ebook)
-                    {
-                        options.EbookMonitor = null;
-                        options.EbookSetupPending = false;
-                        options.EbookAwaitingMetadata = false;
-                        options.EbookSetupPendingImportId = null;
-                    }
+        // The scan already holds the author lock. A missing row can be a successful handoff.
+        public void ReconcileSetupCancellation(Author author) =>
+            ReconcileSetupState(author, null, null, cancelled: true);
 
-                    if (!options.AudiobookSetupPending && !options.EbookSetupPending &&
-                        !options.AudiobookMonitor.HasValue && !options.EbookMonitor.HasValue && !options.SearchForMissingBooks)
-                    {
-                        author.AddOptions = null;
-                    }
-                    else
-                    {
-                        options.AwaitingMetadata = options.AudiobookAwaitingMetadata || options.EbookAwaitingMetadata;
-                    }
-                }
-                if (author.AddOptions != null)
-                {
-                    // This operation already loaded one owner. With only two media
-                    // sides, at most one distinct remaining owner needs a lookup.
-                    var owners = new Dictionary<int, PendingAuthorImport> { [item.Id] = item };
-                    var otherOwnerId = new[] { options.AudiobookSetupPendingImportId, options.EbookSetupPendingImportId }
-                        .FirstOrDefault(id => id.HasValue && id.Value != item.Id);
-                    if (otherOwnerId.HasValue) owners[otherOwnerId.Value] = _repository.Find(otherOwnerId.Value);
+        private void ReconcileSetupState(Author author, PendingAuthorImport request, BookMediaType? cancelledMediaType, bool cancelled)
+        {
+            var options = author.AddOptions;
+            var audioId = options.AudiobookSetupPendingImportId;
+            var ebookId = options.EbookSetupPendingImportId;
+            bool Applies(int? id, BookMediaType mediaType) => id.HasValue &&
+                (request == null || request.Id == id) &&
+                (!cancelledMediaType.HasValue || cancelledMediaType == mediaType);
 
-                    bool Refused(int? ownerId, BookMediaType mediaType) => ownerId.HasValue &&
-                        owners.TryGetValue(ownerId.Value, out var owner) && owner != null && !owner.IsActive() &&
-                        (mediaType == BookMediaType.Audiobook ? owner.AudiobookStatus : owner.EbookStatus) == PendingImportStatus.Failed;
-                    options.MetadataUnavailable = Refused(options.AudiobookSetupPendingImportId, BookMediaType.Audiobook) ||
-                        Refused(options.EbookSetupPendingImportId, BookMediaType.Ebook);
-                }
+            var appliesToAudio = Applies(audioId, BookMediaType.Audiobook);
+            var appliesToEbook = Applies(ebookId, BookMediaType.Ebook);
+            if (!appliesToAudio && !appliesToEbook) return;
 
-                _authorService.SetAddOptions(author);
+            PendingAuthorImport ReadOwner(int? id) => id.HasValue ? _repository.Find(id.Value) : null;
+            var audio = ReadOwner(audioId);
+            var ebook = ebookId == audioId ? audio : ReadOwner(ebookId);
+            var withdrawAudio = cancelled && appliesToAudio && (audio == null ? request != null : !audio.HasAudiobook());
+            var withdrawEbook = cancelled && appliesToEbook && (ebook == null ? request != null : !ebook.HasEbook());
+            if (cancelled && !withdrawAudio && !withdrawEbook) return;
+
+            // An explicit event can still describe a known owner after the row disappears.
+            bool Refused(int? id, PendingAuthorImport owner, BookMediaType mediaType) =>
+                (owner ?? (request?.Id == id ? request : null))?.RefusedAuthorSetup(mediaType) == true;
+            var unavailable =
+                !withdrawAudio && Refused(audioId, audio, BookMediaType.Audiobook) ||
+                !withdrawEbook && Refused(ebookId, ebook, BookMediaType.Ebook);
+            if (!cancelled && unavailable == options.MetadataUnavailable) return;
+
+            var updated = author.ShallowClone();
+            var remaining = options.ShallowClone();
+            remaining.MetadataUnavailable = unavailable;
+            updated.AddOptions = !cancelled || remaining.RemoveCancelledSetup(withdrawAudio, withdrawEbook) ? remaining : null;
+            _authorService.SetAddOptions(updated);
+            author.AddOptions = updated.AddOptions;
+
+            if (cancelled)
+            {
+                var cleared = withdrawAudio && withdrawEbook ? "audiobook and ebook" : withdrawAudio ? "audiobook" : "ebook";
+                _logger.Info("Cleared cancelled {0} setup for {1} ({2}). Remaining setup: {3}.",
+                    cleared, author.Name, author.Id, author.AddOptions?.GetInitialScanMediaType() ?? "none");
             }
         }
 
@@ -1297,14 +1333,27 @@ namespace NzbDrone.Core.Books.Services
 
         public void Cancel(int id) => Cancel(id, null);
 
-        private PendingAuthorImport Cancel(int id, BookMediaType? mediaType)
+        private Author FindSetupAuthor(PendingAuthorImport item) =>
+            _authorService.FindByProviderId(ExtractPrefix(item.ProviderId), ExtractIdWithoutPrefix(item.ProviderId));
+
+        private PendingAuthorImport Cancel(int id, BookMediaType? mediaType, bool deleting = false)
         {
             while (true)
             {
                 var item = _repository.Find(id);
-                if (item == null || !item.IsActive())
+                if (item == null) return null;
+                var wasActive = item.IsActive();
+                if (!wasActive)
                 {
-                    return item;
+                    var setup = deleting && (item.HasAudiobook() || item.HasEbook()) ? FindSetupAuthor(item)?.AddOptions : null;
+                    if (setup?.AudiobookSetupPendingImportId != item.Id && setup?.EbookSetupPendingImportId != item.Id)
+                    {
+                        // A prior cancel may have saved the request before its setup write failed.
+                        if (!item.HasAudiobook() || !item.HasEbook())
+                            SetOwnedSetupState(item, mediaType, cancelled: true);
+
+                        return item;
+                    }
                 }
 
                 if (!mediaType.HasValue || mediaType == BookMediaType.Audiobook)
@@ -1339,14 +1388,18 @@ namespace NzbDrone.Core.Books.Services
                 item.UpdatedAt = DateTime.UtcNow;
 
                 var expectedVersion = item.Version;
-                if (!_repository.TryUpdateRequest(item, expectedVersion))
+                lock (SetupRefusalLock)
                 {
-                    continue;
+                    if (!_repository.TryUpdateRequest(item, expectedVersion))
+                    {
+                        _logger.Debug("Pending import {0} changed before cancellation saved. Re-reading the request.", id);
+                        continue;
+                    }
                 }
 
                 _logger.Info("Cancelled pending import {0}", id);
                 SetOwnedSetupState(item, mediaType, cancelled: true);
-                if (!item.IsActive()) _eventAggregator.PublishEvent(new PendingAuthorImportCancelledEvent(item));
+                if (wasActive && !item.IsActive()) _eventAggregator.PublishEvent(new PendingAuthorImportCancelledEvent(item));
                 return item;
             }
         }
@@ -1399,14 +1452,25 @@ namespace NzbDrone.Core.Books.Services
 
         public void Delete(int id)
         {
-            var item = Cancel(id, null);
+            // Save the withdrawal and clear any owned setup before removing its row.
+            Cancel(id, null, deleting: true);
             _repository.Delete(id);
-            if (item != null) SetOwnedSetupState(item, cancelledMediaType: null, cancelled: true);
             _logger.Info("Deleted pending author import {0}", id);
         }
 
-        public bool TryDeleteIfUnchanged(PendingAuthorImport item)
+        public bool TryDeleteIfUnchanged(PendingAuthorImport item, Author author = null)
         {
+            // The surviving side of a partly cancelled request may finish while the
+            // cancellation is still waiting for the author lock, or after a restart.
+            // Persist the withdrawal before deleting the row that records it.
+            if (author?.AddOptions is { } setup)
+            {
+                if (!item.HasAudiobook() && setup.AudiobookSetupPendingImportId == item.Id)
+                    SetOwnedSetupState(item, BookMediaType.Audiobook, cancelled: true);
+                if (!item.HasEbook() && setup.EbookSetupPendingImportId == item.Id)
+                    SetOwnedSetupState(item, BookMediaType.Ebook, cancelled: true);
+            }
+
             if (!_repository.TryDelete(item.Id, item.Version))
             {
                 return false;

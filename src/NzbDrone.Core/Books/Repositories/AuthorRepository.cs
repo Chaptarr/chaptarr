@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using Dapper;
 using NLog;
 using NzbDrone.Common.Extensions;
@@ -36,6 +37,7 @@ namespace NzbDrone.Core.Books
     public class AuthorRepository : BasicRepository<Author>, IAuthorRepository
     {
         private readonly Logger _logger;
+        private List<PropertyInfo> _updateProperties;
 
         public AuthorRepository(IMainDatabase database,
                                 IEventAggregator eventAggregator,
@@ -53,6 +55,10 @@ namespace NzbDrone.Core.Books
         {
             return database.Query<Author>(builder);
         }
+
+        // Setup is written explicitly by the setup lifecycle, never by a generic edit.
+        protected override List<PropertyInfo> GetUpdateProperties() =>
+            _updateProperties ??= base.GetUpdateProperties().Where(property => property.Name != nameof(Author.AddOptions)).ToList();
 
         public Author Update(Author author, IDbConnection connection, IDbTransaction transaction)
         {

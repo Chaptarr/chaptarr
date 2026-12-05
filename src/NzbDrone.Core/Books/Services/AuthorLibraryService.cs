@@ -1202,6 +1202,7 @@ namespace NzbDrone.Core.Books.Services
                 // Initial policy belongs to first media-side setup, not to the presence
                 // of catalog rows. Aggregate author search must also survive another
                 // route completing that setup before a queued request is replayed.
+                var previousScanScope = existingAuthor.AddOptions?.GetInitialScanMediaType();
                 existingAuthor.AddOptions ??= new AddAuthorOptions { Monitor = null };
                 existingAuthor.AddOptions.AudiobookMonitor ??= audiobookInitialMode;
                 existingAuthor.AddOptions.EbookMonitor ??= ebookInitialMode;
@@ -1223,6 +1224,7 @@ namespace NzbDrone.Core.Books.Services
                             (!config.PendingImportId.HasValue || existingAuthor.AddOptions.AudiobookSetupPendingImportId == config.PendingImportId),
                         initializeEbook || config.CreateEbook && existingAuthor.AddOptions.EbookSetupPending &&
                             (!config.PendingImportId.HasValue || existingAuthor.AddOptions.EbookSetupPendingImportId == config.PendingImportId));
+                existingAuthor.AddOptions.ResetRetryForNewScanScope(previousScanScope, initializeAudiobook || initializeEbook);
                 _authorService.SetAddOptions(existingAuthor);
             }
 

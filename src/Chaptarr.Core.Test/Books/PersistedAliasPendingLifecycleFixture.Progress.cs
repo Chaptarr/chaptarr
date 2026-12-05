@@ -305,7 +305,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Source.AudiobookMonitored = h.Source.EbookMonitored = true;
                 h.Source.AudiobookMonitorNewItems = h.Source.EbookMonitorNewItems = NewItemMonitorTypes.All;
                 h.Source.AddOptions = new AddAuthorOptions { Monitor = broadCatalog ? MonitorTypes.All : MonitorTypes.SpecificBook };
-                h.Library.Authors.Update(h.Source);
+                h.Library.AuthorService.SetAddOptions(h.Source);
                 var initialBooks = Proxy<IBookService>((method, _) => method.Name == nameof(IBookService.FindByProviderId) ? null
                     : throw new AssertionException(method.Name));
                 var initialInfo = Proxy<IProvideBookInfo>((_, args) => throw new BookNotFoundException((string)args[0]));

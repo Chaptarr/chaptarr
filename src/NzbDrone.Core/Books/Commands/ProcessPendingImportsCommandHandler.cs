@@ -526,7 +526,7 @@ namespace NzbDrone.Core.Books.Commands
 
                 _logger.Info("Successfully fulfilled pending import {0} (author ID: {1})", item.ProviderId, addedAuthor?.Id);
                 MarkSucceeded(item);
-                if (!_pendingImportService.TryDeleteIfUnchanged(item))
+                if (!_pendingImportService.TryDeleteIfUnchanged(item, addedAuthor))
                 {
                     // Another request was merged while this worker was running. Leave the row
                     // active so the newly added target is processed rather than deleted as stale.

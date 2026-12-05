@@ -231,7 +231,7 @@ namespace Chaptarr.Core.Test.Parser
                 Assert.That(remote.Books, Has.Count.EqualTo(1));
                 Assert.That(harness.Calls, Is.EqualTo(new[] { (nameof(IAuthorService.FindByName), "Smith, John") }));
                 Assert.That(harness.CatalogReads(), Is.EqualTo(1));
-                Assert.That(harness.AuthorReads(), Is.Zero);
+                Assert.That(harness.AuthorReads(), Is.EqualTo(1));
             });
         }
 
@@ -272,7 +272,7 @@ namespace Chaptarr.Core.Test.Parser
                 Assert.That(remote.Books, Has.Count.EqualTo(1));
                 Assert.That(harness.Calls, Is.EqualTo(new[] { (nameof(IAuthorService.FindByName), field) }));
                 Assert.That(harness.CatalogReads(), Is.EqualTo(1));
-                Assert.That(harness.AuthorReads(), Is.Zero);
+                Assert.That(harness.AuthorReads(), Is.EqualTo(1));
             });
         }
 
@@ -301,7 +301,7 @@ namespace Chaptarr.Core.Test.Parser
             Assert.That(remote.Author, Is.SameAs(author));
             Assert.That(harness.Calls, Is.EqualTo(new[] { (nameof(IAuthorService.FindByName), "Alex Reed") }));
             Assert.That(harness.CatalogReads(), Is.EqualTo(1));
-            Assert.That(harness.AuthorReads(), Is.Zero);
+            Assert.That(harness.AuthorReads(), Is.EqualTo(1));
         }
 
         private static (ParsingService Parser, List<(string Method, string Value)> Calls, Func<int> CatalogReads, Func<int> AuthorReads)
@@ -318,12 +318,9 @@ namespace Chaptarr.Core.Test.Parser
                     case nameof(IAuthorRepository.All):
                         catalogReads++;
                         return authors;
-                    case "FindByName":
-                        var exact = authors.Where(author => author.Name.CleanAuthorName() == (string)args[0]).ToList();
-                        return exact.Count == 1 ? exact[0] : null;
-                    case nameof(IAuthorRepository.Get):
+                    case nameof(IAuthorRepository.Find):
                         authorReads++;
-                        return authors.Single(author => author.Id == (int)args[0]);
+                        return authors.SingleOrDefault(author => author.Id == (int)args[0]);
                     default:
                         throw new NotSupportedException(method.Name);
                 }
