@@ -40,6 +40,8 @@ jobs:
   validate:
     needs: preflight
     uses: ./.github/workflows/build.yml
+    with:
+      release-frontend: true
     permissions:
       contents: read
 
