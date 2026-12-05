@@ -6,6 +6,7 @@ import AddNewAuthorModalContentConnector from './AddNewAuthorModalContentConnect
 function AddNewAuthorModal(props) {
   const {
     isOpen,
+    focusReturnId,
     onModalClose,
     ...otherProps
   } = props;
@@ -13,6 +14,8 @@ function AddNewAuthorModal(props) {
   return (
     <Modal
       isOpen={isOpen}
+      returnFocus={!focusReturnId}
+      focusReturnId={focusReturnId}
       onModalClose={onModalClose}
     >
       <AddNewAuthorModalContentConnector
@@ -25,6 +28,7 @@ function AddNewAuthorModal(props) {
 
 AddNewAuthorModal.propTypes = {
   isOpen: PropTypes.bool.isRequired,
+  focusReturnId: PropTypes.string,
   onModalClose: PropTypes.func.isRequired
 };
 

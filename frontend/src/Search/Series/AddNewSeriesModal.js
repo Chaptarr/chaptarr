@@ -6,6 +6,7 @@ import AddNewSeriesModalContentConnector from './AddNewSeriesModalContentConnect
 function AddNewSeriesModal(props) {
   const {
     isOpen,
+    focusReturnId,
     onModalClose,
     ...otherProps
   } = props;
@@ -13,6 +14,8 @@ function AddNewSeriesModal(props) {
   return (
     <Modal
       isOpen={isOpen}
+      returnFocus={!focusReturnId}
+      focusReturnId={focusReturnId}
       onModalClose={onModalClose}
       size="large"
     >
@@ -26,6 +29,7 @@ function AddNewSeriesModal(props) {
 
 AddNewSeriesModal.propTypes = {
   isOpen: PropTypes.bool.isRequired,
+  focusReturnId: PropTypes.string,
   onModalClose: PropTypes.func.isRequired
 };
 
