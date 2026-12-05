@@ -240,6 +240,75 @@ def isolated_runtime(assembly, directory, workspace):
     return runtime / assembly.name, work, environment
 
 
+def partition_arg(value):
+    try:
+        index, count = map(int, value.split("/"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected a zero-based INDEX/COUNT") from None
+    if not 0 <= index < count:
+        raise argparse.ArgumentTypeError("Partition index must be between zero and COUNT - 1")
+    return index, count
+
+
+def write_report(output, fixtures, results, baseline, summary):
+    try:
+        summary["coverage"] = verify_coverage(fixtures, results, baseline)
+        if summary["postgresRequired"] and any(case["outcome"] == "NotExecuted" and "postgres" in case["reason"].lower() for case in results):
+            raise ValueError("Required PostgreSQL coverage was skipped")
+    except ValueError as error:
+        summary["coverageError"] = str(error)
+    write_json(output / "summary.json", summary)
+    write_json(output / "case-results.json", results)
+    measured = collections.defaultdict(float)
+    for case in results:
+        measured[fixture_name(case["fixture"])] += case["seconds"]
+    write_json(output / "fixture-times.json", {name: round(seconds, 6) for name, seconds in sorted(measured.items())})
+    print(json.dumps(summary, indent=2))
+    return int("coverageError" in summary or
+               any(result["exitCode"] or "coverageError" in result for result in summary["shards"]) or
+               any(case["outcome"] not in ("Passed", "NotExecuted") for case in results))
+
+
+def collect_partitions(paths, output, baseline=None):
+    def read(directory, name):
+        return json.loads((directory / name).read_text(encoding="utf-8"))
+
+    plan = read(paths[0], "plan.json")
+    groups = plan["groups"]
+    fixtures = plan["fixtures"]
+    if collections.Counter(name for group in groups for name in group) != collections.Counter(fixtures.keys()):
+        raise ValueError("The shared plan does not assign every fixture exactly once")
+
+    parts = [read(path, "summary.json") for path in paths]
+    first = parts[0]
+    keys = ("assemblySha256", "workers", "postgresRequired")
+    summary = {key: first[key] for key in keys}
+    combined = {}
+    results = []
+    for index, (path, part) in enumerate(zip(paths, parts)):
+        if (part["partition"] != [index, len(paths)] or read(path, "plan.json") != plan or
+                any(part[key] != first[key] for key in keys) or "coverageError" in part):
+            raise ValueError(f"Partition {path} is missing, failed, or used a different test plan or environment")
+        assigned = range(index, len(groups), len(paths))
+        if len(part["shards"]) != len(assigned):
+            raise ValueError(f"Partition {path} did not report every assigned shard")
+        for shard, result in zip(assigned, part["shards"]):
+            source = path / f"shard-{shard}"
+            cases = read_results(source / "results.trx")
+            verify_coverage({name: fixtures[name] for name in groups[shard]}, cases)
+            results.extend(cases)
+            combined[shard] = result
+
+    for shard in range(len(groups)):
+        source = paths[shard % len(paths)] / f"shard-{shard}"
+        shutil.copytree(source, output / source.name)
+    for name in ("discovery.runsettings", "discovery.log", "discovery.xml", "plan.json"):
+        shutil.copyfile(paths[0] / name, output / name)
+    times = [part["seconds"] for part in parts]
+    summary.update(seconds=max(times), partitionSeconds=times, shards=[combined[i] for i in range(len(groups))])
+    return write_report(output, fixtures, results, baseline, summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assembly", type=Path, default=Path("_tests/net10.0/Chaptarr.Core.Test.dll"))
@@ -251,7 +320,22 @@ def main():
                         help="Measured fixture durations used to balance the processes")
     parser.add_argument("--fixture", action="append", help="Exact fixture name for a targeted check")
     parser.add_argument("--uses", help="Run fixtures using comma-separated symbols, including shared test-helper consumers")
+    distribution = parser.add_mutually_exclusive_group()
+    distribution.add_argument("--partition", type=partition_arg, help="Run one zero-based INDEX/COUNT share of the worker groups")
+    distribution.add_argument("--collect-partitions", type=Path, nargs="+", help="Verify and combine all partition reports in order")
     args = parser.parse_args()
+    if args.collect_partitions:
+        if args.fixture or args.uses is not None:
+            parser.error("Partition collection verifies the whole shared plan and does not accept fixture selectors")
+        args.results.mkdir(parents=True, exist_ok=True)
+        try:
+            baseline = read_results(args.baseline) if args.baseline else None
+            return collect_partitions(args.collect_partitions, args.results, baseline)
+        except (OSError, KeyError, ValueError, ET.ParseError) as error:
+            for index, path in enumerate(args.collect_partitions):
+                if path.is_dir():
+                    shutil.copytree(path, args.results / f"partition-{index}", dirs_exist_ok=True)
+            parser.exit(1, f"Unable to combine Core test partitions: {error}\n")
     repo = Path(__file__).resolve().parents[1]
     test_source = repo / "src/Chaptarr.Core.Test"
     symbols = None
@@ -311,6 +395,15 @@ def main():
             baseline = [case for case in baseline or [] if fixture_name(case["fixture"]) in fixtures] if baseline else None
         groups = partition(fixtures, args.workers, timings)
         write_json(output / "plan.json", {"fixtures": fixtures, "groups": groups})
+        indexes = range(len(groups))
+        if args.partition:
+            index, count = args.partition
+            if count > len(groups):
+                parser.error("Cannot assign a partition to an empty set of worker groups")
+            indexes = range(index, len(groups), count)
+            fixtures = {name: fixtures[name] for shard in indexes for name in groups[shard]}
+            baseline = [case for case in baseline if fixture_name(case["fixture"]) in fixtures] if baseline is not None else None
+            summary["partition"] = args.partition
 
         def execute(index, group):
             with tempfile.TemporaryDirectory(prefix=f"shard-{index}-", dir=scratch) as directory, tempfile.TemporaryDirectory(prefix="chaptarr-test-work-") as workspace:
@@ -334,27 +427,12 @@ def main():
                 print(f"Shard {index}: {result['seconds']:.1f}s, {dict(collections.Counter(case['outcome'] for case in results))}, exit {result['exitCode']}", flush=True)
                 return result, results
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = [pool.submit(execute, i, group) for i, group in enumerate(groups)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(indexes)) as pool:
+            futures = [pool.submit(execute, i, groups[i]) for i in indexes]
             completed = [future.result() for future in futures]
         results = [case for _, cases in completed for case in cases]
         summary.update(seconds=time.monotonic() - started, shards=[result for result, _ in completed])
-        try:
-            summary["coverage"] = verify_coverage(fixtures, results, baseline)
-            if postgres_required and any(case["outcome"] == "NotExecuted" and "postgres" in case["reason"].lower() for case in results):
-                raise ValueError("Required PostgreSQL coverage was skipped")
-        except ValueError as error:
-            summary["coverageError"] = str(error)
-        write_json(output / "summary.json", summary)
-        write_json(output / "case-results.json", results)
-        measured = collections.defaultdict(float)
-        for case in results:
-            measured[fixture_name(case["fixture"])] += case["seconds"]
-        write_json(output / "fixture-times.json", {name: round(seconds, 6) for name, seconds in sorted(measured.items())})
-        print(json.dumps(summary, indent=2))
-        if "coverageError" in summary or any(result["exitCode"] or "coverageError" in result for result, _ in completed) or any(case["outcome"] not in ("Passed", "NotExecuted") for case in results):
-            return 1
-    return 0
+        return write_report(output, fixtures, results, baseline, summary)
 
 
 if __name__ == "__main__":

@@ -107,11 +107,19 @@ jobs:
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
+    - name: Download validated release frontend
+      if: steps.docker-tags.outputs.has_tags == 'true'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: release-frontend-${{ inputs.sha }}
+        path: ${{ runner.temp }}/release-frontend
+
     - name: Build and push Docker image
       if: steps.docker-tags.outputs.has_tags == 'true'
       uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
       with:
         context: .
+        build-contexts: release-frontend=${{ runner.temp }}/release-frontend
         file: ./Dockerfile.cross
         platforms: linux/amd64,linux/arm64,linux/arm/v7
         push: true
@@ -120,4 +128,4 @@ jobs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.revision=${{ inputs.sha }}
         cache-from: type=gha
-        cache-to: type=gha,mode=max
+        cache-to: type=gha,mode=min

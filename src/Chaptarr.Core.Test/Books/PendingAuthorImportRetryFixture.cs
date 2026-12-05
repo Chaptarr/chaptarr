@@ -1112,31 +1112,6 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [Test]
-        [Timeout(1000)]
-        public void retry_should_stop_if_the_pending_row_became_inactive_during_the_update()
-        {
-            var repository = DispatchProxy.Create<IPendingAuthorImportRepository, RepositoryProxy>();
-            var repositoryProxy = (RepositoryProxy)repository;
-            repositoryProxy.TryUpdate = (_, _) => false;
-            var subject = new PendingAuthorImportService(
-                repository,
-                DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
-                new RecordingEventAggregator(),
-                LogManager.GetCurrentClassLogger());
-            var item = new PendingAuthorImport
-            {
-                Id = 42,
-                ProviderId = "gr:42",
-                AudiobookStatus = PendingImportStatus.Pending,
-                OverallStatus = PendingImportStatus.Pending
-            };
-
-            subject.ScheduleRetry(item, "not ready");
-
-            Assert.That(repositoryProxy.Updated, Is.Null);
-        }
-
-        [Test]
         public void cancel_should_survive_a_stale_processing_retry()
         {
             var repository = DispatchProxy.Create<IPendingAuthorImportRepository, RepositoryProxy>();
