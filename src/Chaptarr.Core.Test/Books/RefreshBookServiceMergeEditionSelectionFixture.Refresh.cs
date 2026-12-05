@@ -148,8 +148,9 @@ namespace Chaptarr.Core.Test.Books
                 var author = authors.Get(library.Source.AuthorId);
                 author.Overview = "";
                 author.Path = TestContext.CurrentContext.TestDirectory;
-                author.AddOptions = new AddAuthorOptions { AwaitingMetadata = true, AudiobookAwaitingMetadata = true };
                 authors.Update(author);
+                author.AddOptions = new AddAuthorOptions { AwaitingMetadata = true, AudiobookAwaitingMetadata = true };
+                authors.SetFields(author, row => row.AddOptions);
                 library.Source.GoodreadsWorkId = "gr:111";
                 library.Source.RemoteProviderIds = rotation ? new() { "gr:111" } : new() { "gr:111", "gr:222" };
                 library.Source.WantedNarratorId = 27;
@@ -215,8 +216,9 @@ namespace Chaptarr.Core.Test.Books
                 author.Overview = "";
                 author.HardcoverAuthorId = "hc:123";
                 author.Path = TestContext.CurrentContext.TestDirectory;
-                author.AddOptions = new AddAuthorOptions { AwaitingMetadata = true, AudiobookAwaitingMetadata = true };
                 authors.Update(author);
+                author.AddOptions = new AddAuthorOptions { AwaitingMetadata = true, AudiobookAwaitingMetadata = true };
+                authors.SetFields(author, row => row.AddOptions);
                 library.Source.Editions = new() { library.SourceEdition };
                 if (!repairFailure)
                 {

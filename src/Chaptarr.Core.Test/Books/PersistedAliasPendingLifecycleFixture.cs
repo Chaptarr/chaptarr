@@ -85,6 +85,7 @@ namespace Chaptarr.Core.Test.Books
                 AuthorService = Proxy<IAuthorService>((method, args) => method.Name switch
                 {
                     nameof(IAuthorService.GetAuthor) => ReadOwner((int)args[0]),
+                    nameof(IAuthorService.SetAddOptions) => SaveSetup((Author)args[0]),
                     nameof(IAuthorService.GetAuthors) => Authors.Get((IEnumerable<int>)args[0]).ToList(),
                     nameof(IAuthorService.GetExistingAuthors) => ReadOwners((IEnumerable<int>)args[0]),
                     nameof(IAuthorService.FindByProviderId) => Author,
@@ -106,6 +107,12 @@ namespace Chaptarr.Core.Test.Books
                     Commands.Add(command);
                     return new CommandModel { Id = Commands.Count, Body = command };
                 });
+            }
+
+            private object SaveSetup(Author author)
+            {
+                Authors.SetFields(author, row => row.AddOptions);
+                return null;
             }
 
             private Author ReadOwner(int id)
@@ -503,6 +510,7 @@ namespace Chaptarr.Core.Test.Books
             {
                 var h = new Harness(database);
                 h.Author.AddOptions = new AddAuthorOptions();
+                h.AuthorService.SetAddOptions(h.Author);
                 var first = h.AddBook();
                 var second = h.AddBook(work: "hc:7000", edition: "hc:edition:7001");
                 var pending = h.Request(new() { "hc:698880", "hc:7000" });
@@ -595,6 +603,7 @@ namespace Chaptarr.Core.Test.Books
             {
                 var h = new Harness(database);
                 h.Author.AddOptions = new AddAuthorOptions();
+                h.AuthorService.SetAddOptions(h.Author);
                 var first = h.AddBook();
                 var second = h.AddBook(work: "hc:7000", edition: "hc:edition:7001");
                 h.EditionService.InsertMany(new() { new() { BookId = first.Id, ForeignEditionId = "gr:44767458", Title = "Lovers",

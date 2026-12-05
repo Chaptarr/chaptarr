@@ -24,6 +24,7 @@ using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RootFolders;
 
@@ -119,9 +120,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                     author.SortName = "testwriter";
                     author.TitleSlug = "test-writer";
                     author.Added = DateTime.UtcNow;
-                    new AuthorRepository(database, events, logger).Insert(author);
+                    profile.Id = 0;
                     profile.UpgradeAllowed = false;
                     profile.ConvertToQualityId = null;
+                    new QualityProfileRepository(database, events, null).Insert(profile);
+                    author.AudiobookQualityProfileId = profile.Id;
+                    new AuthorRepository(database, events, logger).Insert(author);
                     book.Id = 0;
                     book.AuthorId = author.Id;
                     book.CleanTitle = "blacksheep";

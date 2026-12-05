@@ -40,7 +40,7 @@ namespace NzbDrone.Core.Books
     public class AuthorRepository : BasicRepository<Author>, IAuthorRepository
     {
         private readonly Logger _logger;
-        private List<PropertyInfo> _updatePropertiesWithoutPosterChoice;
+        private List<PropertyInfo> _updateProperties;
 
         public AuthorRepository(IMainDatabase database,
                                 IEventAggregator eventAggregator,
@@ -50,11 +50,11 @@ namespace NzbDrone.Core.Books
             _logger = logger;
         }
 
-        // Photo selection has its own conditional writer. A metadata refresh or author
-        // edit must never save an older selection over a newer user choice.
+        // Author setup and photo selection have their own writers. An ordinary save
+        // must not overwrite a newer setup decision or photo choice.
         protected override List<PropertyInfo> GetUpdateProperties() =>
-            _updatePropertiesWithoutPosterChoice ??= base.GetUpdateProperties()
-                .Where(property => property.Name != nameof(Author.SelectedPosterHash)).ToList();
+            _updateProperties ??= base.GetUpdateProperties()
+                .Where(property => property.Name is not (nameof(Author.SelectedPosterHash) or nameof(Author.AddOptions))).ToList();
 
         protected override SqlBuilder Builder() => new SqlBuilder(_database.DatabaseType);
 

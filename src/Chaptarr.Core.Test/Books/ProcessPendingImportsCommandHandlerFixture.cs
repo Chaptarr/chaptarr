@@ -34,6 +34,7 @@ namespace Chaptarr.Core.Test.Books
             public List<int> DeletedIds { get; } = new();
             public List<string> RetryReasons { get; } = new();
             public bool DeleteIfUnchangedResult { get; set; } = true;
+            public Author SetupAuthorAtDelete { get; private set; }
             public PendingAuthorImport CurrentByProviderId { get; set; }
             public bool UpdateStatusResult { get; set; } = true;
             public long? StatusExpectedVersion { get; private set; }
@@ -60,10 +61,17 @@ namespace Chaptarr.Core.Test.Books
                 DueResponses.Enqueue(new List<PendingAuthorImport> { request });
                 return Task.FromResult(request.Id);
             }
-            public PendingAuthorImport Get(int id) => GetAll().Find(item => item.Id == id);
+            public PendingAuthorImport Get(int id) => DeletedIds.Contains(id) ? null :
+                _processing.FirstOrDefault(item => item.Id == id) ?? QueuedRequests.Find(item => item.Id == id);
             public NzbDrone.Core.Datastore.PagingSpec<PendingAuthorImport> GetPaged(NzbDrone.Core.Datastore.PagingSpec<PendingAuthorImport> pagingSpec) => throw new NotImplementedException();
             public List<PendingAuthorImport> GetAll() => throw new NotImplementedException();
-            public List<PendingAuthorImport> GetDueForProcessing(int limit = 10) => DueResponses.Count > 0 ? DueResponses.Dequeue() : new List<PendingAuthorImport>();
+            private List<PendingAuthorImport> _processing = new List<PendingAuthorImport>();
+
+            public List<PendingAuthorImport> GetDueForProcessing(int limit = 10)
+            {
+                _processing = DueResponses.Count > 0 ? DueResponses.Dequeue() : new List<PendingAuthorImport>();
+                return _processing;
+            }
             public PendingAuthorImport GetByProviderId(string providerId) => CurrentByProviderId;
 
             public bool UpdateStatus(PendingAuthorImport item, PendingImportStatus status, string error, long? expectedVersion = null)
@@ -84,11 +92,13 @@ namespace Chaptarr.Core.Test.Books
             public bool IsActiveRequest(int id, long version) => true;
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => true;
             public void Cancel(int id) => throw new NotImplementedException();
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();
             public void Delete(int id) => DeletedIds.Add(id);
-            public bool TryDeleteIfUnchanged(PendingAuthorImport item)
+            public bool TryDeleteIfUnchanged(PendingAuthorImport item, Author author = null)
             {
+                SetupAuthorAtDelete = author;
                 if (DeleteIfUnchangedResult)
                 {
                     DeletedIds.Add(item.Id);
@@ -756,6 +766,7 @@ namespace Chaptarr.Core.Test.Books
 
             handler.Execute(new ProcessPendingImportsCommand());
 
+            Assert.That(pendingImportService.SetupAuthorAtDelete, Is.SameAs(author));
             Assert.That(pendingImportService.DeletedIds, Is.Empty);
             Assert.That(pendingImportService.CurrentByProviderId.EbookBooksToSearch, Does.Contain("gr:second"));
             Assert.That(commandQueue.Pushed.OfType<BookSearchCommand>().Single().BookIds, Is.EqualTo(new[] { 202 }));
@@ -1250,9 +1261,10 @@ namespace Chaptarr.Core.Test.Books
             var initialMonitoringApplied = false;
             var scan = new AuthorScannedHandler(
                 InterfaceProxy.Proxy<IBookMonitoredService>((method, args) => { initialMonitoringApplied = true; return null; }),
-                InterfaceProxy.Proxy<IAuthorService>((method, args) => null), queue,
+                InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name == nameof(IAuthorService.GetExistingAuthors)
+                    ? new List<Author> { author } : null), queue,
                 InterfaceProxy.Proxy<IBookAddedService>((method, args) => null),
-                new RecordingEventAggregator(), LogManager.GetCurrentClassLogger(), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()));
+                new RecordingEventAggregator(), LogManager.GetCurrentClassLogger(), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()), global::Chaptarr.Core.Test.Common.FixturePendingAuthorImports.Empty());
             void CompleteScan() => scan.Handle(new AuthorScanSkippedEvent(author, AuthorScanSkippedReason.NoFolderEvidence));
             BuildHandler(pendingService, queue, new RecordingEventAggregator(), author: author, bookService: bookService,
                 configCaptured: config =>

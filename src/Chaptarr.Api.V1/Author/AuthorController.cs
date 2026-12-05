@@ -642,6 +642,14 @@ namespace Chaptarr.Api.V1.Author
             var initializeEbook = createEbook && ShouldApplyInitialBookMonitoring(config.ExistingCatalogMediaTypes.Contains(BookMediaType.Ebook), config.EbookMonitorExistingMode);
             if (initializeAudio || initializeEbook || search)
             {
+                using var writer = BookService.EnterWantedEditionLock(author, _logger);
+                var savedAuthor = _authorService.GetAuthor(author.Id);
+                author.AddOptions = savedAuthor.AddOptions;
+                var previousScanScope = author.AddOptions?.GetInitialScanMediaType();
+                var needsNewMediaFolder = initializeAudio && (!savedAuthor.HasMediaTypeSettings(BookMediaType.Audiobook) ||
+                    string.IsNullOrWhiteSpace(savedAuthor.AudiobookRootFolderPath)) ||
+                    initializeEbook && (!savedAuthor.HasMediaTypeSettings(BookMediaType.Ebook) ||
+                    string.IsNullOrWhiteSpace(savedAuthor.EbookRootFolderPath));
                 author.AddOptions ??= new AddAuthorOptions();
                 if (initializeAudio) author.AddOptions.AudiobookMonitor = config.AudiobookMonitorExistingMode;
                 if (initializeEbook) author.AddOptions.EbookMonitor = config.EbookMonitorExistingMode;
@@ -653,6 +661,7 @@ namespace Chaptarr.Api.V1.Author
                 author.AddOptions.EbookSetupPending |= initializeEbook;
                 author.AddOptions.AudiobookAwaitingMetadata |= initializeAudio && hydrationWarning != null;
                 author.AddOptions.EbookAwaitingMetadata |= initializeEbook && hydrationWarning != null;
+                author.AddOptions.ResetRetryForNewScanScope(previousScanScope, needsNewMediaFolder);
                 _authorService.SetAddOptions(author);
             }
             if (createAudio)

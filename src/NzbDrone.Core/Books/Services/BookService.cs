@@ -88,6 +88,7 @@ namespace NzbDrone.Core.Books
         Book GetBook(int bookId);
         List<Book> GetBooks(IEnumerable<int> bookIds);
         List<Book> GetExistingBooks(IEnumerable<int> bookIds) => GetBooks(bookIds);
+        List<Book> FindExistingBookRows(IEnumerable<int> bookIds) => GetExistingBooks(bookIds);
         List<Book> GetBooksForLookup(IEnumerable<int> bookIds) => throw new NotImplementedException();
         List<Book> GetBooksByAuthor(int authorId, bool onlyMonitoredEditions = false);
         List<Book> GetNextBooksByAuthorId(IEnumerable<int> authorIds);
@@ -788,10 +789,12 @@ namespace NzbDrone.Core.Books
             var book = _bookRepository.Get(bookId);
             if (book != null && book.AuthorId > 0)
             {
-                book.Author = _authorService.GetAuthor(book.AuthorId);
-
-                // Load editions for the book
                 book.Editions = _editionService.GetEditionsByBook(bookId);
+                // The edition query already joins the book's owning author.
+                var joinedAuthor = book.Editions?
+                    .Select(edition => edition?.LazyBook?.IsLoaded == true ? edition.Book : null)
+                    .FirstOrDefault(parent => parent?.LazyAuthor?.IsLoaded == true && parent.Author?.Id == book.AuthorId)?.Author;
+                book.Author = joinedAuthor ?? _authorService.GetAuthor(book.AuthorId);
 
                 // Load BookFiles in one query while preserving the old edition-iteration ordering.
                 if (book.Editions != null && book.Editions.Any())
@@ -856,6 +859,8 @@ namespace NzbDrone.Core.Books
 
             return books;
         }
+
+        public List<Book> FindExistingBookRows(IEnumerable<int> bookIds) => _bookRepository.FindExisting(bookIds).ToList();
 
         public List<Book> GetBooksForLookup(IEnumerable<int> bookIds)
         {
@@ -2453,7 +2458,7 @@ namespace NzbDrone.Core.Books
 
         internal static object GetWantedEditionLock(int authorId) => WantedEditionLocks.GetOrAdd(authorId, _ => new object());
 
-        internal static IDisposable EnterWantedEditionLock(Author author, Logger logger, CancellationToken cancellationToken = default)
+        public static IDisposable EnterWantedEditionLock(Author author, Logger logger, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var writerLock = GetWantedEditionLock(author.Id);

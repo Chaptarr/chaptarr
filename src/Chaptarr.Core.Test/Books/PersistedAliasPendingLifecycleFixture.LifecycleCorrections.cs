@@ -503,7 +503,7 @@ namespace Chaptarr.Core.Test.Books
                 ids.Add("hc:8999");
                 var item = CorrectionRequest(h, media, ids, narrations);
                 h.Author.AddOptions = new AddAuthorOptions { SearchForMissingBooks = true };
-                h.Authors.Update(h.Author);
+                h.AuthorService.SetAddOptions(h.Author);
                 var rejected = Proxy<IManageCommandQueue>((method, args) =>
                 {
                     if (args[0] is BookSearchCommand) throw new InvalidOperationException("Injected queue rejection");

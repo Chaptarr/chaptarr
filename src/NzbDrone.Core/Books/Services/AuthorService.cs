@@ -86,8 +86,6 @@ namespace NzbDrone.Core.Books
 	        private readonly IManageCommandQueue _commandQueueManager;
 	        private readonly Logger _logger;
 	        private readonly ICached<(List<Author> Authors, Lazy<AuthorNameIndex> Names)> _cache;
-	        private readonly ICached<Author> _authorByIdCache;
-	        private static readonly TimeSpan AuthorByIdCacheTtl = TimeSpan.FromSeconds(10);
 	        private readonly IBookRepository _bookRepository;
 	        private readonly IMediaFileService _mediaFileService;
 	        private readonly IProviderAliasService _providerAliasService;
@@ -124,7 +122,6 @@ namespace NzbDrone.Core.Books
 	            // Repeated lookups must not keep an outdated author/name snapshot alive indefinitely.
 	            _cache = cacheManager.GetCache<(List<Author> Authors, Lazy<AuthorNameIndex> Names)>(
                     GetType(), "authorcache");
-	            _authorByIdCache = cacheManager.GetCache<Author>(GetType(), "authorById");
 	            _logger = logger;
 	            _bookRepository = bookRepository;
 	            _mediaFileService = mediaFileService;
@@ -230,7 +227,6 @@ namespace NzbDrone.Core.Books
 
             var insertedAuthor = _authorRepository.Insert(newAuthor);
             InvalidateAuthorCatalog();
-            _authorByIdCache.Remove(insertedAuthor.Id.ToString());
             
             stopwatch.Stop();
             _logger.Debug("[DB-TIMING] Author '{0}' inserted in {1}ms", newAuthor.Name, stopwatch.ElapsedMilliseconds);
@@ -257,7 +253,6 @@ namespace NzbDrone.Core.Books
 
             _authorRepository.InsertMany(newAuthors);
             InvalidateAuthorCatalog();
-            _authorByIdCache.Clear();
             
             stopwatch.Stop();
             _logger.Debug("[DB-TIMING] {0} authors batch inserted in {1}ms (avg {2}ms/author)",
@@ -416,10 +411,6 @@ namespace NzbDrone.Core.Books
 
                     _authorRepository.DeleteMany(authors.Select(author => author.Id));
                     InvalidateAuthorCatalog();
-                    foreach (var authorId in distinctIds)
-                    {
-                        _authorByIdCache.Remove(authorId.ToString());
-                    }
 
                     return retainedBookFileIds.Distinct().ToList();
                 }
@@ -480,7 +471,7 @@ namespace NzbDrone.Core.Books
                 ? ProviderIdHelper.Normalize(providerId, canonicalPrefix)
                 : ProviderIdHelper.WithPrefix(canonicalPrefix, providerId);
 
-            var direct = CacheLookupAuthor(finder(normalizedProviderId));
+            var direct = finder(normalizedProviderId);
             if (direct != null)
             {
                 return direct;
@@ -490,7 +481,7 @@ namespace NzbDrone.Core.Books
                 .OrderBy(id => id)
                 .FirstOrDefault();
 
-            return aliasAuthorId.GetValueOrDefault() > 0 ? CacheLookupAuthor(_authorRepository.Get(aliasAuthorId.Value)) : null;
+            return aliasAuthorId.GetValueOrDefault() > 0 ? _authorRepository.Get(aliasAuthorId.Value) : null;
         }
 
         public Author FindByName(string title)
@@ -502,25 +493,8 @@ namespace NzbDrone.Core.Books
                     string.Join(", ", candidates.Select(author => author.Id)));
             }
 
-            return CacheLookupAuthor(candidates.ExclusiveOrDefault());
-        }
-
-        private Author CacheLookupAuthor(Author author)
-        {
-            if (author == null || author.Id <= 0)
-            {
-                return author;
-            }
-
-            var key = author.Id.ToString();
-            var cached = _authorByIdCache.Find(key);
-            if (cached != null)
-            {
-                return cached;
-            }
-
-            _authorByIdCache.Set(key, author, AuthorByIdCacheTtl);
-            return author;
+            var match = candidates.ExclusiveOrDefault();
+            return match == null ? null : _authorRepository.Find(match.Id);
         }
 
         public List<Author> GetCandidates(string name)
@@ -734,20 +708,7 @@ namespace NzbDrone.Core.Books
                                  .ToList();
         }
 
-	        public Author GetAuthor(int authorId)
-	        {
-	            var key = authorId.ToString();
-	            var cached = _authorByIdCache.Find(key);
-	            if (cached != null)
-	            {
-	                return cached;
-	            }
-
-	            var author = _authorRepository.Get(authorId);
-	            _authorByIdCache.Set(key, author, AuthorByIdCacheTtl);
-	            return author;
-	        }
-
+        public Author GetAuthor(int authorId) => _authorRepository.Get(authorId);
 
         public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => _authorRepository.FindExisting(authorIds);
 
@@ -760,7 +721,6 @@ namespace NzbDrone.Core.Books
 	        {
 	            _authorRepository.SetFields(author, s => s.AddOptions);
 	            InvalidateAuthorCatalog();
-	            _authorByIdCache.Remove(author.Id.ToString());
 	        }
 
         public bool RemoveKnownPlaceholderImages(Author author)
@@ -776,7 +736,6 @@ namespace NzbDrone.Core.Books
         {
             if (!_authorRepository.RemoveImageUrls(authorId, urls)) return false;
             InvalidateAuthorCatalog();
-            _authorByIdCache.Remove(authorId.ToString());
             return true;
         }
 
@@ -784,7 +743,6 @@ namespace NzbDrone.Core.Books
         {
             if (!_authorRepository.UpdateSelectedPosterHash(authorId, hash, expectedHash)) return false;
             InvalidateAuthorCatalog();
-            _authorByIdCache.Remove(authorId.ToString());
             return true;
         }
 
@@ -792,7 +750,6 @@ namespace NzbDrone.Core.Books
 
         public Author UpdateAuthor(Author author, Action<IDbConnection, IDbTransaction> beforeSave)
         {
-	            _authorByIdCache.Remove(author.Id.ToString());
 
 	            var storedAuthor = GetAuthor(author.Id);
 
@@ -834,7 +791,6 @@ namespace NzbDrone.Core.Books
             {
                 updatedAuthor = _authorRepository.Update(author);
                 InvalidateAuthorCatalog();
-                _authorByIdCache.Remove(updatedAuthor.Id.ToString());
             }
             else
             {
@@ -845,7 +801,6 @@ namespace NzbDrone.Core.Books
                 updatedAuthor = _authorRepository.Update(author, connection, transaction);
                 transaction.Commit();
                 InvalidateAuthorCatalog();
-                _authorByIdCache.Clear();
             }
 	            try { _eventAggregator.PublishEvent(new AuthorEditedEvent(updatedAuthor, storedAuthor, beforeSave != null)); }
             catch (Exception ex) when (beforeSave != null)
@@ -987,7 +942,6 @@ namespace NzbDrone.Core.Books
 
             _authorRepository.UpdateMany(author);
             InvalidateAuthorCatalog();
-            _authorByIdCache.Clear();
             _logger.Debug("{0} authors updated", author.Count);
 
             return author;
@@ -1278,7 +1232,6 @@ namespace NzbDrone.Core.Books
             author.Monitored = author.IsMonitoredFromMediaSettings();
             _authorRepository.Update(author);
 	            InvalidateAuthorCatalog();
-	            _authorByIdCache.Remove(authorId.ToString());
 	            _eventAggregator.PublishEvent(new AuthorEditedEvent(author, author));
 	        }
 
@@ -1292,7 +1245,6 @@ namespace NzbDrone.Core.Books
 	        {
 	            _authorRepository.UpdateLastSelectedMediaType(authorId, mediaType);
 	            InvalidateAuthorCatalog();
-	            _authorByIdCache.Remove(authorId.ToString());
 	        }
 
         public List<Book> GetAuthorBooksFromCache(int authorId)

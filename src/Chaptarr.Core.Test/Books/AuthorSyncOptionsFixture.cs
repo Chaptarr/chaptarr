@@ -98,7 +98,7 @@ namespace Chaptarr.Core.Test.Books
                         new AuthorEditedService(Queue, Logger).Handle(edited);
                     if (args[0] is AuthorScannedEvent scanned)
                         new AuthorScannedHandler(new BookMonitoredService(Authors, Books, Logger), Authors, Queue,
-                            Proxy<IBookAddedService>((_, _) => null), Events, Logger, Books).Handle(scanned);
+                            Proxy<IBookAddedService>((_, _) => null), Events, Logger, Books, Pending).Handle(scanned);
                     return null;
                 });
                 Files = new MediaFileRepository(database, Events);
@@ -189,7 +189,7 @@ namespace Chaptarr.Core.Test.Books
             };
             public void Import(AuthorImportResource request) => Controller.ImportAuthor(request).GetAwaiter().GetResult();
             public void Scan() => new AuthorScannedHandler(new BookMonitoredService(Authors, Books, Logger), Authors, Queue,
-                Proxy<IBookAddedService>((_, _) => null), Events, Logger, Books).Handle(new AuthorScannedEvent(Author));
+                Proxy<IBookAddedService>((_, _) => null), Events, Logger, Books, Pending).Handle(new AuthorScannedEvent(Author));
             public void QueueDiskScan(RefreshAuthorCommand command)
             {
                 var refresh = new RefreshAuthorService(MetadataHealthGateStub.Ready(), authorInfo: null, authorService: Authors, bookService: Books,

@@ -49,6 +49,7 @@ namespace Chaptarr.Core.Test.Books
             private readonly Author _lookupAuthor;
             private Author _byIdAuthor;
             public int GetCallCount { get; private set; }
+            public int FindCallCount { get; private set; }
             public int AllCallCount { get; private set; }
             public List<Author> Authors { get; set; }
             public Action BeforeWrite { get; set; }
@@ -74,10 +75,15 @@ namespace Chaptarr.Core.Test.Books
             public Author Get(int id)
             {
                 GetCallCount++;
-                return Authors.Any(author => author.Id == id)
-                    ? (id == _byIdAuthor?.Id ? _byIdAuthor : Authors.Single(author => author.Id == id))
-                    : null;
+                return FindRow(id);
             }
+            public Author Find(int id)
+            {
+                FindCallCount++;
+                return FindRow(id);
+            }
+            private Author FindRow(int id) => Authors.Any(author => author.Id == id)
+                ? (id == _byIdAuthor?.Id ? _byIdAuthor : Authors.Single(author => author.Id == id)) : null;
             public IEnumerable<Author> All()
             {
                 AllCallCount++;
@@ -88,7 +94,6 @@ namespace Chaptarr.Core.Test.Books
             public IEnumerable<Author> Get(IEnumerable<int> ids) => Authors.Where(author => ids.Contains(author.Id)).ToList();
 
             public int Count() => throw new NotImplementedException();
-            public Author Find(int id) => throw new NotImplementedException();
             public Author Insert(Author model)
             {
                 BeforeWrite?.Invoke();
@@ -900,7 +905,7 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [Test]
-        public void find_by_name_should_prefer_cached_author_instance_when_available()
+        public void find_by_name_should_load_the_current_row_after_resolving_the_name()
         {
             var lookup = new Author
             {
@@ -910,7 +915,7 @@ namespace Chaptarr.Core.Test.Books
                 AudiobookQualityProfile = new LazyLoaded<QualityProfile>(new QualityProfile { Id = 2, Name = "Audio" })
             };
 
-            var cached = new Author
+            var persisted = new Author
             {
                 Id = 1189,
                 Name = "Pascale Lacelle",
@@ -918,15 +923,16 @@ namespace Chaptarr.Core.Test.Books
                 AudiobookQualityProfile = new LazyLoaded<QualityProfile>(new QualityProfile { Id = 2, Name = "Audio" })
             };
 
-            var repository = new StubAuthorRepository(lookup, cached);
+            var repository = new StubAuthorRepository(lookup, persisted);
             var subject = CreateSubject(repository);
 
-            Assert.That(subject.GetAuthor(1189), Is.SameAs(cached));
+            Assert.That(subject.GetCandidates(lookup.Name), Is.EqualTo(new[] { lookup }));
 
             var result = subject.FindByName("Pascale Lacelle");
 
-            Assert.That(result, Is.SameAs(cached));
-            Assert.That(repository.GetCallCount, Is.EqualTo(1));
+            Assert.That(result, Is.SameAs(persisted));
+            Assert.That(repository.FindCallCount, Is.EqualTo(1));
+            Assert.That(repository.GetCallCount, Is.Zero);
         }
     }
 }

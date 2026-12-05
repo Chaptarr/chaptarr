@@ -88,6 +88,8 @@ namespace Chaptarr.Core.Test.Books
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => throw new NotImplementedException();
             public void ScheduleRetry(PendingAuthorImport item, string error) => throw new NotImplementedException();
             public bool IsActiveRequest(int id, long version) => true;
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
+
             public void Cancel(int id) => throw new NotImplementedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();
@@ -900,7 +902,7 @@ namespace Chaptarr.Core.Test.Books
                     Assert.That(commands.OfType<NzbDrone.Core.IndexerSearch.MissingBookSearchCommand>(), Is.Empty);
                 });
                 var scan = new AuthorScannedHandler(new BookMonitoredService(authors, books, logger), authors, queue,
-                    Proxy<IBookAddedService>((_, _) => null), events, logger, books);
+                    Proxy<IBookAddedService>((_, _) => null), events, logger, books, pending);
                 scan.Handle(new NzbDrone.Core.MediaFiles.Events.AuthorScannedEvent(author));
                 scan.Handle(new NzbDrone.Core.MediaFiles.Events.AuthorScannedEvent(author));
                 Assert.That(commands.OfType<NzbDrone.Core.IndexerSearch.MissingBookSearchCommand>().Count(), Is.EqualTo(search ? 1 : 0));
