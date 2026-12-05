@@ -6,6 +6,7 @@ using NzbDrone.Common.Cache;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Messaging;
 using NzbDrone.Common.Reflection;
+using NzbDrone.Core.HealthCheck.Checks;
 using NzbDrone.Core.Lifecycle;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
@@ -35,6 +36,7 @@ namespace NzbDrone.Core.HealthCheck
         private readonly Logger _logger;
 
         private readonly ICached<HealthCheck> _healthCheckResults;
+        private readonly MetadataServerCheck _metadataServerCheck;
 
         private bool _hasRunHealthChecksAfterGracePeriod = false;
         private bool _isRunningHealthChecksAfterGracePeriod = false;
@@ -55,6 +57,7 @@ namespace NzbDrone.Core.HealthCheck
             _logger = logger;
 
             _healthCheckResults = _cacheManager.GetCache<HealthCheck>(GetType());
+            _metadataServerCheck = _healthChecks.OfType<MetadataServerCheck>().FirstOrDefault();
 
             _startupHealthChecks = _healthChecks.Where(v => v.CheckOnStartup).ToArray();
             _scheduledHealthChecks = _healthChecks.Where(v => v.CheckOnSchedule).ToArray();
@@ -64,7 +67,19 @@ namespace NzbDrone.Core.HealthCheck
 
         public List<HealthCheck> Results()
         {
-            return _healthCheckResults.Values.ToList();
+            var results = _healthCheckResults.Values.ToList();
+            if (_metadataServerCheck != null)
+            {
+                // Metadata health can change on any request between scheduled checks.
+                var metadataResult = _metadataServerCheck.Check();
+                results.RemoveAll(result => result.Source == metadataResult.Source);
+                if (metadataResult.Type != HealthCheckResult.Ok)
+                {
+                    results.Add(metadataResult);
+                }
+            }
+
+            return results;
         }
 
         private Dictionary<Type, IEventDrivenHealthCheck[]> GetEventDrivenHealthChecks()
