@@ -14433,6 +14433,28 @@
         },
         "additionalProperties": false
       },
+      "AudioTagDurationMismatch": {
+        "type": "object",
+        "properties": {
+          "editionId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "filesSeconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "editionSeconds": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthenticationRequiredType": {
         "enum": [
           "enabled",
@@ -16824,6 +16846,10 @@
           },
           "audiobookConversionTagMode": {
             "type": "string",
+            "nullable": true
+          },
+          "audiobookConversionPreserveTagsOnDurationMismatch": {
+            "type": "boolean",
             "nullable": true
           },
           "ebookConversionEnabled": {
@@ -20096,6 +20122,13 @@
           "scrubAudioTags": {
             "type": "boolean"
           },
+          "embedCoverArt": {
+            "type": "boolean"
+          },
+          "requireAudioTagDurationMatch": {
+            "type": "boolean",
+            "nullable": true
+          },
           "writeBookTags": {
             "allOf": [
               {
@@ -22608,6 +22641,44 @@
             "type": "string",
             "nullable": true
           },
+          "isFileSymlink": {
+            "type": "boolean"
+          },
+          "isCalibreFormat": {
+            "type": "boolean"
+          },
+          "skipReason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RetagSkipReason"
+              }
+            ],
+            "nullable": true
+          },
+          "durationMismatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioTagDurationMismatch"
+              }
+            ],
+            "nullable": true
+          },
+          "rootFolderPath": {
+            "type": "string",
+            "nullable": true
+          },
+          "calibreLibrary": {
+            "type": "string",
+            "nullable": true
+          },
+          "retryAfter": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "retryNow": {
+            "type": "boolean"
+          },
           "changes": {
             "type": "array",
             "items": {
@@ -22617,6 +22688,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "RetagSkipReason": {
+        "enum": [
+          "notInCalibre",
+          "missingCalibreBook",
+          "libraryUnavailable",
+          "missingRootFolder",
+          "invalidCalibreSettings",
+          "libraryPreviewFailed",
+          "previewFailed",
+          "rootNotLinkedToCalibre",
+          "durationMismatch"
+        ],
+        "type": "string"
       },
       "Revision": {
         "type": "object",

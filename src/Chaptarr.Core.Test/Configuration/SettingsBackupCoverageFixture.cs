@@ -101,6 +101,31 @@ namespace Chaptarr.Core.Test.Configuration
             }));
         }
 
+        [Test]
+        public void audio_duration_setting_defaults_on_and_round_trips_through_metadata_config_and_backup()
+        {
+            var config = CreateConfigService();
+            var api = new MetadataProviderConfigController(config);
+            var resource = api.GetConfig();
+            Assert.That(resource.RequireAudioTagDurationMatch, Is.True);
+            resource.RequireAudioTagDurationMatch = null;
+            api.SaveConfig(resource);
+            Assert.That(api.GetConfig().RequireAudioTagDurationMatch, Is.True);
+
+            resource.RequireAudioTagDurationMatch = false;
+            api.SaveConfig(resource);
+            Assert.That(api.GetConfig().RequireAudioTagDurationMatch, Is.False);
+
+            resource.RequireAudioTagDurationMatch = null;
+            api.SaveConfig(resource);
+            Assert.That(api.GetConfig().RequireAudioTagDurationMatch, Is.False);
+
+            var backup = Export(config);
+            var restored = CreateConfigService();
+            Restore(restored, backup);
+            Assert.That(new MetadataProviderConfigController(restored).GetConfig().RequireAudioTagDurationMatch, Is.False);
+        }
+
         private static IEnumerable<TestCaseData> ConfigSettings()
         {
             foreach (var property in Settings)
@@ -987,6 +1012,24 @@ namespace Chaptarr.Core.Test.Configuration
             Assert.That(validator.Validate(resource).IsValid, Is.True);
             controller.SaveConfig(resource);
             Assert.That(check.Check().Type, Is.EqualTo(NzbDrone.Core.HealthCheck.HealthCheckResult.Ok));
+        }
+
+        [Test]
+        public void conversion_duration_setting_round_trips_and_survives_an_older_client_save()
+        {
+            var config = CreateConfigService();
+            var controller = new ConversionConfigController(config);
+            var settings = controller.GetConfig();
+            Assert.That(settings.AudiobookConversionPreserveTagsOnDurationMismatch, Is.True);
+            settings.AudiobookConversionPreserveTagsOnDurationMismatch = null;
+            controller.SaveConfig(settings);
+            Assert.That(config.AudiobookConversionPreserveTagsOnDurationMismatch, Is.True);
+            settings.AudiobookConversionPreserveTagsOnDurationMismatch = false;
+            controller.SaveConfig(settings);
+            Assert.That(controller.GetConfig().AudiobookConversionPreserveTagsOnDurationMismatch, Is.False);
+            settings.AudiobookConversionPreserveTagsOnDurationMismatch = null;
+            controller.SaveConfig(settings);
+            Assert.That(controller.GetConfig().AudiobookConversionPreserveTagsOnDurationMismatch, Is.False);
         }
 
         [Test]
