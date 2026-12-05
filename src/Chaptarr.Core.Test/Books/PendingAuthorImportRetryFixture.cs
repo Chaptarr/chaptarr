@@ -13,6 +13,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.Books.Services;
+using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
@@ -1262,6 +1263,56 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(repositoryProxy.Active.Version, Is.EqualTo(9));
             Assert.That(repositoryProxy.FencedUpdateCount, Is.EqualTo(2));
             Assert.That(repositoryProxy.UnfencedUpdateCount, Is.Zero);
+        }
+
+        [Test]
+        public void metadata_refusal_does_not_restore_a_cancelled_request_with_a_stale_author_checkpoint([Values(false, true)] bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                const string providerId = "hc:9001";
+                var events = new RecordingEventAggregator();
+                var repository = new PendingAuthorImportRepository(database, events);
+                var authorWrites = 0;
+                var row = repository.Insert(new PendingAuthorImport
+                {
+                    ProviderId = providerId,
+                    ProviderPrefix = "hc",
+                    CreatedAt = DateTime.UtcNow,
+                    NextAttemptAt = DateTime.UtcNow,
+                    OverallStatus = PendingImportStatus.Failed,
+                    AudiobookStatus = PendingImportStatus.NotRequested,
+                    EbookStatus = PendingImportStatus.NotRequested
+                });
+                var author = new Author
+                {
+                    Id = 42, Name = "Author",
+                    AddOptions = new AddAuthorOptions
+                    {
+                        AwaitingMetadata = true, AudiobookAwaitingMetadata = true,
+                        AudiobookSetupPending = true, AudiobookMonitor = MonitorTypes.All,
+                        AudiobookSetupPendingImportId = row.Id
+                    }
+                };
+                var authors = Proxy<IAuthorService>((method, args) =>
+                {
+                    if (method.Name is nameof(IAuthorService.FindByProviderId) or nameof(IAuthorService.GetAuthor)) return author;
+                    Assert.That(method.Name, Is.EqualTo(nameof(IAuthorService.SetAddOptions)));
+                    authorWrites++;
+                    author = (Author)args[0];
+                    return null;
+                });
+                var service = new PendingAuthorImportService(repository, authors, events, LogManager.GetCurrentClassLogger());
+                service.Handle(new AuthorSetupMetadataRefusedEvent(author, providerId,
+                    new AuthorTerminalException("author_provider_record_missing", providerId, null, "Declared stop", false)));
+
+                Assert.That(repository.GetAll().Count, Is.EqualTo(1));
+                Assert.That(authorWrites, Is.Zero);
+                service.Cancel(row.Id);
+                Assert.That(author.AddOptions, Is.Null);
+                service.Cancel(row.Id);
+                Assert.That(authorWrites, Is.EqualTo(1));
+            });
         }
     }
 }

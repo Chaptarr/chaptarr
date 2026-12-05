@@ -152,6 +152,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Author.AudiobookMonitored = heldAuthorSearch;
                 h.Author.AddOptions = heldAuthorSearch ? new AddAuthorOptions { SearchForMissingBooks = true } : null;
                 h.Authors.Update(h.Author);
+                h.AuthorService.SetAddOptions(h.Author);
                 var ready = h.AddBook(work: "hc:7000", edition: "hc:edition:7000");
                 ready.ReleaseDate = DateTime.UtcNow.AddDays(-1);
                 h.Books.Update(ready);

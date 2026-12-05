@@ -29,6 +29,7 @@ using NzbDrone.Core.MediaFiles.BookImport.Manual;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RootFolders;
 
@@ -119,10 +120,19 @@ namespace Chaptarr.Core.Test.MediaFiles
                     author.SortName = "testwriter";
                     author.TitleSlug = "test-writer";
                     author.Added = DateTime.UtcNow;
-                    new AuthorRepository(database, events, logger).Insert(author);
-                    author.EbookQualityProfile = profile;
-                    author.EbookQualityProfileId = profile.Id;
+                    profile.Id = 0;
                     profile.UpgradeAllowed = false;
+                    if (mediaType == BookMediaType.Ebook)
+                    {
+                        profile.ProfileType = ProfileType.Ebook;
+                        profile.ConvertToQualityId = null;
+                        profile.Items = new List<QualityProfileQualityItem> { new() { Allowed = true, Quality = Quality.EPUB } };
+                    }
+                    new QualityProfileRepository(database, events, null).Insert(profile);
+                    author.AudiobookQualityProfileId = mediaType == BookMediaType.Audiobook ? profile.Id : null;
+                    author.EbookQualityProfile = mediaType == BookMediaType.Ebook ? profile : null;
+                    author.EbookQualityProfileId = mediaType == BookMediaType.Ebook ? profile.Id : null;
+                    new AuthorRepository(database, events, logger).Insert(author);
                     var persistenceFailure = scenario.EndsWith("persistence-failure", StringComparison.Ordinal);
                     var failing = persistenceFailure || scenario is "transfer-failure" or "combine-collision" or "database-conflict";
                     var selectionFailure = scenario.EndsWith("save-failure", StringComparison.Ordinal);

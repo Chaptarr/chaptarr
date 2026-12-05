@@ -132,6 +132,8 @@ namespace Chaptarr.Core.Test.Books
             public bool UpdateStatus(PendingAuthorImport item, PendingImportStatus status, string error, long? expectedVersion = null) => throw new NotImplementedException();
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => throw new NotImplementedException();
             public void ScheduleRetry(PendingAuthorImport item, string error) => throw new NotImplementedException();
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
+
             public void Cancel(int id) => throw new NotImplementedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();

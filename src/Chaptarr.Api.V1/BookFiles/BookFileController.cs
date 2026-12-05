@@ -9,6 +9,7 @@ using Chaptarr.Http.REST;
 using Microsoft.AspNetCore.Mvc;
 using NLog;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.DecisionEngine.Specifications;
 using NzbDrone.Core.Exceptions;
@@ -250,11 +251,13 @@ namespace Chaptarr.Api.V1.BookFiles
 
             if (bookIds.Any())
             {
+                var booksById = _bookService.FindExistingBookRows(bookIds).ToDictionary(book => book.Id);
+                var authorsById = _authorService.GetExistingAuthors(booksById.Values.Select(book => book.AuthorId)).ToDictionary(author => author.Id);
                 var result = new List<BookFileResource>();
                 foreach (var bookId in bookIds)
                 {
-                    var book = _bookService.GetBook(bookId);
-                    var bookAuthor = _authorService.GetAuthor(book.AuthorId);
+                    if (!booksById.TryGetValue(bookId, out var book)) throw new ModelNotFoundException(typeof(Book), bookId);
+                    if (!authorsById.TryGetValue(book.AuthorId, out var bookAuthor)) throw new ModelNotFoundException(typeof(NzbDrone.Core.Books.Author), book.AuthorId);
                     var bookFiles = _mediaFileService.GetFilesByBook(book.Id);
                     _logger.Debug($"[BOOKFILE-API] Found {bookFiles.Count} files for bookId: {bookId} (Book: {book.Title} by {bookAuthor?.Name})");
                     result.AddRange(bookFiles.ConvertAll(f => f.ToResource(bookAuthor, _upgradableSpecification)));

@@ -64,7 +64,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 var selected = stored.Books.GetBooksByAuthor(author.Id).Single(book => book.MediaType == listedSide && book.GoodreadsWorkId == "gr:123");
                 var added = new BookAddedService(new NzbDrone.Common.Cache.CacheManager(), stored.Queue, stored.Books, stored.Logger);
                 new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
-                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books)
+                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books, stored.Pending)
                     .Handle(new AuthorScannedEvent(author));
 
                 var saved = stored.Books.GetBooksByAuthor(author.Id);
@@ -110,7 +110,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 });
                 var added = new BookAddedService(new NzbDrone.Common.Cache.CacheManager(), stored.Queue, stored.Books, stored.Logger);
                 var handler = new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
-                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books);
+                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books, stored.Pending);
 
                 handler.Handle(new AuthorScannedEvent(author));
 
@@ -161,7 +161,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 });
                 var added = new BookAddedService(new NzbDrone.Common.Cache.CacheManager(), stored.Queue, stored.Books, stored.Logger);
                 var handler = new AuthorScannedHandler(monitoring, stored.AuthorService, stored.Queue, added,
-                    stored.Events, stored.Logger, stored.Books);
+                    stored.Events, stored.Logger, stored.Books, stored.Pending);
                 stored.Calls.Clear();
 
                 handler.Handle(new AuthorScannedEvent(author));

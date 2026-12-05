@@ -214,7 +214,7 @@ namespace Chaptarr.Core.Test.Books
                 Assert.That(h.SearchTargets, Is.Empty);
                 h.Scan();
                 var handler = new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger), h.Authors, h.Queue,
-                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books);
+                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending);
                 handler.Handle(new AuthorScannedEvent(h.Authors.GetAuthor(ready.Id)));
                 Assert.That(h.Author.AddOptions?.SearchForMissingBooks, Is.True);
                 Assert.That(h.Authors.GetAuthor(ready.Id).AddOptions, Is.Null);
@@ -245,7 +245,7 @@ namespace Chaptarr.Core.Test.Books
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     var handler = new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger),
-                        h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books);
+                        h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending);
                     if (skipped)
                         handler.Handle(new AuthorScanSkippedEvent(h.Author, AuthorScanSkippedReason.NoFolderEvidence));
                     else

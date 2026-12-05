@@ -82,7 +82,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 });
                 var added = new BookAddedService(new NzbDrone.Common.Cache.CacheManager(), stored.Queue, stored.Books, stored.Logger);
                 var handler = new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
-                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books);
+                    stored.AuthorService, stored.Queue, added, stored.Events, stored.Logger, stored.Books, stored.Pending);
 
                 handler.Handle(new AuthorScannedEvent(author));
 

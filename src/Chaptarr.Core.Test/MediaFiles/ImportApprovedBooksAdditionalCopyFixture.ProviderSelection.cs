@@ -24,6 +24,7 @@ using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Profiles.Metadata;
+using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RootFolders;
 
@@ -79,15 +80,30 @@ namespace Chaptarr.Core.Test.MediaFiles
                     author.AudiobookRootFolderPath = author.EbookRootFolderPath = libraryPath;
                     author.AudiobookMetadataProfileId = author.EbookMetadataProfileId = profile.Id;
                     author.AudiobookMetadataProfile = author.EbookMetadataProfile = profile;
+                    qualityProfile.Id = 0;
+                    if (mediaType == BookMediaType.Ebook)
+                    {
+                        qualityProfile.ProfileType = ProfileType.Ebook;
+                        qualityProfile.ConvertToQualityId = null;
+                        qualityProfile.Items = new List<QualityProfileQualityItem> { new() { Allowed = true, Quality = Quality.EPUB } };
+                    }
+                    new QualityProfileRepository(database, events, null).Insert(qualityProfile);
+                    author.AudiobookQualityProfileId = qualityProfile.Id;
                     author.EbookQualityProfileId = qualityProfile.Id;
                     author.EbookQualityProfile = qualityProfile;
                     var authors = new AuthorRepository(database, events, logger);
                     authors.Insert(author);
+                    object SaveSetup(Author authorWithSetup)
+                    {
+                        authors.SetFields(authorWithSetup, saved => saved.AddOptions);
+                        return null;
+                    }
                     var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name switch
                     {
                         nameof(IAuthorService.FindByProviderId) or nameof(IAuthorService.GetAuthor) => author,
                         nameof(IAuthorService.GetExistingAuthors) or nameof(IAuthorService.GetAuthors) or nameof(IAuthorService.GetAllAuthors) => new List<Author> { author },
                         nameof(IAuthorService.UpdateAuthor) => authors.Update((Author)args[0]),
+                        nameof(IAuthorService.SetAddOptions) => SaveSetup((Author)args[0]),
                         _ => throw new AssertionException(method.Name)
                     });
                     var rootFolder = new RootFolder { Id = 1, Path = libraryPath, FolderType = FolderType.Mixed };
