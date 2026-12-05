@@ -3,9 +3,11 @@ using System.IO;
 using Chaptarr.Api.V1.PendingImport;
 using Chaptarr.Core.Test.Common;
 using Chaptarr.Http.ErrorManagement;
+using Dapper;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using NLog;
+using Npgsql;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Services;
@@ -71,6 +73,67 @@ namespace Chaptarr.Core.Test.Books
                 method.Name == nameof(IPendingAuthorImportRepository.Find) ? Row(PendingImportStatus.Failed) : throw failure);
             var service = new PendingAuthorImportService(repository, NoLocalAuthors(), null, LogManager.GetCurrentClassLogger());
             Assert.That(Assert.Throws<InvalidOperationException>(() => service.RetryNow(1)), Is.SameAs(failure));
+        }
+
+        [Test]
+        public void enqueue_primary_key_collision_propagates_without_retrying_an_unrelated_race()
+        {
+            DualDatabaseFixture.Run(true, database =>
+            {
+                var events = InterfaceProxy.Proxy<IEventAggregator>((_, _) => null);
+                var repository = new PendingAuthorImportRepository(database, events);
+                var stored = repository.Insert(Row(PendingImportStatus.Failed));
+                using var connection = database.OpenConnection();
+                connection.Execute("SELECT setval(pg_get_serial_sequence('\"PendingAuthorImport\"', 'Id'), @id, false)", new { id = stored.Id });
+                var service = new PendingAuthorImportService(repository, NoLocalAuthors(), events, LogManager.GetCurrentClassLogger());
+
+                var error = Assert.Throws<PostgresException>(() => service.EnqueueAsync("gr:9002", new MonitoringConfig { CreateAudiobook = true }, "UserInterface").GetAwaiter().GetResult());
+
+                Assert.That(error.SqlState, Is.EqualTo(PostgresErrorCodes.UniqueViolation));
+                Assert.That(error.ConstraintName, Is.Not.EqualTo("UX_PendingAuthorImport_Active"));
+                Assert.That(repository.GetActiveByProviderId("gr:9002"), Is.Null);
+                Assert.That(repository.Find(stored.Id).ProviderId, Is.EqualTo(stored.ProviderId));
+                Assert.That(connection.ExecuteScalar<int>("SELECT COUNT(*) FROM \"PendingAuthorImport\""), Is.EqualTo(1));
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void enqueue_active_provider_insert_race_still_merges_both_media_requests(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var events = InterfaceProxy.Proxy<IEventAggregator>((_, _) => null);
+                var repository = new PendingAuthorImportRepository(database, events);
+                var existing = repository.Insert(Row(PendingImportStatus.Pending));
+                var firstLookup = true;
+                var insertAttempts = 0;
+                var racing = InterfaceProxy.Proxy<IPendingAuthorImportRepository>((method, args) =>
+                {
+                    if (method.Name == nameof(IPendingAuthorImportRepository.GetActiveByProviderId))
+                    {
+                        if (firstLookup) { firstLookup = false; return null; }
+                        return repository.GetActiveByProviderId((string)args[0]);
+                    }
+                    if (method.Name == nameof(IPendingAuthorImportRepository.Insert))
+                    {
+                        insertAttempts++;
+                        return repository.Insert((PendingAuthorImport)args[0]);
+                    }
+                    return method.Invoke(repository, args);
+                });
+                var service = new PendingAuthorImportService(racing, NoLocalAuthors(), events, LogManager.GetCurrentClassLogger());
+
+                var id = service.EnqueueAsync(existing.ProviderId, new MonitoringConfig { CreateEbook = true }, "UserInterface").GetAwaiter().GetResult();
+
+                Assert.That(insertAttempts, Is.EqualTo(1), "The first lookup must miss the competing active row, producing a real unique-index error.");
+                Assert.That(id, Is.EqualTo(existing.Id));
+                var saved = repository.Find(id);
+                Assert.That(saved.AudiobookStatus, Is.EqualTo(PendingImportStatus.Pending));
+                Assert.That(saved.EbookStatus, Is.EqualTo(PendingImportStatus.Pending));
+                using var connection = database.OpenConnection();
+                Assert.That(connection.ExecuteScalar<int>("SELECT COUNT(*) FROM \"PendingAuthorImport\""), Is.EqualTo(1));
+            });
         }
 
         private static IAuthorService NoLocalAuthors() => InterfaceProxy.Proxy<IAuthorService>((method, _) =>

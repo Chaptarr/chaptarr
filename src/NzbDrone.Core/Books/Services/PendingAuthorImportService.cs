@@ -755,8 +755,7 @@ namespace NzbDrone.Core.Books.Services
         private static bool IsActiveProviderUniqueViolation(PostgresException ex)
         {
             return string.Equals(ex?.SqlState, "23505", StringComparison.Ordinal) &&
-                   (string.Equals(ex.ConstraintName, "UX_PendingAuthorImport_Active", StringComparison.OrdinalIgnoreCase) ||
-                    ex.MessageText?.Contains("PendingAuthorImport", StringComparison.OrdinalIgnoreCase) == true);
+                   string.Equals(ex.ConstraintName, "UX_PendingAuthorImport_Active", StringComparison.OrdinalIgnoreCase);
         }
 
         private bool TryMergeProviderIds(
