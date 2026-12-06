@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using NzbDrone.Common;
 using NzbDrone.Common.Extensions;
@@ -122,20 +123,21 @@ namespace Chaptarr.Core.Test.Backup
         {
             var executable = "chaptarr-probe-" + Guid.NewGuid().ToString("N");
             var path = Path.Combine(_root, executable);
-            File.WriteAllText(path, "#!/bin/sh\nsleep 30\n");
+            var marker = path + ".pid";
+            File.WriteAllText(path, "#!/bin/sh\nset -- \"$0.pid\"\n" + UnixProbeCommand + "\n");
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var previous = Environment.GetEnvironmentVariable("PATH");
             try
             {
                 Environment.SetEnvironmentVariable("PATH", _root + Path.PathSeparator + previous);
-                var timer = Stopwatch.StartNew();
                 Assert.That(() => PostgresBackup.Tool(executable, 999),
                     Throws.TypeOf<TimeoutException>().With.Message.Contains("time limit"));
-                Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(20)));
+                AssertProbeStopped(marker);
             }
             finally
             {
                 Environment.SetEnvironmentVariable("PATH", previous);
+                ReapProbeIfNeeded(marker);
             }
         }
 
@@ -178,20 +180,69 @@ namespace Chaptarr.Core.Test.Backup
             Assert.That(Directory.Exists(folders.GetBackupWorkingFolder()), Is.False);
         }
 
+        // A normal exit is observably different from being killed by the timeout
+        // or cancellation. Publish the start receipt atomically before blocking.
+        private const string UnixProbeCommand =
+            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && sleep 15 && : > \"$1.outlived\"";
+
         [TestCase(false)]
         [TestCase(true)]
         public void postgres_tool_wait_is_bounded_and_caller_cancellation_stays_cancellation(bool cancel)
         {
             using var token = new CancellationTokenSource();
-            if (cancel) token.CancelAfter(100);
+            var marker = Path.Combine(_root, "postgres-tool.pid");
             var executable = OperatingSystem.IsWindows() ? "powershell.exe" : "/bin/sh";
-            var arguments = OperatingSystem.IsWindows() ? new[] { "-NoProfile", "-Command", "Start-Sleep -Seconds 30" } : new[] { "-c", "sleep 30" };
-            var timer = Stopwatch.StartNew();
-            TestDelegate run = () => PostgresBackup.Run(executable, arguments, null, token.Token,
-                timeout: TimeSpan.FromMilliseconds(cancel ? 30000 : 100));
-            if (cancel) Assert.Catch<OperationCanceledException>(run);
-            else Assert.That(Assert.Throws<TimeoutException>(run).Message, Does.Contain(Path.GetFileNameWithoutExtension(executable)).And.Contain("time limit"));
-            Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)));
+            var arguments = OperatingSystem.IsWindows()
+                ? new[] { "-NoProfile", "-Command", "& { param($Marker) [IO.File]::WriteAllText($Marker + '.tmp', [string]$PID); [IO.File]::Move($Marker + '.tmp', $Marker); Start-Sleep -Seconds 15; [IO.File]::WriteAllText($Marker + '.outlived', '') } '" + marker.Replace("'", "''") + "'" }
+                : new[] { "-c", UnixProbeCommand, "fixture", marker };
+            var run = Task.Run(() => PostgresBackup.Run(executable, arguments, null, token.Token,
+                timeout: TimeSpan.FromSeconds(cancel ? 20 : 5)));
+            TestDelegate complete = () => run.GetAwaiter().GetResult();
+            try
+            {
+                if (cancel)
+                {
+                    Assert.That(SpinWait.SpinUntil(() => File.Exists(marker) || run.IsCompleted, TimeSpan.FromSeconds(10)), Is.True);
+                    Assert.That(run.IsCompleted, Is.False, "Wait until the child has started before cancelling.");
+                    token.Cancel();
+                    Assert.Catch<OperationCanceledException>(complete);
+                }
+                else
+                {
+                    Assert.That(Assert.Throws<TimeoutException>(complete).Message, Does.Contain(Path.GetFileNameWithoutExtension(executable)).And.Contain("time limit"));
+                }
+
+                AssertProbeStopped(marker);
+            }
+            finally
+            {
+                token.Cancel();
+                try { complete(); } catch (OperationCanceledException) { } catch (TimeoutException) { }
+                finally { ReapProbeIfNeeded(marker); }
+            }
+        }
+
+        private static void AssertProbeStopped(string marker)
+        {
+            Assert.That(File.Exists(marker), Is.True, "Timing out before the child starts is not a valid test.");
+            Assert.That(File.Exists(marker + ".outlived"), Is.False, "The client ran to natural completion instead of being killed.");
+            using var child = FindProbeProcess(marker);
+            Assert.That(child == null || child.HasExited, Is.True, "The client process must be stopped on return.");
+        }
+
+        private static void ReapProbeIfNeeded(string marker)
+        {
+            // The finite probe cleans up on its own on regression; never send a
+            // signal to a process selected from a potentially recycled PID.
+            using var child = FindProbeProcess(marker);
+            child?.WaitForExit(17_000);
+        }
+
+        private static Process FindProbeProcess(string marker)
+        {
+            if (!File.Exists(marker) || !int.TryParse(File.ReadAllText(marker), out var pid)) return null;
+            try { return Process.GetProcessById(pid); }
+            catch (ArgumentException) { return null; }
         }
     }
 }

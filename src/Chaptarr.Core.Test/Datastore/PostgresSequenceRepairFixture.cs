@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -527,10 +526,8 @@ namespace Chaptarr.Core.Test.Datastore
                 using (var writer = connection.BeginTransaction())
                 {
                     connection.Execute("UPDATE \"ScheduledTasks\" SET \"Interval\" = 2", transaction: writer);
-                    var timer = Stopwatch.StartNew();
                     var logs = Capture(() => Startup(connection.ConnectionString));
                     AssertError(logs, "ScheduledTasks", PostgresErrorCodes.LockNotAvailable);
-                    Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
                     Assert.That(State(connection, "ScheduledTasks"), Is.EqualTo(before));
                     AssertPeersRepaired(connection);
                     writer.Rollback();

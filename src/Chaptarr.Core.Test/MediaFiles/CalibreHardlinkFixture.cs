@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -350,7 +349,6 @@ namespace Chaptarr.Core.Test.MediaFiles
                     return;
                 }
 
-                var timer = Stopwatch.StartNew();
                 if (scenario is "file-symlink-single" or "file-symlink-embed-transport-failure" or "file-symlink-tracked-timeout")
                 {
                     var localization = Proxy<ILocalizationService>((_, args) =>
@@ -396,7 +394,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 if (scenario == "embed-error")
                 {
                     Assert.That(warnings.Logs, Has.Some.Contains("fixture embed failure"));
-                    Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)), "An error response must not enter the 20-second success polling loop");
+                    Assert.That(calls, Is.EqualTo(new[] { "set", "get", "embed" }), "An error response must not poll for a successful embed");
                 }
 
                 if (scenario is "missing-tracked" or "tracked-format-absent")

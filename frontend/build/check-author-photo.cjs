@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
 const { chromium } = require('playwright');
+const createRouteCapture = require('./capture-browser-route.cjs');
 const darkTheme = require('../src/Styles/Themes/dark');
 const lightTheme = require('../src/Styles/Themes/light');
 
@@ -53,8 +54,8 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
         const errors = [];
         const imageRequests = [];
         const selections = [];
-        let heldImage = null;
-        let heldLoad = null;
+        const heldImages = createRouteCapture('held author image');
+        const heldLoads = createRouteCapture('held author photo selection');
         let heldRepairLoad = null;
         let resolveHeldRepairLoad = null;
         let holdImage = false;
@@ -105,7 +106,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
               return route.fulfill({ status: repairLoadStatus, json: repairLoadResult });
             }
             if (holdLoad) {
-              heldLoad = route;
+              heldLoads.capture(route);
               return;
             }
             return route.fulfill({ json: failLoad ? { status: 'failed', errorCode: 'unavailable' } : { status: 'success', localPath: alternate.url } });
@@ -127,7 +128,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
               return route.fulfill({ status: 404, headers: { 'cache-control': 'no-store' }, body: '' });
             }
             if (holdImage) {
-              heldImage = route;
+              heldImages.capture(route);
               return;
             }
             if (process.env.CHAPTARR_PHOTO_MEDIA_ROOT) {
@@ -278,8 +279,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
 
         holdImage = true;
         await show('poster', { ...props, images: [{ ...good, url: '/MediaCover/12/slow.jpg' }] });
-        await page.waitForTimeout(100);
-        assert(heldImage);
+        const heldImage = await heldImages.next();
         assert.equal(await page.locator(`#root img[src="${placeholder}"]`).count(), 0);
         await heldImage.fulfill({ contentType: 'image/svg+xml', body: photo });
         holdImage = false;
@@ -310,8 +310,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
         await expectSource(good.url);
         await page.getByTitle('Next photo', { exact: true }).focus();
         await page.keyboard.press('Enter');
-        await page.waitForTimeout(100);
-        assert(heldLoad);
+        const heldLoad = await heldLoads.next();
         await show('poster', { ...carousel, images: [alternate, bad, good] }, false);
         const saved = page.waitForResponse((r) => r.url().endsWith('/primaryPhoto'));
         await heldLoad.fulfill({ json: { status: 'success', localPath: alternate.url } });
@@ -326,8 +325,10 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
 
         failLoad = true;
         await show('poster', carousel);
+        const failedChoice = page.waitForResponse((r) => r.url().endsWith('/loadImage'));
         await page.getByTitle('Next photo', { exact: true }).click();
-        await page.waitForTimeout(150);
+        await failedChoice;
+        await page.getByTitle('Loading image...').waitFor({ state: 'hidden' });
         await expectSource(good.url);
         failLoad = false;
 
@@ -340,14 +341,12 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
         await page.evaluate(() => localStorage.clear());
 
         holdLoad = true;
-        heldLoad = null;
         await show('poster', carousel);
         await page.getByTitle('Next photo', { exact: true }).click();
-        await page.waitForTimeout(100);
-        assert(heldLoad);
+        const removedChoice = await heldLoads.next();
         const savedCount = selections.length;
         await show('poster', { ...carousel, images: [good] }, false);
-        await heldLoad.fulfill({ json: { status: 'success', localPath: alternate.url } });
+        await removedChoice.fulfill({ json: { status: 'success', localPath: alternate.url } });
         await page.waitForTimeout(150);
         await expectSource(good.url);
         assert.equal(selections.length, savedCount, 'removed choice must not be persisted by a late response');
