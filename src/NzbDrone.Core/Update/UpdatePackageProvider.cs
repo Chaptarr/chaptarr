@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using NLog;
 using NzbDrone.Common.Cloud;
@@ -128,6 +129,10 @@ namespace NzbDrone.Core.Update
             {
                 return chaptarrEnhancements;
             }
+            if (chaptarrEnhancements.Count == 0)
+            {
+                return originalUpdates;
+            }
 
             // Server rows are the canonical changelog history. The in-binary enhancements only
             // fill the gap for the running version: when the server doesn't know it yet (manifest
@@ -173,8 +178,13 @@ namespace NzbDrone.Core.Update
                    Math.Max(left.Revision, 0) == Math.Max(right.Revision, 0);
         }
 
-        private List<UpdatePackage> GetChaptarrEnhancements(Version currentVersion)
+        internal static List<UpdatePackage> GetChaptarrEnhancements(Version currentVersion)
         {
+            if (currentVersion.Build < 0) return new List<UpdatePackage>();
+            var tag = "v" + currentVersion.ToString(3);
+            using var notes = typeof(UpdatePackageProvider).Assembly.GetManifestResourceStream($"ReleaseNotes.{tag}.json");
+            if (notes == null) return new List<UpdatePackage>();
+
             return new List<UpdatePackage>
             {
                 new UpdatePackage
@@ -182,31 +192,7 @@ namespace NzbDrone.Core.Update
                     Version = currentVersion,
                     ReleaseDate = DateTime.UtcNow,
                     Branch = "chaptarr",
-                    Changes = new UpdateChanges
-                    {
-                        New = new List<string>
-                        {
-                            "Apps connected through Chaptarr's audiobook or ebook address, like Seerr, now see books you already have as complete (100%).",
-                            "For anyone who has turned on Tag Audio Files with Metadata (Settings > Metadata, off by default): audio tags now include the series and its number, and with \"keep in sync\" they update when a book's series changes.",
-                            "Also Embed/Replace Cover Art, for the same users: when Chaptarr writes a file's tags, it also puts in the matched edition's cover, replacing different embedded art (on by default).",
-                            "Also for tag writing: tags aren't written when your files' length differs from the matched edition's by more than 5%, so the wrong book's details don't end up in your files (on by default). With Clean matched tags, M4B conversion keeps the source tags in that case.",
-                            "Retag on the author list follows the Audiobooks or Ebooks tab, and the Retag preview explains which files will be skipped and why."
-                        },
-                        Fixed = new List<string>
-                        {
-                            "Worked to improve the speed of the book list, its A-Z bar, the author list and Wanted on large libraries. The first start after updating builds new database indexes, which can take a little while on very large libraries. Thanks @elric667 (PR #169).",
-                            "On very large libraries, author and book pages load much faster when many books have no cover yet. Thanks @jordanfelle (PR #237).",
-                            "MyAnonaMouse: Chaptarr picks up MAM's renewed login cookie during its account check (#257), searches send apostrophes as written (#379), unsatisfied-slot protection counts per MAM account, saving the indexer keeps your VIP status and member class, and System > Status says when MAM's account reply can't be read. Thanks @director-mouse (PR #308), @nmbrg and @brandon-billings.",
-                            "Authors waiting on the metadata server are retried less often over time, up to every six hours, instead of every five minutes forever (#359), and cancelling an author's setup now sticks. Thanks @elric667 (PR #368).",
-                            "Author and book photos are kept when a provider fails, a refresh no longer undoes your photo choice, covers follow automatic edition changes, damaged images are refused, and an image host that can't be found is paused instead of being tried for every cover.",
-                            "If you use Calibre, a library that can't be reached is paused, waiting longer each time up to fifteen minutes, and an unusable reply from Calibre is no longer counted as saved.",
-                            "Single sign-on (OIDC) no longer loops back to the login page when Chaptarr's email rules turn an account away (missing, unverified or not allowed); the login page now says why (#340). Thanks @benane and @jtruland (PR #283).",
-                            "PostgreSQL: if your database's ID counters fell behind its records (for example after moving your data over from SQLite), Chaptarr now repairs them at startup instead of failing with duplicate-ID errors. Existing records keep their IDs. Thanks compgeek500.",
-                            "Discord and Slack book-deleted and file-deleted notifications no longer show a stray $ in the title. Thanks Freeman.",
-                            "Hardlinked imports stay shared with your download client. Chaptarr copies a file apart only when it rewrites its tags, which uses extra space for seeded files, and file dates and permissions apply to the shared file. Tags are never written through a symbolic link.",
-                            "Audio tag writes change only what differs and keep your files' own track and disc numbers, also with Scrub. The album comes from the matched edition, and so does the title for single-file books; multi-part books keep their part titles."
-                            }
-                    }
+                    Changes = JsonSerializer.Deserialize<UpdateChanges>(notes, new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 }
             };
         }

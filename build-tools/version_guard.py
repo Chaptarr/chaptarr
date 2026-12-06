@@ -244,6 +244,23 @@ def guard_release_tag(repo_root: Path, tag: str) -> None:
     print(f"Release version OK: {tag}")
 
 
+def tagged_version(tag: str) -> tuple[int, int, int]:
+    if not tag.startswith("v"):
+        fail(f"Unexpected release tag: {tag} (expected vX.Y.Z)")
+    parts = parse_semver(tag[1:], "release tag")
+    if tag != "v" + ".".join(map(str, parts)):
+        fail(f"Unexpected release tag: {tag} (expected canonical vX.Y.Z)")
+    return parts
+
+
+def promotion_order(candidate: str, latest: str) -> str:
+    version = tagged_version(candidate)
+    stable = tagged_version(latest)
+    if version < stable:
+        fail(f"Refusing to promote {candidate}: current stable {latest} is newer.")
+    return "current" if version == stable else "newer"
+
+
 def guard_monotonic(repo_root: Path, compare_ref: str, event_path: str | None, marker: str) -> None:
     current = load_worktree_snapshot(repo_root)
     previous = load_ref_snapshot(repo_root, compare_ref)

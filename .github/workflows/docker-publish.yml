@@ -1,15 +1,20 @@
 name: Docker Build and Publish
 
-# Never fires on its own. Only release.yml can call it after manual CI succeeds.
+# Only the manual Release and Promote workflows call this.
 on:
   workflow_call:
     inputs:
-      sha:
+      operation:
         required: true
         type: string
-      branch:
+      tag:
         required: true
         type: string
+      digest:
+        type: string
+    outputs:
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
     secrets:
       DOCKER_USERNAME:
         required: true
@@ -21,34 +26,32 @@ env:
   IMAGE_NAMES: robertlordhood/chaptarr chaptarr/chaptarr
 
 jobs:
-  build-and-push:
+  build:
+    if: inputs.operation == 'build' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: read
-
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
-        ref: ${{ inputs.sha }}
-        fetch-depth: 0
+        ref: ${{ github.sha }}
+
+    - name: Require the Git version tag at the source SHA
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: python3 build-tools/release_workflow.py verify-tag --tag "$RELEASE_TAG" --sha "$GITHUB_SHA"
+
+    - name: Download validated release frontend
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: release-frontend-${{ github.sha }}
+        path: ${{ runner.temp }}/release-frontend
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-
-    - name: Validate release inputs
-      shell: bash
-      run: |
-        set -euo pipefail
-        if [[ "${{ inputs.branch }}" != "develop" && "${{ inputs.branch }}" != "main" ]]; then
-          echo "Docker publication requires branch=develop or branch=main."
-          exit 1
-        fi
-
-        if [[ "$(git rev-parse HEAD)" != "${{ inputs.sha }}" ]]; then
-          echo "Checked-out commit does not match the release commit."
-          exit 1
-        fi
 
     - name: Log in to Docker Hub
       uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
@@ -57,75 +60,95 @@ jobs:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_PASSWORD }}
 
-    - name: Generate Docker tags
-      id: docker-tags
+    - name: Name the build output by digest only
+      id: exporter
       shell: bash
       run: |
-        set -euo pipefail
+        read -r -a names <<< "$IMAGE_NAMES"
+        printf 'output=type=image,"name=%s/%s,%s/%s",push-by-digest=true,name-canonical=true,push=true\n' \
+          "$REGISTRY" "${names[0]}" "$REGISTRY" "${names[1]}" >> "$GITHUB_OUTPUT"
 
-        sha="$(git rev-parse HEAD)"
-        branch="${{ inputs.branch }}"
-        version="$(python3 -c "import json; print(json.load(open('package.json', encoding='utf-8'))['version'])")"
-        release_tag="v${version}"
-
-        if [[ "$(git tag --points-at "$sha" --list "$release_tag")" != "$release_tag" ]]; then
-          echo "Release tag $release_tag does not point to $sha; refusing to publish Docker images."
-          exit 1
-        fi
-
-        tags=()
-
-        for name in ${IMAGE_NAMES}; do
-          image="${REGISTRY}/${name}"
-
-          if [[ "$branch" == "main" || "$branch" == "develop" ]]; then
-            tags+=("$image:$branch")
-          fi
-
-          if [[ "$branch" == "main" ]]; then
-            tags+=("$image:latest")
-          fi
-
-          # Exact versions only. No rolling major/minor tags: every Chaptarr release
-          # so far is 0.9.x, so a ":0.9" tag would just be a second "latest" that
-          # also tracks develop. Users pin main, develop, or an exact version.
-          while IFS= read -r tag; do
-            tags+=("$image:${tag#v}")
-          done < <(git tag --points-at "$sha" 'v*' | sort -V)
-        done
-
-        if [[ "${#tags[@]}" -eq 0 ]]; then
-          echo "No Docker tags generated for $sha; skipping publish."
-          echo "has_tags=false" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-
-        echo "has_tags=true" >> "$GITHUB_OUTPUT"
-        {
-          echo 'tags<<EOF'
-          printf '%s\n' "${tags[@]}" | sort -u
-          echo 'EOF'
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Download validated release frontend
-      if: steps.docker-tags.outputs.has_tags == 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      with:
-        name: release-frontend-${{ inputs.sha }}
-        path: ${{ runner.temp }}/release-frontend
-
-    - name: Build and push Docker image
-      if: steps.docker-tags.outputs.has_tags == 'true'
+    - name: Build and push the index without tags
+      id: image
       uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
       with:
         context: .
         build-contexts: release-frontend=${{ runner.temp }}/release-frontend
         file: ./Dockerfile.cross
         platforms: linux/amd64,linux/arm64,linux/arm/v7
-        push: true
-        tags: ${{ steps.docker-tags.outputs.tags }}
+        outputs: ${{ steps.exporter.outputs.output }}
         labels: |
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          org.opencontainers.image.revision=${{ inputs.sha }}
+          org.opencontainers.image.revision=${{ github.sha }}
         cache-from: type=gha
         cache-to: type=gha,mode=min
+
+  retag:
+    if: inputs.operation != 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Require a manual develop publication
+      shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_REF" != refs/heads/develop || "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+              ( "$OPERATION" != publish && "$OPERATION" != promote ) ]]; then
+          echo "Publishing requires the manual Release or Promote workflow on develop."
+          exit 1
+        fi
+
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        ref: ${{ github.sha }}
+
+    - name: Verify the selection is still valid
+      id: target
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        OPERATION: ${{ inputs.operation }}
+        SELECTED_VERSION: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        if [[ "$OPERATION" == publish ]]; then
+          python3 build-tools/release_workflow.py plan-release --tag "$SELECTED_VERSION" --sha "$GITHUB_SHA"
+        else
+          python3 build-tools/release_workflow.py plan-promotion --version "${SELECTED_VERSION:?Promote requires the tag selected by the resolver}"
+        fi
+
+    - name: Set up Docker Buildx
+      if: steps.target.outputs.order != 'current'
+      uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+    - name: Log in to Docker Hub
+      if: steps.target.outputs.order != 'current'
+      uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ secrets.DOCKER_USERNAME }}
+        password: ${{ secrets.DOCKER_PASSWORD }}
+
+    - name: Publish and verify tags before announcing
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        OPERATION: ${{ inputs.operation }}
+        TAG: ${{ inputs.tag }}
+        BUILT_DIGEST: ${{ inputs.digest }}
+        PROMOTE_ORDER: ${{ steps.target.outputs.order }}
+      run: |
+        set -euo pipefail
+        if [[ "$OPERATION" == publish ]]; then
+          python3 build-tools/release_workflow.py verify-tag --tag "$TAG" --sha "$GITHUB_SHA"
+          python3 build-tools/release_images.py publish --tag "$TAG" --digest "$BUILT_DIGEST"
+          python3 build-tools/release_workflow.py announce --tag "$TAG" --sha "$GITHUB_SHA"
+        elif [[ "$PROMOTE_ORDER" == current ]]; then
+          python3 build-tools/release_images.py check-stable --tag "$TAG"
+          echo "$TAG is already stable; nothing to change."
+        else
+          python3 build-tools/release_images.py promote --tag "$TAG"
+          gh release edit "$TAG" --prerelease=false --latest
+        fi

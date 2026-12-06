@@ -90,9 +90,9 @@ runs:
     shell: bash
     run: dotnet build src/NzbDrone/Chaptarr.csproj --configuration Release
 
-  - name: Check Core test runner
+  - name: Check Core test runner and release policies
     shell: bash
-    run: python3 -m unittest discover -s build-tools -p test_run_core_tests.py
+    run: python3 -B -m unittest discover -s build-tools -p 'test_*.py'
 
   - name: Build Core tests
     shell: bash
