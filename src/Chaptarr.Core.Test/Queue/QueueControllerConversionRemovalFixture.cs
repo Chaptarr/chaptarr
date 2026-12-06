@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using System.Text.Json;
 using Chaptarr.Api.V1.Queue;
@@ -344,7 +343,7 @@ namespace Chaptarr.Core.Test.Queue
                     retry.CleanupNotBefore = DateTime.UtcNow.AddSeconds(-1);
                     retryOwner.RequestJson = JsonSerializer.Serialize(retry);
                     context.Repository.Update(retryOwner);
-                    typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(context.Jobs, null);
+                    context.Jobs.RetryDiscardCleanup();
                     Assert.That(File.Exists(context.Output), Is.False);
                     Assert.That(context.Repository.FindByDownloadId(context.DownloadId), Is.Null);
                     Assert.That(context.Jobs.Enqueue(nextRequest).Status, Is.EqualTo(ConversionJobStatus.Queued), "Cleanup completion reopens new conversion admission");

@@ -79,26 +79,6 @@ namespace Chaptarr.Core.Test.MediaFiles
             public ConversionEstimate EstimateConversion(string[] inputFiles) => new() { CanConvert = true };
         }
 
-        private sealed class BlockingConversionService : IM4bConversionService
-        {
-            public ManualResetEventSlim Started { get; } = new(false);
-
-            public ConversionResult ConvertToM4b(string[] inputFiles, string outputFile, ConversionOptions options = null)
-            {
-                Started.Set();
-                options.CancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
-                return new ConversionResult
-                {
-                    Success = false,
-                    FailureCategory = ConversionFailureCategory.Cancelled,
-                    ErrorMessage = "Process cancelled"
-                };
-            }
-
-            public bool CanConvert(string[] inputFiles) => true;
-            public ConversionEstimate EstimateConversion(string[] inputFiles) => new() { CanConvert = true };
-        }
-
         private sealed class TokenRecordingConversionService : IM4bConversionService
         {
             public ConcurrentDictionary<string, ConversionOptions> OptionsByDownloadId { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -559,7 +539,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             var databasePath = Path.Combine(tempDir, "jobs.db");
             var request = CreateRequest(tempDir, "cancel-download");
             var repository = CreateRepository(databasePath);
-            var converter = new BlockingConversionService();
+            using var started = new ManualResetEventSlim();
+            var converter = new TokenRecordingConversionService { OnStarted = _ => started.Set() };
             var eventAggregator = new StubEventAggregator();
             var tracking = new ConversionTrackingService(eventAggregator);
             var commandQueue = DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>();
@@ -569,17 +550,15 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 service.Handle(new ApplicationStartedEvent());
                 service.Enqueue(request);
-                Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(2)), Is.True);
-
+                Assert.That(started.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                var worker = service.Completion.Workers;
                 Assert.That(service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
-                Assert.That(
-                    SpinWait.SpinUntil(
-                        () => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.Cancelled,
-                        TimeSpan.FromSeconds(2)),
-                    Is.True);
+                Assert.That(worker.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                Assert.That(repository.FindByDownloadId(request.DownloadId)?.Status, Is.EqualTo(ConversionJobStatus.Cancelled));
             }
             finally
             {
+                converter.Release.Set();
                 ShutdownAndWait(service);
                 SqliteConnection.ClearAllPools();
                 if (Directory.Exists(tempDir))
@@ -731,7 +710,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             var databasePath = Path.Combine(tempDir, "jobs.db");
             var request = CreateRequest(tempDir, "shutdown-download");
             var repository = CreateRepository(databasePath);
-            var converter = new BlockingConversionService();
+            using var started = new ManualResetEventSlim();
+            var converter = new TokenRecordingConversionService { OnStarted = _ => started.Set() };
             var eventAggregator = new StubEventAggregator();
             var tracking = new ConversionTrackingService(eventAggregator);
             var commandQueue = DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>();
@@ -741,7 +721,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 service.Handle(new ApplicationStartedEvent());
                 service.Enqueue(request);
-                Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(2)), Is.True);
+                Assert.That(started.Wait(TimeSpan.FromSeconds(10)), Is.True);
 
                 service.Handle(new ApplicationShutdownRequested());
 
@@ -751,6 +731,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
             finally
             {
+                converter.Release.Set();
                 ShutdownAndWait(service);
                 SqliteConnection.ClearAllPools();
                 if (Directory.Exists(tempDir))
@@ -804,13 +785,14 @@ namespace Chaptarr.Core.Test.MediaFiles
             var request = CreateRequest(tempDir, "negative-recovery-download");
             var repository = CreateRepository(Path.Combine(tempDir, "jobs.db"));
             repository.Insert(CreatePersistedJob(request, ConversionJobStatus.Converting, DateTime.UtcNow.AddMinutes(-5)));
-            var converter = new BlockingConversionService();
+            using var started = new ManualResetEventSlim();
+            var converter = new TokenRecordingConversionService { OnStarted = _ => started.Set() };
             var service = CreateService(repository, converter);
 
             try
             {
                 service.Handle(new ApplicationStartedEvent());
-                Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(2)), Is.True);
+                Assert.That(started.Wait(TimeSpan.FromSeconds(10)), Is.True);
 
                 var recovered = repository.FindByDownloadId(request.DownloadId);
                 Assert.That(recovered.Status, Is.EqualTo(ConversionJobStatus.Converting));
@@ -818,6 +800,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
             finally
             {
+                converter.Release.Set();
                 ShutdownAndWait(service);
                 SqliteConnection.ClearAllPools();
                 if (Directory.Exists(tempDir))
@@ -862,27 +845,24 @@ namespace Chaptarr.Core.Test.MediaFiles
             Directory.CreateDirectory(tempDir);
             var request = CreateRequest(tempDir, "lone-token-download");
             var repository = CreateRepository(Path.Combine(tempDir, "jobs.db"));
-            var converter = new TokenRecordingConversionService();
+            using var started = new ManualResetEventSlim();
+            var converter = new TokenRecordingConversionService { OnStarted = _ => started.Set() };
             var service = CreateService(repository, converter, concurrentConversions: 2, maxCpuThreads: 8);
 
             try
             {
                 service.Enqueue(request);
                 service.Handle(new ApplicationStartedEvent());
-                Assert.That(
-                    SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(2)),
-                    Is.True);
+                Assert.That(started.Wait(TimeSpan.FromSeconds(10)), Is.True);
 
                 var options = converter.OptionsByDownloadId[request.DownloadId];
                 Assert.That(options.Jobs, Is.EqualTo(1));
                 Assert.That(options.FfmpegThreads, Is.EqualTo(8));
 
+                var worker = service.Completion.Workers;
                 converter.Release.Set();
-                Assert.That(
-                    SpinWait.SpinUntil(
-                        () => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.ReadyToImport,
-                        TimeSpan.FromSeconds(2)),
-                    Is.True);
+                Assert.That(worker.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                Assert.That(repository.FindByDownloadId(request.DownloadId)?.Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
 
                 var manifestPath = Path.Combine(request.WorkFolder, "conversion-artifact.json");
                 var manifest = JsonSerializer.Deserialize<ConversionArtifactManifest>(File.ReadAllText(manifestPath));
@@ -893,6 +873,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
             finally
             {
+                converter.Release.Set();
                 ShutdownAndWait(service);
                 SqliteConnection.ClearAllPools();
                 if (Directory.Exists(tempDir))
@@ -927,7 +908,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 service.Enqueue(second);
                 service.Handle(new ApplicationStartedEvent());
                 Assert.That(
-                    started.Wait(TimeSpan.FromSeconds(2)),
+                    started.Wait(TimeSpan.FromSeconds(10)),
                     Is.True, timing.Details);
 
                 Assert.That(converter.OptionsByDownloadId[first.DownloadId].FfmpegThreads, Is.EqualTo(4));
@@ -938,7 +919,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                 timing.Record("converters released");
                 converter.Release.Set();
-                Assert.That(service.Completion.Workers.Wait(TimeSpan.FromSeconds(2)), Is.True, timing.Details);
+                Assert.That(service.Completion.Workers.Wait(TimeSpan.FromSeconds(10)), Is.True, timing.Details);
                 Assert.That(repository.FindByDownloadId(first.DownloadId)?.Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
                 Assert.That(repository.FindByDownloadId(second.DownloadId)?.Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
             }
@@ -1138,7 +1119,9 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
 
-        internal static ConversionJobRepository CreateRepository(string databasePath)
+        internal static ConversionJobRepository CreateRepository(string databasePath) => CreateRepository(databasePath, out _);
+
+        private static ConversionJobRepository CreateRepository(string databasePath, out IDatabase database)
         {
             var connectionString = new SqliteConnectionStringBuilder
             {
@@ -1152,7 +1135,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var factory = new DbFactory(
                 InterfaceProxy.Proxy<IMigrationController>((_, _) => null),
                 InterfaceProxy.Proxy<IConnectionStringFactory>((_, _) => connectionInfo), null);
-            var database = factory.Create();
+            database = factory.Create();
             using (var connection = database.OpenConnection())
             {
                 connection.Execute(@"

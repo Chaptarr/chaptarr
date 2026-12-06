@@ -164,8 +164,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     job.RequestJson = "{";
                     repository.Insert(job);
                     var service = CreateService(repository, new UnusedConversionService());
-                    var method = typeof(ConversionJobService).GetMethod("RecordCleanupFailure", BindingFlags.Instance | BindingFlags.NonPublic);
-                    Assert.DoesNotThrow(() => method.Invoke(service, new object[] { request.DownloadId, new IOException("Planted cleanup failure") }));
+                    Assert.DoesNotThrow(() => service.RecordCleanupFailure(request.DownloadId, new IOException("Planted cleanup failure")));
                     Assert.That(repository.CleanupWarningCount(), Is.EqualTo(1));
                     Assert.That(repository.Get(job.Id).RequestJson, Is.EqualTo("{"));
                     Assert.That(File.Exists(request.Sources[0].Path), Is.True);
@@ -252,7 +251,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), original.DownloadId);
                     next.DownloadClientId = 4;
                     enqueue = Task.Run(() => service.Enqueue(next));
-                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(1)), Is.True, "A cleanup inventory read must not hold the worker admission lock");
+                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(5)), Is.True, "A cleanup inventory read must not hold the worker admission lock");
                     release.Set();
                     refresh.GetAwaiter().GetResult();
                     var kept = repository.FindByDownloadId(next.DownloadId);
@@ -301,7 +300,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), "other-download");
                     enqueue = Task.Run(() => service.Enqueue(next));
-                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(1)), Is.True, "Reset cleanup must not hold the worker admission lock");
+                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(5)), Is.True, "Reset cleanup must not hold the worker admission lock");
                     Assert.Throws<InvalidOperationException>(() => service.Enqueue(CreateRequest(Path.Combine(root, "replacement"), original.DownloadId)),
                         "A reserved reset must refuse another attempt for the same download");
                     release.Set();

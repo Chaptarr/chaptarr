@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
@@ -63,7 +62,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         new UnusedConversionService(), new ConversionTrackingService(new StubEventAggregator()),
                         InterfaceProxy.Proxy<IManageCommandQueue>((_, _) => null), CreateConfig(), LogManager.GetCurrentClassLogger());
 
-                    typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.ReviewCleanupAttention();
 
                     Assert.That(repository.FindByDownloadId(request.DownloadId), Is.Null);
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
@@ -145,7 +144,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         return new List<RootFolder> { new() { Path = directory } };
                     }), null, null, null, LogManager.GetCurrentClassLogger());
                     var service = CreateService(repository, new UnusedConversionService(), roots: roots, disk: TestCleanupDisk(() => probes++));
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(repository.All(), Is.Empty);
                     Assert.That(reads, Is.EqualTo(1));
                     Assert.That(probes, Is.EqualTo(2), "One FolderExists and one FolderEmpty check serve every row under this root");
@@ -180,7 +179,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         InterfaceProxy.Proxy<IManageCommandQueue>((_, _) => null), CreateConfig(), LogManager.GetCurrentClassLogger());
                     Directory.Move(root, Path.Combine(directory, "offline"));
                     Directory.CreateDirectory(root);
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     var kept = repository.FindByDownloadId(request.DownloadId);
                     Assert.That(kept, Is.Not.Null);
                     var saved = System.Text.Json.JsonSerializer.Deserialize<ConversionJobRequest>(kept.RequestJson);
@@ -190,7 +189,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Directory.Delete(root);
                     Directory.Move(Path.Combine(directory, "offline"), root);
                     MakeCleanupDue(repository, request.DownloadId);
-                    typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.RetryDiscardCleanup();
                     Assert.That(repository.FindByDownloadId(request.DownloadId), Is.Null);
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
                     Assert.That(File.ReadAllText(library), Is.EqualTo("committed recording"));

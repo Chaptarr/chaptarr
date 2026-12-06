@@ -4,7 +4,6 @@ using System.Data;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using Chaptarr.Core.Test.Common;
 using Chaptarr.Core.Test.Download;
@@ -727,7 +726,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(incompleteImports, Is.Zero);
                 Assert.That(conversionFailures, Is.Zero);
                 Assert.That(histories.GetByBook(included.Id, EntityHistoryEventType.BookFileImported), Has.Count.EqualTo(1));
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(jobs, null);
+                jobs.Reconcile();
                 subject.Import(tracked);
                 Assert.That(converter.ConvertCalls, Is.EqualTo(1));
                 Assert.That(fileRows.GetFilesByBook(included.Id), Has.Count.EqualTo(1));

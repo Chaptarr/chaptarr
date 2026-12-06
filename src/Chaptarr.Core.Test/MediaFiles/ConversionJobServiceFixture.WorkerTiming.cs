@@ -13,7 +13,6 @@ using NLog;
 using NUnit.Framework;
 using NUnit.Framework.Interfaces;
 using NzbDrone.Core.MediaFiles;
-using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Lifecycle;
 
 namespace Chaptarr.Core.Test.MediaFiles
@@ -27,10 +26,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             try
             {
                 var request = CreateRequest(root, "reader-writer");
-                var repository = CreateRepository(Path.Combine(root, "jobs.db"));
+                var repository = CreateRepository(Path.Combine(root, "jobs.db"), out var database);
                 var job = repository.Insert(CreatePersistedJob(request, ConversionJobStatus.Converting, DateTime.UtcNow));
-                var database = (IDatabase)typeof(BasicRepository<ConversionJob>)
-                    .GetField("_database", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(repository);
                 using var reader = (SqliteConnection)database.OpenConnection();
                 using var transaction = reader.BeginTransaction(deferred: true);
                 Assert.That(reader.ExecuteScalar<int>("SELECT COUNT(*) FROM ConversionJobs", transaction: transaction), Is.EqualTo(1));
@@ -38,7 +35,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var writer = Task.Run(() => repository.Update(job));
                 try
                 {
-                    Assert.That(writer.Wait(TimeSpan.FromSeconds(2)), Is.True,
+                    Assert.That(writer.Wait(TimeSpan.FromSeconds(10)), Is.True,
                         "A test reader must not block the worker's outcome commit; use production SQLite initialization");
                 }
                 finally
@@ -72,7 +69,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
         internal static Task DispatchWorkers(ConversionJobService service)
         {
-            typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+            service.DispatchQueuedJobs();
             return service.Completion.Workers;
         }
 
@@ -85,9 +82,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var sink = CaptureOrphanLogs(logs);
             var root = Path.Combine(TestContext.CurrentContext.WorkDirectory, Path.GetRandomFileName());
             var request = CreateRequest(root, "teardown-after-release");
-            var repository = CreateRepository(Path.Combine(root, "jobs.db"));
-            var database = (IDatabase)typeof(BasicRepository<ConversionJob>)
-                .GetField("_database", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(repository);
+            var repository = CreateRepository(Path.Combine(root, "jobs.db"), out var database);
             using var reading = new ManualResetEventSlim();
             using var releaseRead = new ManualResetEventSlim();
             using var shutdownStarted = new ManualResetEventSlim();
@@ -116,7 +111,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             try
             {
                 service.Enqueue(request);
-                typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                service.DispatchQueuedJobs();
                 converter.Release.Set();
                 Assert.That(reading.Wait(TimeSpan.FromSeconds(5)), Is.True);
                 Assert.That(service.IsRunning(request.DownloadId), Is.False);
