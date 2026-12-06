@@ -41,8 +41,16 @@ jobs:
         python3 build-tools/version_guard.py release-tag --tag "$tag"
         python3 build-tools/release_workflow.py plan-release --tag "$tag" --sha "$GITHUB_SHA"
 
-  validate:
+  audit:
     needs: preflight
+    uses: ./.github/workflows/nuget-audit.yml
+    with:
+      release-audit: true
+    permissions:
+      contents: read
+
+  validate:
+    needs: audit
     uses: ./.github/workflows/build.yml
     with:
       release-frontend: true
