@@ -363,6 +363,9 @@ def main():
         signal.signal(sig, lambda *_: cancelled.set())
     scratch_parent = repo / "_temp"
     scratch_parent.mkdir(exist_ok=True)
+    workspace_parent = scratch_parent if os.name == "nt" else None
+    if workspace_parent is not None:
+        print(f"Windows test work and temporary files: {workspace_parent.resolve()}", flush=True)
     started = time.monotonic()
     postgres_required = os.environ.get("CHAPTARR_REQUIRE_POSTGRES", "").lower() == "true"
     if postgres_required and not os.environ.get("CHAPTARR_TEST_POSTGRES_CONNECTION_STRING"):
@@ -371,7 +374,7 @@ def main():
                "postgresRequired": postgres_required}
     with tempfile.TemporaryDirectory(prefix="core-test-shards-", dir=scratch_parent) as scratch:
         scratch = Path(scratch)
-        with tempfile.TemporaryDirectory(prefix="discovery-", dir=scratch) as directory, tempfile.TemporaryDirectory(prefix="chaptarr-test-discovery-") as workspace:
+        with tempfile.TemporaryDirectory(prefix="discovery-", dir=scratch) as directory, tempfile.TemporaryDirectory(prefix="chaptarr-test-discovery-", dir=workspace_parent) as workspace:
             dll, work, environment = isolated_runtime(assembly, Path(directory), Path(workspace))
             configuration = output / "discovery.runsettings"
             settings(configuration, work, discovery=True)
@@ -406,7 +409,7 @@ def main():
             summary["partition"] = args.partition
 
         def execute(index, group):
-            with tempfile.TemporaryDirectory(prefix=f"shard-{index}-", dir=scratch) as directory, tempfile.TemporaryDirectory(prefix="chaptarr-test-work-") as workspace:
+            with tempfile.TemporaryDirectory(prefix=f"shard-{index}-", dir=scratch) as directory, tempfile.TemporaryDirectory(prefix="chaptarr-test-work-", dir=workspace_parent) as workspace:
                 dll, work, environment = isolated_runtime(assembly, Path(directory), Path(workspace))
                 shard_output = output / f"shard-{index}"
                 shard_output.mkdir()
