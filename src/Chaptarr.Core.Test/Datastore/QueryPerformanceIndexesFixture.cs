@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Chaptarr.Core.Test.Common;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using NLog;
@@ -53,8 +54,7 @@ namespace Chaptarr.Core.Test.Datastore
                 Pooling = false
             }.ToString();
 
-            new MigrationController(LogManager.GetLogger(nameof(QueryPerformanceIndexesFixture)), null)
-                .Migrate(_connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(_databasePath);
 
             using var connection = Open();
             connection.Execute(@"

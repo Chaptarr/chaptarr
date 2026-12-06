@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -279,8 +280,7 @@ namespace Chaptarr.Core.Test.DecisionEngine
                 Pooling = false
             }.ConnectionString;
 
-            new MigrationController(LogManager.GetLogger(nameof(MatchBenchReleaseReplayCliFixture)), null)
-                .Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(databasePath);
 
             var authorName = "James Hunt";
             var authorCleanName = NzbDrone.Core.Parser.Parser.CleanAuthorName(authorName);
