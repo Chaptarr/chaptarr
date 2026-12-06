@@ -140,10 +140,10 @@ def partition(fixtures, workers, timings=None):
 
 
 def verify_coverage(fixtures, results, baseline=None):
-    expected = collections.Counter((case["fixture"], case["name"]) for value in fixtures.values() for case in value["cases"])
-    explicit = collections.Counter((case["fixture"], case["name"]) for value in fixtures.values()
-                                   for case in value["cases"] if case["state"] == "Explicit")
-    actual = collections.Counter((case["fixture"], case["name"]) for case in results)
+    expected = case_counts(case for value in fixtures.values() for case in value["cases"])
+    explicit = case_counts(case for value in fixtures.values()
+                           for case in value["cases"] if case["state"] == "Explicit")
+    actual = case_counts(results)
     missing, extra = expected - actual, actual - expected
     # The adapter omits Explicit tests from a filtered run; it must never execute them.
     if missing - explicit or extra:
@@ -151,8 +151,8 @@ def verify_coverage(fixtures, results, baseline=None):
     if any(case["outcome"] == "Passed" and (case["fixture"], case["name"]) in explicit for case in results):
         raise ValueError("An explicit test ran during the full suite")
     if baseline is not None:
-        old_passes = collections.Counter((case["fixture"], case["name"]) for case in baseline if case["outcome"] == "Passed")
-        passes = collections.Counter((case["fixture"], case["name"]) for case in results if case["outcome"] == "Passed")
+        old_passes = case_counts(case for case in baseline if case["outcome"] == "Passed")
+        passes = case_counts(case for case in results if case["outcome"] == "Passed")
         if old_passes - passes:
             raise ValueError(f"Previously passing cases did not pass: {list((old_passes - passes).items())[:10]}")
     return {"discovered": sum(expected.values()), "reported": len(results),
@@ -259,6 +259,12 @@ def write_report(output, fixtures, results, baseline, summary):
         summary["coverageError"] = str(error)
     write_json(output / "summary.json", summary)
     write_json(output / "case-results.json", results)
+    passed = case_counts(case for case in results if case["outcome"] == "Passed")
+    expected = case_counts(case for fixture in fixtures.values() for case in fixture["cases"] if case["state"] != "Explicit")
+    write_json(output / "case-coverage.json", {
+        "passed": [[*key, count] for key, count in sorted(passed.items())],
+        "missing": [[*key, count] for key, count in sorted((expected - passed).items())],
+    })
     measured = collections.defaultdict(float)
     for case in results:
         measured[fixture_name(case["fixture"])] += case["seconds"]
@@ -309,6 +315,39 @@ def collect_partitions(paths, output, baseline=None):
     return write_report(output, fixtures, results, baseline, summary)
 
 
+def case_counts(cases):
+    # Do not collapse the fixture's parameters, e.g. (True) for PostgreSQL.
+    return collections.Counter((case["fixture"], case["name"]) for case in cases)
+
+
+def verify_lane_union(paths, output):
+    started = time.monotonic()
+    expected, passed = collections.Counter(), collections.Counter()
+    rows = 0
+    summary = {"lanes": [str(path) for path in paths]}
+    try:
+        for path in paths:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            lane_passed = collections.Counter({(fixture, name): count for fixture, name, count in report["passed"]})
+            lane_missing = collections.Counter({(fixture, name): count for fixture, name, count in report["missing"]})
+            lane_expected = lane_passed + lane_missing
+            if not lane_expected:
+                raise ValueError(f"No cases reported by {path}")
+            rows += lane_expected.total()
+            expected |= lane_expected
+            passed |= lane_passed
+        missing = expected - passed
+        if missing:
+            raise ValueError("Core cases that passed in no CI lane:\n" +
+                             "\n".join(f"  {fixture}.{name} (missing {count})" for (fixture, name), count in sorted(missing.items())))
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        summary["coverageError"] = str(error)
+    summary.update(caseRows=rows, uniqueCases=expected.total(), seconds=time.monotonic() - started)
+    write_json(output / "lane-coverage.json", summary)
+    print(json.dumps(summary, indent=2))
+    return int("coverageError" in summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assembly", type=Path, default=Path("_tests/net10.0/Chaptarr.Core.Test.dll"))
@@ -323,7 +362,13 @@ def main():
     distribution = parser.add_mutually_exclusive_group()
     distribution.add_argument("--partition", type=partition_arg, help="Run one zero-based INDEX/COUNT share of the worker groups")
     distribution.add_argument("--collect-partitions", type=Path, nargs="+", help="Verify and combine all partition reports in order")
+    distribution.add_argument("--verify-lanes", type=Path, nargs=4, help="Verify union of Linux, macOS, Windows and PostgreSQL case coverage")
     args = parser.parse_args()
+    if args.verify_lanes:
+        if args.fixture or args.uses is not None or args.baseline:
+            parser.error("Lane coverage requires full reports, not fixture selectors or a baseline")
+        args.results.mkdir(parents=True, exist_ok=True)
+        return verify_lane_union(args.verify_lanes, args.results)
     if args.collect_partitions:
         if args.fixture or args.uses is not None:
             parser.error("Partition collection verifies the whole shared plan and does not accept fixture selectors")

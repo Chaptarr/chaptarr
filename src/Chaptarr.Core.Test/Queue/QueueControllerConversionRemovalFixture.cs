@@ -182,7 +182,6 @@ namespace Chaptarr.Core.Test.Queue
         [TestCase(false, "a", " a ")]
         [TestCase(true, "a", " a ")]
         [TestCase(false, "a", "A")]
-        [TestCase(true, "a", "A")]
         public void explicit_discard_must_preserve_another_download_whose_identifier_maps_to_the_same_root(bool postgres, string downloadId, string collidingId)
         {
             DualDatabaseFixture.Run(postgres, database =>

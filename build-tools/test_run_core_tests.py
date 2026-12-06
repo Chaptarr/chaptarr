@@ -20,6 +20,23 @@ def fixture(name, count=1, serial=False, state="Runnable"):
 
 
 class CoreRunnerTests(unittest.TestCase):
+    def test_lane_union_never_hides_a_skipped_postgres_fixture_variant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lanes = [root / f"{i}.json" for i in range(4)]
+            sqlite = ["Test.AuthorFixture(False)", "test_0", 1]
+            postgres = ["Test.AuthorFixture(True)", "test_0", 1]
+            for lane in lanes:
+                runner.write_json(lane, {"passed": [sqlite], "missing": [postgres]})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.verify_lane_union(lanes, root), 1)
+                summary = json.loads((root / "lane-coverage.json").read_text())
+                self.assertIn("Test.AuthorFixture(True).test_0", summary["coverageError"])
+                runner.write_json(lanes[-1], {"passed": [sqlite, postgres], "missing": []})
+                self.assertEqual(runner.verify_lane_union(lanes, root), 0)
+                lanes[1].unlink()
+                self.assertEqual(runner.verify_lane_union(lanes, root), 1)
+
     def test_symbol_selector_includes_helper_consumers_and_partials(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

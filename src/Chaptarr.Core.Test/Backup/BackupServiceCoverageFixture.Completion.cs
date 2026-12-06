@@ -325,6 +325,7 @@ namespace Chaptarr.Core.Test.Backup
         }
 
         [Test]
+        [Explicit("Launched by the parent backup-ownership test")]
         public void child_process_backup_ownership_probe()
         {
             var folder = Environment.GetEnvironmentVariable(BackupLockFolderVariable);

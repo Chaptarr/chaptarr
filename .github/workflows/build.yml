@@ -348,6 +348,14 @@ jobs:
         retention-days: 7
         if-no-files-found: warn
 
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-linux-core
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
+
   build-linux:
     name: build (ubuntu-latest)
     needs: [linux-core, frontend]
@@ -410,6 +418,14 @@ jobs:
         path: ./publish/
         retention-days: 7
         if-no-files-found: error
+
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-build-macos
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
 
   compile-windows:
     runs-on: windows-latest
@@ -510,6 +526,14 @@ jobs:
         path: ./publish/
         retention-days: 7
         if-no-files-found: error
+
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-build-windows
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
 
   postgres-core:
     needs: compile-linux
@@ -618,7 +642,7 @@ jobs:
         echo "PostgreSQL migrations smoke test passed."
 
   postgres-migrations:
-    needs: postgres-core
+    needs: [postgres-core, linux-core, build-macos, build-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -646,3 +670,34 @@ jobs:
       env:
         WORKER_RESULT: ${{ needs.postgres-core.result }}
       run: test "$WORKER_RESULT" = success
+
+    - name: Download Linux, macOS and Windows case coverage
+      # A failed producer already fails its own required check. Don't turn it
+      # into an unrelated missing-report failure here; healthy reports remain required.
+      if: >-
+        needs.linux-core.result == 'success' &&
+        needs.build-macos.result == 'success' &&
+        needs.build-windows.result == 'success'
+      id: lane_reports
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        pattern: case-coverage-*
+        path: lane-coverage
+
+    - name: Require every non-explicit Core test to pass in at least one lane
+      if: steps.lane_reports.outcome == 'success'
+      id: case_union
+      run: >-
+        python3 build-tools/run-core-tests.py --results TestResults/lane-coverage --verify-lanes
+        lane-coverage/case-coverage-linux-core/case-coverage.json
+        lane-coverage/case-coverage-build-macos/case-coverage.json
+        lane-coverage/case-coverage-build-windows/case-coverage.json
+        TestResults/postgres/case-coverage.json
+
+    - name: Upload lane coverage summary
+      if: ${{ !cancelled() && (steps.case_union.outcome == 'success' || steps.case_union.outcome == 'failure') }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-test-lane-coverage
+        path: TestResults/lane-coverage/lane-coverage.json
+        retention-days: 30
