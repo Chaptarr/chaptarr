@@ -82,6 +82,8 @@ namespace Chaptarr.Api.V1.Books
         private DateTime? _releaseDate;
         internal bool ReleaseDateSpecified { get; private set; }
         public DateTime Added { get; set; }
+        [SwaggerSchema("UTC timestamp of the most recent indexer search for this book; submitted changes are ignored.", ReadOnly = true)]
+        public DateTime? LastSearchTime { get; set; }
         public int PageCount { get; set; }
         public List<string> Genres { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -282,6 +284,7 @@ namespace Chaptarr.Api.V1.Books
                     : (model.Ratings ?? new Ratings()),
                 ReleaseDate = selectedEdition?.ReleaseDate ?? model.ReleaseDate,
                 Added = model.Added,
+                LastSearchTime = model.LastSearchTime,
                 // Don't show page count for audiobooks
                 PageCount = model.MediaType == BookMediaType.Audiobook
                     ? 0
