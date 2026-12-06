@@ -1,6 +1,7 @@
 {
   "new": [
     "Apps connected through Chaptarr's audiobook or ebook address, like Seerr, now see books you already have as complete (100%).",
+    "Author pages now show when the metadata server last changed the author data saved in Chaptarr.",
     "For anyone who has turned on Tag Audio Files with Metadata (Settings > Metadata, off by default): audio tags now include the series and its number, and with \"keep in sync\" they update when a book's series changes.",
     "Also Embed/Replace Cover Art, for the same users: when Chaptarr writes a file's tags, it also puts in the matched edition's cover, replacing different embedded art (on by default).",
     "Also for tag writing: tags aren't written when your files' length differs from the matched edition's by more than 5%, so the wrong book's details don't end up in your files (on by default). With Clean matched tags, M4B conversion keeps the source tags in that case.",

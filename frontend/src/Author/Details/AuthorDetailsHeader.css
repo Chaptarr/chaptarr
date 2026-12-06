@@ -86,9 +86,16 @@
 }
 
 .details {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
   margin-bottom: 8px;
   font-weight: 300;
   font-size: 20px;
+}
+
+.metadataDate {
+  font-size: $defaultFontSize;
 }
 
 .detailsLabel {

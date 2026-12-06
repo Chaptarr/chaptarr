@@ -1213,6 +1213,7 @@
   "Member": "Member",
   "Message": "Message",
   "Metadata": "Metadata",
+  "MetadataLastChanged": "Metadata last changed: {date}",
   "MetadataProfile": "Metadata Profile",
   "Mixed": "Mixed",
   "MetadataProfileIdHelpText": "Metadata Profile list items should be added with",
