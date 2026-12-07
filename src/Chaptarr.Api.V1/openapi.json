@@ -16163,6 +16163,13 @@
             "type": "string",
             "format": "date-time"
           },
+          "lastSearchTime": {
+            "type": "string",
+            "description": "UTC timestamp of the most recent indexer search for this book; submitted changes are ignored.",
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true
+          },
           "pageCount": {
             "type": "integer",
             "format": "int32"

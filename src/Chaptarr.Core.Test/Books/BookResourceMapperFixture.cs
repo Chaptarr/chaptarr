@@ -295,6 +295,23 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [Test]
+        public void should_map_book_last_search_time_to_resource()
+        {
+            var lastSearchTime = new DateTime(2026, 12, 4, 12, 0, 0, DateTimeKind.Utc);
+            var book = new Book
+            {
+                Title = "Test",
+                LastSearchTime = lastSearchTime,
+                Author = new Author(),
+                Editions = new List<Edition>()
+            };
+
+            var resource = book.ToResource();
+
+            Assert.That(resource.LastSearchTime, Is.EqualTo(lastSearchTime));
+        }
+
+        [Test]
         public void should_round_trip_goodreads_search_edition_identity_on_native_surface()
         {
             var book = new Book
