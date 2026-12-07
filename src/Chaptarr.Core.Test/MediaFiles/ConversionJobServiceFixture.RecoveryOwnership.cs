@@ -78,7 +78,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Interlocked.CompareExchange(ref paused, 1, 0) == 0)
                     {
                         released.Set();
-                        if (!proceed.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Post-release settlement was not released");
+                        proceed.Wait();
                     }
                 }
                 var proxy = InterfaceProxy.Proxy<IConversionJobRepository>((method, args) =>
@@ -112,6 +112,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     outcomeRetryDelay: TimeSpan.FromMilliseconds(10));
                 Task completion = null;
                 ConversionJob replacement = null;
+                Task changeAttempt = null;
                 try
                 {
                     service.Enqueue(request);
@@ -127,14 +128,18 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(released.Wait(TestDeadline.Watchdog), Is.True);
                     if (change is "replacement" or "removed")
                     {
-                        service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
-                        if (change == "replacement")
+                        changeAttempt = Task.Run(() =>
                         {
-                            var next = CreateRequest(Path.Combine(scope.Root, "next"), request.DownloadId);
-                            next.BookId = request.BookId;
-                            next.Sources = request.Sources;
-                            replacement = service.Enqueue(next);
-                        }
+                            service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
+                            if (change == "replacement")
+                            {
+                                var next = CreateRequest(Path.Combine(scope.Root, "next"), request.DownloadId);
+                                next.BookId = request.BookId;
+                                next.Sources = request.Sources;
+                                replacement = service.Enqueue(next);
+                            }
+                        });
+                        Assert.That(changeAttempt.Wait(TestDeadline.Watchdog), Is.True, "Paused settlement must not block removal or replacement");
                     }
                     Volatile.Write(ref committed, 1);
                     proceed.Set();
@@ -163,6 +168,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     converter.Release.Set();
                     proceed.Set();
+                    changeAttempt?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
                     completion?.Wait(TestDeadline.Watchdog);
                 }
@@ -383,7 +389,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Interlocked.CompareExchange(ref paused, 1, 0) == 0)
                     {
                         metadataRead.Set();
-                        if (!releaseMetadata.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Cleanup metadata read was not released");
+                        releaseMetadata.Wait();
                     }
                     // Keep the completed row inspectable without proceeding into filesystem cleanup.
                     if (method.Name == nameof(IConversionJobRepository.Update) && args[0] is ConversionJob { Status: ConversionJobStatus.Completed })
@@ -604,7 +610,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         !service.IsRunning("same-download") && Interlocked.CompareExchange(ref planted, 1, 0) == 0)
                     {
                         finalizationRead.Set();
-                        if (!allowRetry.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Replacement worker was not admitted");
+                        allowRetry.Wait();
                         throw new SqliteException("Injected read failure after worker ownership was released", 1);
                     }
                     return method.Invoke(emptyMedia, args);
@@ -615,6 +621,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     outcomeRetryDelay: TimeSpan.FromMilliseconds(10));
 
                 Task oldCompletion = null;
+                Task startReplacement = null;
                 try
                 {
                     var first = CreateRequest(scope.Root, "same-download");
@@ -625,11 +632,15 @@ namespace Chaptarr.Core.Test.MediaFiles
                     converter.Release.Set();
                     Assert.That(finalizationRead.Wait(TestDeadline.Watchdog), Is.True);
                     converter.Release.Reset();
-                    service.Reset(first.DownloadId, repository.FindByDownloadId(first.DownloadId));
                     var next = CreateRequest(Path.Combine(scope.Root, "next"), first.DownloadId);
                     next.BookId = 42;
-                    service.Enqueue(next);
-                    service.DispatchQueuedJobs();
+                    startReplacement = Task.Run(() =>
+                    {
+                        service.Reset(first.DownloadId, repository.FindByDownloadId(first.DownloadId));
+                        service.Enqueue(next);
+                        service.DispatchQueuedJobs();
+                    });
+                    Assert.That(startReplacement.Wait(TestDeadline.Watchdog), Is.True, "Paused finalization must not block replacement");
                     Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId[first.DownloadId] == 2, TestDeadline.Watchdog), Is.True);
                     allowRetry.Set();
                     Assert.That(oldCompletion.Wait(TestDeadline.Watchdog), Is.True);
@@ -640,6 +651,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     allowRetry.Set();
                     converter.Release.Set();
+                    startReplacement?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
                     oldCompletion?.Wait(TestDeadline.Watchdog);
                 }

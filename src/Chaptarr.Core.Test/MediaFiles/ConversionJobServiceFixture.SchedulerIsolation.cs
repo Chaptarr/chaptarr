@@ -182,6 +182,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 using var entered = new ManualResetEventSlim();
                 using var release = new ManualResetEventSlim();
                 Task<Action> preparation = null;
+                Task<ConversionJob> enqueue = null;
                 try
                 {
                     var repository = new ConversionJobRepository(database, new StubEventAggregator());
@@ -193,7 +194,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     {
                         Assert.That(method.Name, Is.EqualTo(nameof(IMediaFileService.GetFilePathOwnership)));
                         entered.Set();
-                        if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Ownership preflight was not released");
+                        release.Wait();
                         return new List<BookFile>();
                     });
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
@@ -202,8 +203,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), original.DownloadId);
                     next.DownloadClientId = 4;
-                    service.Enqueue(next);
+                    enqueue = Task.Run(() => service.Enqueue(next));
+                    Assert.That(enqueue.Wait(TestDeadline.Watchdog), Is.True, "Ownership preflight must not hold the worker admission lock");
                     release.Set();
+                    Assert.That(preparation.Wait(TestDeadline.Watchdog), Is.True);
                     var remove = preparation.GetAwaiter().GetResult();
                     Assert.Throws<InvalidOperationException>(() => remove());
                     Assert.That(repository.FindByDownloadId(next.DownloadId).WorkFolder, Is.EqualTo(next.WorkFolder));
@@ -213,7 +216,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 finally
                 {
                     release.Set();
-                    preparation?.Wait(TimeSpan.FromSeconds(10));
+                    preparation?.Wait(TestDeadline.Watchdog);
+                    enqueue?.Wait(TestDeadline.Watchdog);
                     if (Directory.Exists(root)) Directory.Delete(root, true);
                 }
             });
@@ -241,7 +245,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     {
                         Assert.That(method.Name, Is.EqualTo(nameof(IMediaFileService.GetFilePathOwnership)));
                         entered.Set();
-                        if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Ownership read was not released");
+                        release.Wait();
                         return new List<BookFile>();
                     });
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
@@ -253,7 +257,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     enqueue = Task.Run(() => service.Enqueue(next));
                     Assert.That(enqueue.Wait(TestDeadline.Watchdog), Is.True, "A cleanup inventory read must not hold the worker admission lock");
                     release.Set();
-                    refresh.GetAwaiter().GetResult();
+                    Assert.That(refresh.Wait(TestDeadline.Watchdog), Is.True);
                     var kept = repository.FindByDownloadId(next.DownloadId);
                     Assert.That(kept, Is.Not.Null, "Cleanup must recheck the attempt captured before its inventory read");
                     Assert.That(kept.WorkFolder, Is.EqualTo(next.WorkFolder));
@@ -291,7 +295,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         if (method.Name == nameof(IMediaFileService.GetFilesByBook)) return new List<BookFile>();
                         Assert.That(method.Name, Is.EqualTo(nameof(IMediaFileService.GetFilePathOwnership)));
                         entered.Set();
-                        if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Reset cleanup was not released");
+                        release.Wait();
                         return new List<BookFile>();
                     });
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
@@ -304,6 +308,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.Throws<InvalidOperationException>(() => service.Enqueue(CreateRequest(Path.Combine(root, "replacement"), original.DownloadId)),
                         "A reserved reset must refuse another attempt for the same download");
                     release.Set();
+                    Assert.That(reset.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(reset.GetAwaiter().GetResult(), Is.EqualTo(original.WorkFolder));
                     var kept = repository.FindByDownloadId(next.DownloadId);
                     Assert.That(kept.WorkFolder, Is.EqualTo(next.WorkFolder));

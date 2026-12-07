@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
@@ -125,6 +126,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             public int FailOnCall { get; set; }
             public bool AfterWrite { get; set; }
             public Func<object[], bool> ArgumentsMatch { get; set; }
+            public Action BeforeStartupRetry { get; set; }
+            public Action<ConversionJob> AfterOutcomeWrite { get; set; }
             public ManualResetEventSlim Failed { get; } = new(false);
             public ManualResetEventSlim RecoveryRetried { get; } = new(false);
             private int _calls;
@@ -132,8 +135,11 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             protected override object Invoke(MethodInfo method, object[] args)
             {
-                var fail = method.Name == Method && (ArgumentsMatch?.Invoke(args) ?? true) &&
-                    Interlocked.Increment(ref _calls) == FailOnCall;
+                var call = method.Name == Method && (ArgumentsMatch?.Invoke(args) ?? true)
+                    ? Interlocked.Increment(ref _calls)
+                    : 0;
+                if (call == 2) BeforeStartupRetry?.Invoke();
+                var fail = call > 0 && call == FailOnCall;
                 try
                 {
                     if (fail && !AfterWrite)
@@ -149,6 +155,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                     {
                         throw new DataException("Injected conversion database outage");
                     }
+
+                    if (method.Name == nameof(IConversionJobRepository.SetFields) &&
+                        args[0] is ConversionJob { Status: ConversionJobStatus.ReadyToImport or ConversionJobStatus.Failed or ConversionJobStatus.Cancelled } job &&
+                        args[1] is Expression<Func<ConversionJob, object>>[] fields &&
+                        fields.Any(field => field.Body is UnaryExpression { Operand: MemberExpression member } && member.Member.Name == nameof(ConversionJob.Status)))
+                        AfterOutcomeWrite?.Invoke(job);
 
                     return result;
                 }
@@ -352,8 +364,19 @@ namespace Chaptarr.Core.Test.MediaFiles
                 failure.Method = method;
                 failure.FailOnCall = failOnCall;
                 failure.AfterWrite = afterWrite;
+                using var allowStartupRetry = holdThroughRecovery ? new ManualResetEventSlim() : null;
+                if (allowStartupRetry != null) failure.BeforeStartupRetry = allowStartupRetry.Wait;
                 failure.ArgumentsMatch = args => method != nameof(IConversionJobRepository.SetFields) ||
                     (args.Length > 0 && args[0] is ConversionJob { Status: ConversionJobStatus.Converting, Progress: 1m });
+                var expectedDownloads = new[] { "first", "second", "after-outage" };
+                var readyDownloads = new ConcurrentDictionary<string, byte>();
+                var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                failure.AfterOutcomeWrite = job =>
+                {
+                    if (job.Status != ConversionJobStatus.ReadyToImport ||
+                        (readyDownloads.TryAdd(job.DownloadId, 0) && readyDownloads.Count == expectedDownloads.Length))
+                        finished.TrySetResult();
+                };
                 var converter = new TokenRecordingConversionService();
                 var log = new ConcurrentLogTarget { Layout = "${level}|${message}|${exception:format=Message}" };
                 using var logFactory = new LogFactory();
@@ -363,7 +386,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var service = CreateService(proxy, converter, 2, 8, logFactory.GetLogger("conversion-recovery"));
                 try
                 {
-                    service.Enqueue(CreateRequest(root, "first"));
+                    var first = CreateRequest(root, "first");
+                    service.Enqueue(first);
                     service.Enqueue(CreateRequest(root, "second"));
                     Assert.DoesNotThrow(() => service.Handle(new ApplicationStartedEvent()));
                     Assert.That(failure.Failed.Wait(TestDeadline.Watchdog), Is.True, "The failure must occur in the running scheduler");
@@ -383,11 +407,21 @@ namespace Chaptarr.Core.Test.MediaFiles
                             "The failed startup pass must dispatch both converters before startup recovery is retried");
                     }
 
-                    service.Enqueue(CreateRequest(root, "after-outage"));
+                    var afterOutage = CreateRequest(root, "after-outage");
                     if (holdThroughRecovery)
                     {
-                        Assert.That(failure.RecoveryRetried.Wait(TestDeadline.Watchdog), Is.True,
-                            "The second lease scan follows startup recovery while both converters remain held");
+                        // The encoder has published an output but has not yet published success.
+                        // The exclusive handle makes any attempted recovery read observable on both platforms.
+                        File.WriteAllText(first.OutputPath, "encoder output awaiting publication");
+                        using (File.Open(Path.Combine(first.WorkFolder, "conversion-artifact.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            allowStartupRetry.Set();
+                            service.Enqueue(afterOutage);
+                            Assert.That(failure.RecoveryRetried.Wait(TestDeadline.Watchdog), Is.True,
+                                "The second lease scan follows startup recovery while both converters remain held");
+                            Assert.That(log.Logs, Has.None.Contains("Unable to verify retained conversion receipt for download first"),
+                                "Startup recovery must not open a live encoder's receipt");
+                        }
                         foreach (var downloadId in new[] { "first", "second" })
                         {
                             var running = repository.FindByDownloadId(downloadId);
@@ -403,15 +437,25 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Assert.That(repository.NonCompleted().Where(job => job.DownloadId != "after-outage").Select(job => job.Status),
                             Is.All.EqualTo(ConversionJobStatus.Converting), "An expired heartbeat must not override a live owner either");
                     }
+                    else
+                    {
+                        service.Enqueue(afterOutage);
+                    }
 
                     converter.Release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => repository.NonCompleted().Count(job => job.Status == ConversionJobStatus.ReadyToImport) == 3,
-                        TestDeadline.Watchdog), Is.True, "All durable work must resume without restarting the service");
+                    var outcomeWritten = finished.Task.Wait(TestDeadline.Watchdog);
+                    var saved = repository.ByDownloadIds(expectedDownloads).OrderBy(job => job.DownloadId).ToList();
+                    string Diagnostics() => "All durable work must resume without restarting the service." + Environment.NewLine +
+                        string.Join(Environment.NewLine, saved.Select(job => $"{job.DownloadId}: {job.Status}, attempt {job.AttemptCount}, {job.Message}, error: {job.Error}").Concat(log.Logs));
+                    Assert.That(outcomeWritten, Is.True, Diagnostics);
+                    Assert.That(saved.Select(job => job.DownloadId), Is.EquivalentTo(expectedDownloads), Diagnostics);
+                    Assert.That(saved.Select(job => job.Status), Is.All.EqualTo(ConversionJobStatus.ReadyToImport), Diagnostics);
                     Assert.That(converter.CallsByDownloadId.Values, Is.All.EqualTo(1));
                     Assert.That(converter.CallsByDownloadId.Count, Is.EqualTo(3));
                 }
                 finally
                 {
+                    allowStartupRetry?.Set();
                     converter.Release.Set();
                     ShutdownAndWait(service);
                     Directory.Delete(root, true);
@@ -588,7 +632,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 if (method.Name == nameof(IConversionTrackingService.Cancel))
                 {
                     trackerCancelEntered.Set();
-                    if (!releaseTrackerCancel.Wait(TestDeadline.Watchdog)) throw new TimeoutException("Tracker cancellation was not released.");
+                    releaseTrackerCancel.Wait();
                 }
                 return method.Invoke(actualTracking, args);
             });
@@ -646,7 +690,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var repository = new ConversionJobRepository(database, new StubEventAggregator());
                 var request = CreateRequest(directory, "stop-success-" + Guid.NewGuid().ToString("N"));
                 using var started = new ManualResetEventSlim();
+                using var release = new ManualResetEventSlim();
                 using var finished = new ManualResetEventSlim();
+                CancellationToken encoderCancellation = default;
                 var converter = InterfaceProxy.Proxy<IM4bConversionService>((method, args) =>
                 {
                     if (method.Name != nameof(IM4bConversionService.ConvertToM4b))
@@ -654,12 +700,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                         throw new NotSupportedException(method.Name);
                     }
 
-                    var options = (ConversionOptions)args[2];
+                    encoderCancellation = ((ConversionOptions)args[2]).CancellationToken;
                     started.Set();
-                    if (!options.CancellationToken.WaitHandle.WaitOne(TestDeadline.Watchdog))
-                    {
-                        throw new TimeoutException("Stop was not requested.");
-                    }
+                    release.Wait();
 
                     var output = (string)args[1];
                     Directory.CreateDirectory(Path.GetDirectoryName(output));
@@ -678,12 +721,17 @@ namespace Chaptarr.Core.Test.MediaFiles
                 });
                 var tracking = new ConversionTrackingService(new StubEventAggregator());
                 var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), Chaptarr.Core.Test.Common.ImportLifecycleStubs.NoLibraryMediaFiles(), repository, converter, tracking, queue, CreateConfig(), LogManager.GetCurrentClassLogger());
+                Task<bool> stop = null;
                 try
                 {
                     service.Handle(new ApplicationStartedEvent());
                     service.Enqueue(request);
                     Assert.That(started.Wait(TestDeadline.Watchdog), Is.True);
-                    Assert.That(service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
+                    stop = Task.Run(() => service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction));
+                    Assert.That(stop.Wait(TestDeadline.Watchdog), Is.True, "Stop must return while the encoder is still running");
+                    Assert.That(stop.Result, Is.True);
+                    Assert.That(encoderCancellation.IsCancellationRequested, Is.True);
+                    release.Set();
                     Assert.That(finished.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.Multiple(() =>
                     {
@@ -695,7 +743,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
+                    release.Set();
                     ShutdownAndWait(service);
+                    stop?.Wait(TestDeadline.Watchdog);
                     tracking.Clear(request.DownloadId);
                     Directory.Delete(directory, true);
                 }

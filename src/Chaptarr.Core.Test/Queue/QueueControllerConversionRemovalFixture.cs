@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Text.Json;
 using Chaptarr.Api.V1.Queue;
 using Chaptarr.Http.REST;
@@ -472,13 +473,13 @@ namespace Chaptarr.Core.Test.Queue
             {
                 using var entered = new ManualResetEventSlim();
                 using var release = new ManualResetEventSlim();
+                CancellationToken encoderCancellation = default;
                 var converter = Proxy<IM4bConversionService>((method, args) =>
                 {
                     if (method.Name != nameof(IM4bConversionService.ConvertToM4b)) throw new NotImplementedException(method.Name);
-                    var options = (ConversionOptions)args[2];
+                    encoderCancellation = ((ConversionOptions)args[2]).CancellationToken;
                     entered.Set();
-                    Assert.That(options.CancellationToken.WaitHandle.WaitOne(TestDeadline.Watchdog), Is.True);
-                    Assert.That(release.Wait(TestDeadline.Watchdog), Is.True);
+                    release.Wait();
                     return lateSuccess ? new ConversionResult { Success = true } :
                         new ConversionResult { FailureCategory = ConversionFailureCategory.Cancelled, ErrorMessage = "Cancelled" };
                 });
@@ -486,10 +487,13 @@ namespace Chaptarr.Core.Test.Queue
                 context.Preserved = action != "remove";
                 context.SaveJob(ConversionJobStatus.Queued);
                 context.Jobs.Handle(new ApplicationStartedEvent());
+                Task removal = null;
                 try
                 {
                     Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
-                    context.Controller.RemoveAction(10, removeFromClient: action == "remove", changeCategory: action == "category");
+                    removal = Task.Run(() => context.Controller.RemoveAction(10, removeFromClient: action == "remove", changeCategory: action == "category"));
+                    Assert.That(removal.Wait(TestDeadline.Watchdog), Is.True, "Queue removal must return while the encoder is still running");
+                    Assert.That(encoderCancellation.IsCancellationRequested, Is.True);
                     Assert.That(File.Exists(context.Output), Is.True, "The encoder still owns this folder until it returns");
                     release.Set();
                     Assert.That(SpinWait.SpinUntil(() => !Directory.Exists(context.WorkRoot) && context.Repository.FindByDownloadId(context.DownloadId) == null, TestDeadline.Watchdog), Is.True);
@@ -502,6 +506,7 @@ namespace Chaptarr.Core.Test.Queue
                 {
                     release.Set();
                     context.Jobs.Handle(new ApplicationShutdownRequested());
+                    removal?.Wait(TestDeadline.Watchdog);
                 }
             });
         }

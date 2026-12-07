@@ -830,6 +830,7 @@ namespace NzbDrone.Core.MediaFiles
             {
                 try
                 {
+                    if (IsRunning(job.DownloadId)) continue;
                     if (!CleanupMayRetry(job)) continue;
                     var request = DeserializeRequest(job);
                     if (request?.DiscardRequested == true)

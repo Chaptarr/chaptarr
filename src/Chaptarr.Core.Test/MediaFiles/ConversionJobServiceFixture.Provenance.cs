@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
@@ -338,7 +339,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     if (converter.Calls > 0)
                     {
                         entered.Set();
-                        if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Committed import recovery was not released");
+                        release.Wait();
                     }
                     return new List<BookFile>();
                 });
@@ -351,7 +352,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                     service.Enqueue(request);
                     service.DispatchQueuedJobs();
                     Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
-                    Assert.That(service.IsRunning(request.DownloadId), Is.False);
+                    var running = Task.Run(() => service.IsRunning(request.DownloadId));
+                    Assert.That(running.Wait(TestDeadline.Watchdog), Is.True, "Import recovery must not hold the worker admission lock");
+                    Assert.That(running.Result, Is.False);
                     Assert.That(tracking.Get(request.DownloadId).CanCancel, Is.False, "An importable job must have no encoder stop callback");
                     Assert.That(tracking.Cancel(request.DownloadId), Is.False);
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
