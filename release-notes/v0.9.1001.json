@@ -16,6 +16,7 @@
     "If you use Calibre, a library that can't be reached is paused, waiting longer each time up to fifteen minutes, and an unusable reply from Calibre is no longer counted as saved.",
     "Single sign-on (OIDC) no longer loops back to the login page when Chaptarr's email rules turn an account away (missing, unverified or not allowed); the login page now says why (#340). Thanks @benane and @jtruland (PR #283).",
     "PostgreSQL: if your database's ID counters fell behind its records (for example after moving your data over from SQLite), Chaptarr now repairs them at startup instead of failing with duplicate-ID errors. Existing records keep their IDs. Thanks compgeek500.",
+    "PostgreSQL: on a database server that isn't set to UTC, Chaptarr no longer saves dates shifted by the server's time zone, which could let a failed release be grabbed again. Dates saved before this update are left as they are.",
     "Discord and Slack book-deleted and file-deleted notifications no longer show a stray $ in the title. Thanks Freeman.",
     "Hardlinked imports stay shared with your download client. Chaptarr copies a file apart only when it rewrites its tags, which uses extra space for seeded files, and file dates and permissions apply to the shared file. Tags are never written through a symbolic link.",
     "Audio tag writes change only what differs and keep your files' own track and disc numbers, also with Scrub. The album comes from the matched edition, and so does the title for single-file books; multi-part books keep their part titles."
