@@ -199,7 +199,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
                         DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(), CreateConfig(), LogManager.GetCurrentClassLogger());
                     preparation = Task.Run(() => service.PrepareArtifactRemoval(original.DownloadId, ConversionRemovalOrigin.UserAction));
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), original.DownloadId);
                     next.DownloadClientId = 4;
                     service.Enqueue(next);
@@ -247,11 +247,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
                         DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(), CreateConfig(), LogManager.GetCurrentClassLogger());
                     refresh = Task.Run(() => service.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [4] = new() })));
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), original.DownloadId);
                     next.DownloadClientId = 4;
                     enqueue = Task.Run(() => service.Enqueue(next));
-                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(5)), Is.True, "A cleanup inventory read must not hold the worker admission lock");
+                    Assert.That(enqueue.Wait(TestDeadline.Watchdog), Is.True, "A cleanup inventory read must not hold the worker admission lock");
                     release.Set();
                     refresh.GetAwaiter().GetResult();
                     var kept = repository.FindByDownloadId(next.DownloadId);
@@ -297,10 +297,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var service = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), media, repository, new UnusedConversionService(), null,
                         DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(), CreateConfig(), LogManager.GetCurrentClassLogger());
                     reset = Task.Run(() => service.Reset(original.DownloadId, captured));
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     var next = CreateRequest(Path.Combine(root, "new-attempt"), "other-download");
                     enqueue = Task.Run(() => service.Enqueue(next));
-                    Assert.That(enqueue.Wait(TimeSpan.FromSeconds(5)), Is.True, "Reset cleanup must not hold the worker admission lock");
+                    Assert.That(enqueue.Wait(TestDeadline.Watchdog), Is.True, "Reset cleanup must not hold the worker admission lock");
                     Assert.Throws<InvalidOperationException>(() => service.Enqueue(CreateRequest(Path.Combine(root, "replacement"), original.DownloadId)),
                         "A reserved reset must refuse another attempt for the same download");
                     release.Set();

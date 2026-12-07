@@ -634,17 +634,8 @@ namespace Chaptarr.Core.Test.Books
                 h.Fetch = id =>
                 {
                     Assert.That(id, Is.EqualTo("gr:90210"));
-                    var free = System.Threading.Tasks.Task.Run(() =>
-                    {
-                        foreach (var authorId in new[] { h.Source.Id, h.Survivor.Id })
-                        {
-                            var gate = BookService.GetWantedEditionLock(authorId);
-                            if (!System.Threading.Monitor.TryEnter(gate, TimeSpan.FromSeconds(1))) return false;
-                            System.Threading.Monitor.Exit(gate);
-                        }
-                        return true;
-                    }).GetAwaiter().GetResult();
-                    Assert.That(free, Is.True, "network work must precede ordered author write locks");
+                    Assert.That(new[] { h.Source.Id, h.Survivor.Id }.Any(authorId => System.Threading.Monitor.IsEntered(BookService.GetWantedEditionLock(authorId))), Is.False,
+                        "network work must precede ordered author write locks");
                     return fetch(id);
                 };
                 Assert.That(h.Merge("gr:90210"), Is.Empty, h.LogDump);

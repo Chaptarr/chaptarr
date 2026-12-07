@@ -151,7 +151,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.Handle(new ApplicationStartedEvent());
-                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.Failed && !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.Failed && !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     Assert.That(File.Exists(request.OutputPath), Is.True);
                     var ownership = JsonSerializer.Deserialize<ConversionArtifactManifest>(File.ReadAllText(Path.Combine(request.WorkFolder, "conversion-artifact.json")));
                     Assert.That(ownership.DownloadId, Is.EqualTo(request.DownloadId));
@@ -198,7 +198,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.Handle(new ApplicationStartedEvent());
-                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.Failed && !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.Failed && !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     Assert.That(File.Exists(request.OutputPath), Is.True);
                     var manifest = JsonSerializer.Deserialize<ConversionArtifactManifest>(File.ReadAllText(Path.Combine(request.WorkFolder, "conversion-artifact.json")));
                     Assert.That(manifest.EncoderSucceeded, Is.True);
@@ -297,14 +297,14 @@ namespace Chaptarr.Core.Test.MediaFiles
                     service.DispatchQueuedJobs();
                     if (alreadyEncoding)
                     {
-                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                         Interlocked.Exchange(ref committed, 1);
                         service.Complete(request.DownloadId);
                         Assert.That(converter.OptionsByDownloadId[request.DownloadId].CancellationToken.IsCancellationRequested, Is.False);
                         Assert.That(Directory.Exists(request.WorkFolder), Is.True);
                         converter.Release.Set();
                     }
-                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId) == null && !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True,
+                    Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId) == null && !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True,
                         "The worker must settle committed sources before releasing the job");
                     Assert.That(converter.CallsByDownloadId.GetValueOrDefault(request.DownloadId), Is.EqualTo(alreadyEncoding ? 1 : 0));
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
@@ -350,7 +350,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.DispatchQueuedJobs();
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.IsRunning(request.DownloadId), Is.False);
                     Assert.That(tracking.Get(request.DownloadId).CanCancel, Is.False, "An importable job must have no encoder stop callback");
                     Assert.That(tracking.Cancel(request.DownloadId), Is.False);

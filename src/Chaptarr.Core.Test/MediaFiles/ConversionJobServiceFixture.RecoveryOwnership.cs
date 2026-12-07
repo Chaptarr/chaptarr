@@ -116,7 +116,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.DispatchQueuedJobs();
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     completion = service.Completion.Workers;
                     if (change == "request")
                     {
@@ -124,7 +124,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         ResolveHistoryIdentity();
                     }
                     converter.Release.Set();
-                    Assert.That(released.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(released.Wait(TestDeadline.Watchdog), Is.True);
                     if (change is "replacement" or "removed")
                     {
                         service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
@@ -138,7 +138,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     }
                     Volatile.Write(ref committed, 1);
                     proceed.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                     var saved = repository.FindByDownloadId(request.DownloadId);
                     if (replacement == null)
                         Assert.That(saved, Is.Null, "Committed import settlement must not wait for restart or Reset");
@@ -164,7 +164,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     converter.Release.Set();
                     proceed.Set();
                     scope.Stop();
-                    completion?.Wait(TimeSpan.FromSeconds(5));
+                    completion?.Wait(TestDeadline.Watchdog);
                 }
             });
         }
@@ -263,7 +263,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.DispatchQueuedJobs();
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     service.RecoverExpiredLeases();
                     Assert.That(sink.Logs.Any(line => line.Contains("Unable to read conversion job request")), Is.False,
                         "A live lease must be skipped before parsing its request or inspecting its files");
@@ -307,7 +307,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.DispatchQueuedJobs();
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     shutdown.Cancel();
                     converter.Release.Set();
                     scope.Stop();
@@ -409,7 +409,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         if (clear) service.ClearCleanupAttention(request.DownloadId);
                         else service.RecordCleanupFailure(request.DownloadId, new IOException("new cleanup error"));
                     });
-                    Assert.That(metadataRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(metadataRead.Wait(TestDeadline.Watchdog), Is.True);
                     var sync = typeof(ConversionJobService).GetField("_sync", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(service);
                     var metadataOwnsGate = !Monitor.TryEnter(sync);
                     if (!metadataOwnsGate) Monitor.Exit(sync);
@@ -417,9 +417,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                     // Fixed code holds the gate, so metadata finishes before settlement.
                     // On old code, force the stale write after settlement to reproduce the loss.
                     if (metadataOwnsGate) releaseMetadata.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                     releaseMetadata.Set();
-                    Assert.That(metadata.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(metadata.Wait(TestDeadline.Watchdog), Is.True);
                     var current = repository.FindByDownloadId(request.DownloadId);
                     if (current.Status == ConversionJobStatus.Completed)
                         Assert.That(JsonSerializer.Deserialize<ConversionJobRequest>(current.RequestJson).DiscardRequested, Is.True,
@@ -439,8 +439,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 finally
                 {
                     releaseMetadata.Set();
-                    metadata?.Wait(TimeSpan.FromSeconds(5));
-                    completion?.Wait(TimeSpan.FromSeconds(5));
+                    metadata?.Wait(TestDeadline.Watchdog);
+                    completion?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
                 }
             });
@@ -498,7 +498,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     service.Enqueue(request);
                     converter.Release.Set();
                     service.DispatchQueuedJobs();
-                    Assert.That(committed.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(committed.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.IsRunning(request.DownloadId), Is.True);
                     service.Reconcile();
                     Assert.That(recoveryWrites, Is.Zero, "A ready row may still belong to a worker saving its outcome");
@@ -534,7 +534,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     service.Enqueue(request);
                     Assert.Throws<System.Data.DataException>(service.Reconcile);
                     service.DispatchQueuedJobs();
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     File.WriteAllText(request.OutputPath, "encoder is still flushing");
                     Assert.That(service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
                     service.Reconcile();
@@ -542,7 +542,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(File.ReadAllText(request.OutputPath), Is.EqualTo("encoder is still flushing"));
                     Assert.That(service.IsRunning(request.DownloadId), Is.True);
                     converter.Release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelled));
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
                 }
@@ -621,18 +621,18 @@ namespace Chaptarr.Core.Test.MediaFiles
                     first.BookId = 42;
                     service.Enqueue(first);
                     oldCompletion = DispatchWorkers(service);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(first.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(first.DownloadId), TestDeadline.Watchdog), Is.True);
                     converter.Release.Set();
-                    Assert.That(finalizationRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(finalizationRead.Wait(TestDeadline.Watchdog), Is.True);
                     converter.Release.Reset();
                     service.Reset(first.DownloadId, repository.FindByDownloadId(first.DownloadId));
                     var next = CreateRequest(Path.Combine(scope.Root, "next"), first.DownloadId);
                     next.BookId = 42;
                     service.Enqueue(next);
                     service.DispatchQueuedJobs();
-                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId[first.DownloadId] == 2, TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId[first.DownloadId] == 2, TestDeadline.Watchdog), Is.True);
                     allowRetry.Set();
-                    Assert.That(oldCompletion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(oldCompletion.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.IsRunning(next.DownloadId), Is.True, "A retry by the old worker must leave the replacement worker registered");
                     Assert.That(repository.FindByDownloadId(next.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Converting));
                 }
@@ -641,7 +641,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     allowRetry.Set();
                     converter.Release.Set();
                     scope.Stop();
-                    oldCompletion?.Wait(TimeSpan.FromSeconds(5));
+                    oldCompletion?.Wait(TestDeadline.Watchdog);
                 }
             });
         }

@@ -260,7 +260,7 @@ namespace Chaptarr.Core.Test.Datastore
                         connection.Execute("LOCK TABLE \"ScheduledTasks\" IN ACCESS EXCLUSIVE MODE", transaction: locker);
                     }
 
-                    var logs = Capture(() => PostgresSequenceRepair.Run(connection.ConnectionString, Logger, TimeSpan.FromMilliseconds(750)));
+                    var logs = Capture(() => ExpireAfterCounterBlocks((NpgsqlConnection)connection, locker, duringRepair).GetAwaiter().GetResult());
                     var error = logs.Single(e => e.Level == LogLevel.Error);
                     Assert.That(error.FormattedMessage, Does.Contain("ScheduledTasks"));
                     Assert.That(error.Exception, Is.InstanceOf<OperationCanceledException>());
@@ -290,6 +290,47 @@ namespace Chaptarr.Core.Test.Datastore
                     Assert.That(InsertTask(connection), Is.EqualTo(101));
                 }
             });
+        }
+
+        private static async Task ExpireAfterCounterBlocks(NpgsqlConnection blocker, IDbTransaction locker, bool duringRepair)
+        {
+            var expectedBudget = TimeSpan.FromSeconds(30);
+            var clock = new TestDeadline();
+            var config = new NpgsqlConnectionStringBuilder(blocker.ConnectionString) { ApplicationName = "counter-test-" + Guid.NewGuid().ToString("N") };
+            using var observer = new NpgsqlConnection(blocker.ConnectionString);
+            using var watchdog = new CancellationTokenSource(TestDeadline.Watchdog);
+            await observer.OpenAsync(watchdog.Token);
+            // The pass budget must be the cancellation source. Otherwise the normal 2 s
+            // lock timeout can win before a busy runner observes the blocked statement.
+            var run = Task.Run(() => PostgresSequenceRepair.Run(config.ConnectionString, Logger, expectedBudget, clock, lockTimeoutMilliseconds: 0));
+            try
+            {
+                // Do not confuse the short optimistic prefetch with the individual table read.
+                var observe = new CommandDefinition(@"
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE application_name = @App AND @Blocker = ANY(pg_blocking_pids(pid))
+                          AND CASE WHEN @Repair THEN query LIKE '%ALTER SEQUENCE%NO CYCLE%'
+                                   ELSE query ~ '^[[:space:]]*SELECT' AND query LIKE '%ScheduledTasks%'
+                                        AND query NOT LIKE '%UNION ALL%' END)",
+                    new { App = config.ApplicationName, Blocker = blocker.ProcessID, Repair = duringRepair },
+                    cancellationToken: watchdog.Token);
+                while (!await observer.ExecuteScalarAsync<bool>(observe))
+                {
+                    Assert.That(run.IsCompleted, Is.False, "The counter pass finished before the target SQL was blocked.");
+                    await Task.Delay(25, watchdog.Token);
+                }
+                await clock.Expire(expectedBudget);
+                await run.WaitAsync(watchdog.Token);
+            }
+            finally
+            {
+                if (!run.IsCompleted)
+                {
+                    locker.Rollback();
+                    await run.WaitAsync(TestDeadline.Watchdog);
+                }
+            }
         }
 
         [TestCase(false)]

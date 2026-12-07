@@ -965,7 +965,7 @@ namespace Chaptarr.Core.Test.Configuration
                     var watchers = (System.Collections.Concurrent.ConcurrentDictionary<string, FileSystemWatcher>)
                         typeof(RootFolderWatchingService).GetField("_fileSystemWatchers", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(watcher);
                     watcher.Handle(new NzbDrone.Core.Lifecycle.ApplicationStartedEvent());
-                    Assert.That(System.Threading.SpinWait.SpinUntil(() => watchers.Count == (initialWatch ? 1 : 0), 5000), Is.True);
+                    Assert.That(System.Threading.SpinWait.SpinUntil(() => watchers.Count == (initialWatch ? 1 : 0), TestDeadline.Watchdog), Is.True);
                     var package = Export(config);
                     package.Categories = new() { SettingsBackupCategory.MediaManagement };
                     package.MediaManagement.WatchLibraryForChanges = !initialWatch;
@@ -984,7 +984,7 @@ namespace Chaptarr.Core.Test.Configuration
                     Assert.That(savedEvents.Single().BookCoverCleanupRequired, Is.EqualTo(includeCoverScope));
                     Assert.That(repository.Get("watchlibraryforchanges").Value, Is.EqualTo((!initialWatch).ToString()));
                     Assert.That(config.CoverDownloadScope, Is.EqualTo(includeCoverScope ? CoverDownloadScope.LibraryBooks : CoverDownloadScope.AllBooks));
-                    Assert.That(System.Threading.SpinWait.SpinUntil(() => watchers.Count == (initialWatch ? 0 : 1), 5000), Is.True);
+                    Assert.That(System.Threading.SpinWait.SpinUntil(() => watchers.Count == (initialWatch ? 0 : 1), TestDeadline.Watchdog), Is.True);
                 }
             }));
         }

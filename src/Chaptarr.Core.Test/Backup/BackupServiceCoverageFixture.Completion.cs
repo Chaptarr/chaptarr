@@ -108,8 +108,8 @@ namespace Chaptarr.Core.Test.Backup
                 return long.MaxValue;
             };
             var task = Task.Run(() => backup.Backup(BackupType.Update));
-            Assert.That(requested.Wait(TimeSpan.FromSeconds(5)), Is.True);
-            Assert.That(WaitForOperation(task, TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(requested.Wait(TestDeadline.Watchdog), Is.True);
+            Assert.That(WaitForOperation(task, TestDeadline.Watchdog), Is.True);
             Exception callbackError = null;
             try { task.GetAwaiter().GetResult(); } catch (Exception ex) { callbackError = ex; }
             host.StopAsync().GetAwaiter().GetResult();
@@ -179,7 +179,7 @@ namespace Chaptarr.Core.Test.Backup
             {
                 host.StartAsync().GetAwaiter().GetResult();
                 var command = manager.Push(new ShutdownCommand());
-                Assert.That(serviceStopEntered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(serviceStopEntered.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(observer.Finished.Wait(TimeSpan.FromSeconds(10)), Is.True, "Hosted stop must not wait for the shutdown command requesting it");
                 Assert.That(command.Status, Is.EqualTo(CommandStatus.Completed));
                 Assert.That(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped.IsCancellationRequested, Is.True);

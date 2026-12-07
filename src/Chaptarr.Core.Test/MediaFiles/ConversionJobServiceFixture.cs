@@ -322,12 +322,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                     repository.Insert(CreatePersistedJob(request, ConversionJobStatus.Converting, DateTime.UtcNow));
                     service.Handle(new ApplicationStartedEvent());
 
-                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)),
+                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog),
                         Is.True, "Startup must recover a previous process's job without waiting for the lease to expire");
                     Assert.That(repository.FindByDownloadId(request.DownloadId).AttemptCount, Is.EqualTo(1));
                     converter.Release.Set();
                     Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId).Status == ConversionJobStatus.ReadyToImport &&
-                        !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                        !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     Assert.That(converter.CallsByDownloadId[request.DownloadId], Is.EqualTo(1));
                 }
                 finally
@@ -366,11 +366,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                     service.Enqueue(CreateRequest(root, "first"));
                     service.Enqueue(CreateRequest(root, "second"));
                     Assert.DoesNotThrow(() => service.Handle(new ApplicationStartedEvent()));
-                    Assert.That(failure.Failed.Wait(TimeSpan.FromSeconds(5)), Is.True, "The failure must occur in the running scheduler");
+                    Assert.That(failure.Failed.Wait(TestDeadline.Watchdog), Is.True, "The failure must occur in the running scheduler");
 
                     if (method == nameof(IConversionJobRepository.SetFields))
                     {
-                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey("first"), TimeSpan.FromSeconds(5)), Is.True,
+                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey("first"), TestDeadline.Watchdog), Is.True,
                             "An earlier persisted reservation must start even when a later write fails");
                         var interrupted = repository.FindByDownloadId("second");
                         interrupted.HeartbeatAt = DateTime.UtcNow.AddMinutes(-5);
@@ -379,14 +379,14 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                     if (holdThroughRecovery)
                     {
-                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.Count == 2, TimeSpan.FromSeconds(5)), Is.True,
+                        Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.Count == 2, TestDeadline.Watchdog), Is.True,
                             "The failed startup pass must dispatch both converters before startup recovery is retried");
                     }
 
                     service.Enqueue(CreateRequest(root, "after-outage"));
                     if (holdThroughRecovery)
                     {
-                        Assert.That(failure.RecoveryRetried.Wait(TimeSpan.FromSeconds(5)), Is.True,
+                        Assert.That(failure.RecoveryRetried.Wait(TestDeadline.Watchdog), Is.True,
                             "The second lease scan follows startup recovery while both converters remain held");
                         foreach (var downloadId in new[] { "first", "second" })
                         {
@@ -406,7 +406,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                     converter.Release.Set();
                     Assert.That(SpinWait.SpinUntil(() => repository.NonCompleted().Count(job => job.Status == ConversionJobStatus.ReadyToImport) == 3,
-                        TimeSpan.FromSeconds(5)), Is.True, "All durable work must resume without restarting the service");
+                        TestDeadline.Watchdog), Is.True, "All durable work must resume without restarting the service");
                     Assert.That(converter.CallsByDownloadId.Values, Is.All.EqualTo(1));
                     Assert.That(converter.CallsByDownloadId.Count, Is.EqualTo(3));
                 }
@@ -510,7 +510,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 try
                 {
                     Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.ReadyToImport &&
-                        commandRecorder.Commands.Any(), TimeSpan.FromSeconds(5)), Is.True);
+                        commandRecorder.Commands.Any(), TestDeadline.Watchdog), Is.True);
                     var recovered = repository.FindByDownloadId(request.DownloadId);
                     Assert.That(recovered.Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
                     Assert.That(recovered.Progress, Is.EqualTo(98m));
@@ -588,7 +588,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 if (method.Name == nameof(IConversionTrackingService.Cancel))
                 {
                     trackerCancelEntered.Set();
-                    if (!releaseTrackerCancel.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Tracker cancellation was not released.");
+                    if (!releaseTrackerCancel.Wait(TestDeadline.Watchdog)) throw new TimeoutException("Tracker cancellation was not released.");
                 }
                 return method.Invoke(actualTracking, args);
             });
@@ -604,18 +604,18 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 service.Handle(new ApplicationStartedEvent());
                 service.Enqueue(request);
-                Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                 ownerFinished.Reset();
                 cancel = Task.Run(() => service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction));
-                Assert.That(trackerCancelEntered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(trackerCancelEntered.Wait(TestDeadline.Watchdog), Is.True);
                 converter.Release.Set();
-                Assert.That(ownerFinished.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(ownerFinished.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(registered, Is.Not.Null);
                 Assert.Throws<ObjectDisposedException>(() => _ = registered.Token);
                 actualTracking.Start(request.DownloadId, 12, "M4B", "Retrying conversion");
                 actualTracking.RegisterCancellation(request.DownloadId, replacement);
                 releaseTrackerCancel.Set();
-                Assert.That(cancel.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(cancel.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(cancel.Result, Is.True);
                 Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelled));
                 Assert.That(replacement.IsCancellationRequested, Is.False);
@@ -627,7 +627,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 converter.Release.Set();
                 releaseTrackerCancel.Set();
-                if (cancel != null) Assert.That(cancel.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                if (cancel != null) Assert.That(cancel.Wait(TestDeadline.Watchdog), Is.True);
                 ShutdownAndWait(service);
                 actualTracking.Complete(request.DownloadId);
                 SqliteConnection.ClearAllPools();
@@ -656,7 +656,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                     var options = (ConversionOptions)args[2];
                     started.Set();
-                    if (!options.CancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
+                    if (!options.CancellationToken.WaitHandle.WaitOne(TestDeadline.Watchdog))
                     {
                         throw new TimeoutException("Stop was not requested.");
                     }
@@ -682,9 +682,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Handle(new ApplicationStartedEvent());
                     service.Enqueue(request);
-                    Assert.That(started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(started.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
-                    Assert.That(finished.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(finished.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.Multiple(() =>
                     {
                         Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelled));
@@ -956,12 +956,13 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(converter.OptionsByDownloadId[first.DownloadId].FfmpegThreads, Is.EqualTo(8));
 
                 service.Enqueue(second);
-                Assert.That(
-                    SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(second.DownloadId), TimeSpan.FromMilliseconds(300)),
-                    Is.False,
+                service.DispatchQueuedJobs();
+                Assert.That(repository.FindByDownloadId(second.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Queued),
                     "A late conversion must wait while the running job owns every CPU token.");
 
+                var firstWorker = service.Completion.Workers;
                 Assert.That(service.Cancel(first.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
+                Assert.That(firstWorker.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(
                     SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(second.DownloadId), TimeSpan.FromSeconds(10)),
                     Is.True);

@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
 using NzbDrone.Common.Cache;
@@ -25,6 +26,7 @@ namespace Chaptarr.Core.Test.Http
         {
             var cache = new CacheManager();
             var logger = LogManager.GetCurrentClassLogger();
+            var tlsFailure = failure is "tls-drop" or "tls-reset";
             var factory = new ManagedSocketsHttpHandlerFactory(new ManagedWebProxyFactory(cache),
                 Proxy<ICertificateValidationService>((_, _) => false), logger);
             var dispatcher = new ManagedHttpDispatcher(
@@ -41,31 +43,28 @@ namespace Chaptarr.Core.Test.Http
             {
                 var url = $"http://127.0.0.1:{closedPort}/";
                 if (failure == "dns") url = "http://chaptarr-transport-test.invalid/";
-                if (failure is "timeout" or "tls-drop" or "tls-reset")
+                if (failure == "timeout" || tlsFailure)
                 {
                     listener.Start();
-                    url = $"{(failure is "tls-drop" or "tls-reset" ? "https" : "http")}://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
+                    url = $"{(tlsFailure ? "https" : "http")}://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
                 }
 
                 var pending = dispatcher.GetResponseAsync(new NzbDrone.Common.Http.HttpRequest(url)
                 {
                     RequestTimeout = TimeSpan.FromSeconds(failure == "timeout" ? 1 : 10)
                 }, new CookieContainer());
-                if (failure is "timeout" or "tls-drop" or "tls-reset")
+                // For a timeout the listening socket never answers. Accepting or reading
+                // first would make the test race the request's one-second timeout.
+                if (tlsFailure)
                 {
-                    using var acceptTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    using var accepted = await listener.AcceptTcpClientAsync(acceptTimeout.Token);
-                    if (failure is "tls-drop" or "tls-reset")
-                    {
-                        var buffer = new byte[1024];
-                        Assert.That(await accepted.GetStream().ReadAsync(buffer, acceptTimeout.Token), Is.GreaterThan(0));
-                        if (failure == "tls-reset") accepted.Client.LingerState = new LingerOption(true, 0);
-                        accepted.Close();
-                    }
-                    return await VerifyFailure(pending, failure);
+                    using var watchdog = new CancellationTokenSource(TestDeadline.Watchdog);
+                    using var accepted = await listener.AcceptTcpClientAsync(watchdog.Token);
+                    var buffer = new byte[1024];
+                    Assert.That(await accepted.GetStream().ReadAsync(buffer, watchdog.Token), Is.GreaterThan(0));
+                    if (failure == "tls-reset") accepted.Client.LingerState = new LingerOption(true, 0);
                 }
 
-                return await VerifyFailure(pending, failure);
+                return await VerifyFailure(pending.WaitAsync(TestDeadline.Watchdog), failure);
             }
             finally
             {

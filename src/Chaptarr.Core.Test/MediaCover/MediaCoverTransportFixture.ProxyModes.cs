@@ -297,7 +297,7 @@ namespace Chaptarr.Core.Test.MediaCover
 
         [TestCase(false)]
         [TestCase(true)]
-        public void DNS_cancellation_has_phase_diagnostic_but_caller_cancellation_stays_cancellation(bool callerCancel)
+        public async Task DNS_cancellation_has_phase_diagnostic_but_caller_cancellation_stays_cancellation(bool callerCancel)
         {
             using var logFactory = new LogFactory();
             var logs = new MemoryTarget { Layout = "${level}|${message}" };
@@ -305,22 +305,26 @@ namespace Chaptarr.Core.Test.MediaCover
             config.AddRule(LogLevel.Debug, LogLevel.Fatal, logs);
             logFactory.Configuration = config;
             var pending = new TaskCompletionSource<IPAddress[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resolving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = new TestDeadline();
             using var cancel = new CancellationTokenSource();
             var sockets = new ResolvingFactory((_, _) =>
             {
-                if (callerCancel)
-                {
-                    cancel.Cancel();
-                }
-
+                resolving.TrySetResult();
                 return pending.Task;
             });
 
             try
             {
                 var client = Client(factory: sockets, logger: logFactory.GetLogger("CoverDNS"));
-                var error = Assert.Catch(() => MediaCoverHttpRequest.Get(client, null, "http://dns-deadline.invalid/image",
-                    cancellationToken: cancel.Token, timeout: TimeSpan.FromSeconds(2)));
+                var fetch = Task.Run(() => MediaCoverHttpRequest.Get(client, null, "http://dns-deadline.invalid/image",
+                    cancellationToken: cancel.Token, timeProvider: clock));
+                await resolving.Task.WaitAsync(TestDeadline.Watchdog);
+                if (callerCancel)
+                    await cancel.CancelAsync();
+                else
+                    await clock.Expire(MediaCoverHttpRequest.Timeout);
+                var error = Assert.CatchAsync(async () => await fetch.WaitAsync(TestDeadline.Watchdog));
                 if (callerCancel)
                 {
                     Assert.That(error, Is.InstanceOf<OperationCanceledException>());
@@ -338,6 +342,7 @@ namespace Chaptarr.Core.Test.MediaCover
             }
             finally
             {
+                await cancel.CancelAsync();
                 pending.TrySetResult(Array.Empty<IPAddress>());
             }
         }

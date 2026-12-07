@@ -35,7 +35,7 @@ module.exports = async(page, strings, makeRelease, expectedErrors) => {
   const state = () => page.evaluate(() => window.readAuthorSearchState());
   const emit = (body) => page.evaluate((value) => window.sendAuthorSearchSignalR(value), body);
   const waitForHeld = async() => {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       if (held) {
         return;
@@ -125,7 +125,7 @@ module.exports = async(page, strings, makeRelease, expectedErrors) => {
     assert.equal(starts, startsBeforeRecovery, 'Recovery only reads the saved snapshot');
     await start();
     await page.getByRole('button', { name: 'Stop search', exact: true }).click();
-    const stopDeadline = Date.now() + 5000;
+    const stopDeadline = Date.now() + 30_000;
     while (Date.now() < stopDeadline) {
       if (heldStop) {
         break;

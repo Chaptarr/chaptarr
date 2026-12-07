@@ -42,7 +42,8 @@ namespace NzbDrone.Core.Datastore
                 (LastValue < MaximumId.Value || (!IsCalled && LastValue == MaximumId.Value));
         }
 
-        public static void Run(string connectionString, Logger logger, TimeSpan? passBudget = null)
+        public static void Run(string connectionString, Logger logger, TimeSpan? passBudget = null,
+            TimeProvider timeProvider = null, int lockTimeoutMilliseconds = LockTimeoutMilliseconds)
         {
             // Keep session settings out of the application pool. Let Open failures reach
             // DbFactory's existing connection retry instead of diagnosing them as drift.
@@ -53,20 +54,20 @@ namespace NzbDrone.Core.Datastore
                 CancellationTimeout = 2000
             }.ConnectionString);
             connection.Open();
-            CheckCounters(connection, logger, passBudget ?? PassBudget).GetAwaiter().GetResult();
+            CheckCounters(connection, logger, passBudget ?? PassBudget, timeProvider ?? TimeProvider.System, lockTimeoutMilliseconds).GetAwaiter().GetResult();
         }
 
-        private static async Task CheckCounters(NpgsqlConnection connection, Logger logger, TimeSpan passBudget)
+        private static async Task CheckCounters(NpgsqlConnection connection, Logger logger, TimeSpan passBudget, TimeProvider timeProvider, int lockTimeoutMilliseconds)
         {
             var timer = Stopwatch.StartNew();
-            using var deadline = new CancellationTokenSource(passBudget);
+            using var deadline = new CancellationTokenSource(passBudget, timeProvider);
             CommandDefinition Command(string sql, NpgsqlTransaction transaction = null) =>
                 new(sql, transaction: transaction, commandTimeout: CommandTimeoutSeconds, cancellationToken: deadline.Token);
 
             List<Counter> counters;
             try
             {
-                await connection.ExecuteAsync(Command($"SET lock_timeout = '{LockTimeoutMilliseconds}ms'; SET statement_timeout = '{CommandTimeoutSeconds}s'; SET idle_in_transaction_session_timeout = '20s'"))
+                await connection.ExecuteAsync(Command($"SET lock_timeout = '{lockTimeoutMilliseconds}ms'; SET statement_timeout = '{CommandTimeoutSeconds}s'; SET idle_in_transaction_session_timeout = '20s'"))
                     .ConfigureAwait(false);
 
                 // Include migration-created counters that have no mapped model. Follow the
@@ -131,7 +132,7 @@ namespace NzbDrone.Core.Datastore
                     // rolls back the shorter SET; on success the final SET restores the limit.
                     // The two-second wait remains available for individual checks and repairs.
                     var sql = $"SET lock_timeout = '{PrefetchLockTimeoutMilliseconds}ms'; " +
-                        string.Join(" UNION ALL ", reads) + $"; SET lock_timeout = '{LockTimeoutMilliseconds}ms'";
+                        string.Join(" UNION ALL ", reads) + $"; SET lock_timeout = '{lockTimeoutMilliseconds}ms'";
                     prefetched = (await connection.QueryAsync<State>(Command(sql)).ConfigureAwait(false))
                         .ToDictionary(state => state.TableId);
                     logger.Debug("PostgreSQL ID counter prefetch: {0} tables in {1} ms", prefetched.Count, check.ElapsedMilliseconds);

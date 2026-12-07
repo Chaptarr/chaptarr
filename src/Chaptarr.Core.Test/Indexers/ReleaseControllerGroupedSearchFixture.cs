@@ -267,7 +267,7 @@ namespace Chaptarr.Core.Test.Indexers
             };
 
             var searchTask = GetGroupedResults(harness);
-            await firstBookPublished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await firstBookPublished.Task.WaitAsync(TestDeadline.Watchdog);
             var firstBookUpdate = GroupedMessages(harness.Broadcaster)
                 .SelectMany(message => message.BookResults)
                 .Single(group => group.BookId == firstBook.Id && group.Status == "complete");
@@ -330,7 +330,7 @@ namespace Chaptarr.Core.Test.Indexers
             };
 
             var searchTask = GetGroupedResults(searchHarness);
-            await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await searchStarted.Task.WaitAsync(TestDeadline.Watchdog);
 
             var stopResponse = stopHarness.Controller.StopAuthorSearch(SearchId);
             Assert.Multiple(() =>
@@ -380,7 +380,7 @@ namespace Chaptarr.Core.Test.Indexers
             };
 
             var searchTask = GetGroupedResults(searchHarness);
-            await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await searchStarted.Task.WaitAsync(TestDeadline.Watchdog);
 
             var searchGuid = Guid.Parse(SearchId);
             var firstStop = stopHarness.Controller.StopAuthorSearch(searchGuid.ToString("B"));
@@ -441,7 +441,7 @@ namespace Chaptarr.Core.Test.Indexers
 
             var firstTask = GetGroupedResults(firstHarness);
             var secondTask = GetGroupedResults(secondHarness, secondSearchId, BookMediaType.Ebook);
-            await Task.WhenAll(firstStarted.Task, secondStarted.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.WhenAll(firstStarted.Task, secondStarted.Task).WaitAsync(TestDeadline.Watchdog);
 
             var stopResponse = stopHarness.Controller.StopAuthorSearch(SearchId);
             Assert.Multiple(() =>
@@ -480,7 +480,7 @@ namespace Chaptarr.Core.Test.Indexers
             };
 
             var searchTask = GetGroupedResults(harness);
-            await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await searchStarted.Task.WaitAsync(TestDeadline.Watchdog);
 
             Assert.Multiple(() =>
             {
@@ -514,7 +514,7 @@ namespace Chaptarr.Core.Test.Indexers
             };
 
             var firstTask = GetGroupedResults(firstHarness);
-            await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await searchStarted.Task.WaitAsync(TestDeadline.Watchdog);
 
             var duplicate = (AuthorReleaseSearchResponse)await duplicateHarness.Controller.GetReleases(null, AuthorId,
                 mediaType: "audiobook", searchId: Guid.NewGuid().ToString());

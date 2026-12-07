@@ -5,6 +5,7 @@ using NzbDrone.Common.Messaging;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Events;
 using NUnit.Framework;
+using Chaptarr.Core.Test.Common;
 
 namespace Chaptarr.Core.Test.MediaFiles
 {
@@ -117,7 +118,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             using var registration = cancellation.Token.Register(() =>
             {
                 cancelEntered.Set();
-                if (!releaseCancel.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Cancellation was not released.");
+                if (!releaseCancel.Wait(TestDeadline.Watchdog)) throw new TimeoutException("Cancellation was not released.");
             });
             subject.Start(downloadId, 12, "M4B");
             subject.RegisterCancellation(downloadId, cancellation);
@@ -136,18 +137,18 @@ namespace Chaptarr.Core.Test.MediaFiles
             var removalStarted = false;
             try
             {
-                Assert.That(cancelEntered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(cancelEntered.Wait(TestDeadline.Watchdog), Is.True);
                 removal.Start();
                 removalStarted = true;
                 Assert.That(SpinWait.SpinUntil(() => removalFinished.IsSet ||
-                    (removal.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5)), Is.True);
+                    (removal.ThreadState & ThreadState.WaitSleepJoin) != 0, TestDeadline.Watchdog), Is.True);
                 Assert.That(removalFinished.IsSet, Is.False, "Owner disposal must wait for the accepted cancellation call.");
             }
             finally
             {
                 releaseCancel.Set();
-                Assert.That(cancel.Wait(TimeSpan.FromSeconds(5)), Is.True);
-                if (removalStarted) Assert.That(removal.Join(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(cancel.Wait(TestDeadline.Watchdog), Is.True);
+                if (removalStarted) Assert.That(removal.Join(TestDeadline.Watchdog), Is.True);
                 subject.Complete(downloadId);
             }
             Assert.That(cancel.Result, Is.True);

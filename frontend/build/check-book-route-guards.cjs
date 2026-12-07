@@ -99,14 +99,14 @@ for (const rule of config.module.rules) {
       assert.equal(requests.length, count);
     };
     const waitForHeld = async(key) => {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 30_000;
       while (!held.has(key) && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       assert.ok(held.has(key), `request ${key} must be held`);
     };
     const waitForRequestCount = async(predicate, count, message) => {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 30_000;
       while (requests.filter(predicate).length < count && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }

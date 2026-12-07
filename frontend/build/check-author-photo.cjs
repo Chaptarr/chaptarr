@@ -123,13 +123,13 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
           }
           if (pathname.startsWith('/MediaCover') || pathname.startsWith('/chaptarr/MediaCover/')) {
             imageRequests.push(pathname);
-            // Author originals are removed after resizing; only the server's renditions exist.
-            if (pathname.endsWith('/fanart.jpg') || pathname === failedImagePath || pathname === unavailableRecoveryPath || pathname.startsWith('/MediaCoverProxy/') || pathname.includes('/missing/')) {
-              return route.fulfill({ status: 404, headers: { 'cache-control': 'no-store' }, body: '' });
-            }
             if (holdImage) {
               heldImages.capture(route);
               return;
+            }
+            // Author originals are removed after resizing; only the server's renditions exist.
+            if (pathname.endsWith('/fanart.jpg') || pathname === failedImagePath || pathname === unavailableRecoveryPath || pathname.startsWith('/MediaCoverProxy/') || pathname.includes('/missing/')) {
+              return route.fulfill({ status: 404, headers: { 'cache-control': 'no-store' }, body: '' });
             }
             if (process.env.CHAPTARR_PHOTO_MEDIA_ROOT) {
               const local = path.join(process.env.CHAPTARR_PHOTO_MEDIA_ROOT, pathname);
@@ -284,13 +284,17 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
         await heldImage.fulfill({ contentType: 'image/svg+xml', body: photo });
         holdImage = false;
         await expectSource('/MediaCover/12/slow-250.jpg');
+        holdImage = true;
         failLoad = true;
+        await show('poster', { ...props, images: [{ ...good, url: '/MediaCover/missing/poster.jpg' }] });
+        const missingImage = await heldImages.next();
+        assert(new URL(missingImage.request().url()).pathname.includes('/missing/'));
+        assert.equal(await page.locator(`#root img[src="${placeholder}"]`).count(), 0);
         const missingRepairResponse = page.waitForResponse((apiResponse) =>
           apiResponse.url().endsWith(`/author/${props.id}/loadImage`)
         );
-        await show('poster', { ...props, images: [{ ...good, url: '/MediaCover/missing/poster.jpg' }] });
-        await page.waitForTimeout(200);
-        assert.equal(await page.locator(`#root img[src="${placeholder}"]`).count(), 0);
+        holdImage = false;
+        await missingImage.fulfill({ status: 404, headers: { 'cache-control': 'no-store' }, body: '' });
         await missingRepairResponse;
         await expectSource(placeholder);
         failLoad = false;
@@ -344,10 +348,11 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
         await show('poster', carousel);
         await page.getByTitle('Next photo', { exact: true }).click();
         const removedChoice = await heldLoads.next();
+        const removedRequest = await page.evaluate(() => window.photoRequestsStarted);
         const savedCount = selections.length;
         await show('poster', { ...carousel, images: [good] }, false);
         await removedChoice.fulfill({ json: { status: 'success', localPath: alternate.url } });
-        await page.waitForTimeout(150);
+        await page.waitForFunction((id) => window.photoRequestsSettled.has(id), removedRequest);
         await expectSource(good.url);
         assert.equal(selections.length, savedCount, 'removed choice must not be persisted by a late response');
         holdLoad = false;
@@ -421,9 +426,10 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
             );
             await show('poster', recoveryProps);
             await requestPending;
+            const repairId = await page.evaluate(() => window.photoRequestsStarted);
             await responsePending;
             await expectSource(`/chaptarr${placeholder}`);
-            await page.waitForTimeout(150);
+            await page.waitForFunction((id) => window.photoRequestsSettled.has(id), repairId);
             assert.equal(imageLoadRequests.length - loadRequestsBefore, 1, 'a failed or pending recovery must not loop');
             assert.equal(hashedRequestCount() - failedImageRequestsBefore, 4);
             assert.equal(selections.length, beforeSelections, 'failed recovery must not persist a photo selection');
@@ -490,6 +496,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
           await show('poster', recoveryProps);
           await unmountRepairPending;
           await unmountHeldPending;
+          const unmountedRequest = await page.evaluate(() => window.photoRequestsStarted);
           assert(heldRepairLoad);
           await show('poster', props);
           await expectSource(good.url);
@@ -497,7 +504,7 @@ const alternate = { ...response.images.find((image) => image.remoteUrl.endsWith(
           failedImagePath = null;
           await heldRepairLoad.fulfill({ json: repairLoadResult });
           heldRepairLoad = null;
-          await page.waitForTimeout(100);
+          await page.waitForFunction((id) => window.photoRequestsSettled.has(id), unmountedRequest);
           assert.equal(hashedRequestCount() - beforeUnmountRequests, 4, 'unmounted recovery must not reload stale bytes');
           assert.equal(selections.length, beforeUnmountSelections);
           assert.equal(await page.evaluate((id) => localStorage.getItem(`authorPhotoChoice:${id}`), props.id), null);

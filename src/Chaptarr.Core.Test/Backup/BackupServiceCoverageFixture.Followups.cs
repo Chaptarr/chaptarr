@@ -119,7 +119,7 @@ namespace Chaptarr.Core.Test.Backup
 
         [Test]
         [Platform(Exclude = "Win")]
-        public void postgres_version_probe_stops_a_hung_tool()
+        public async Task postgres_version_probe_stops_a_hung_tool()
         {
             var executable = "chaptarr-probe-" + Guid.NewGuid().ToString("N");
             var path = Path.Combine(_root, executable);
@@ -130,14 +130,12 @@ namespace Chaptarr.Core.Test.Backup
             try
             {
                 Environment.SetEnvironmentVariable("PATH", _root + Path.PathSeparator + previous);
-                Assert.That(() => PostgresBackup.Tool(executable, 999),
-                    Throws.TypeOf<TimeoutException>().With.Message.Contains("time limit"));
-                AssertProbeStopped(marker);
+                await AssertProbeInterrupted(marker, executable, TimeSpan.FromSeconds(10), false,
+                    (token, clock) => PostgresBackup.Tool(executable, 999, token, clock));
             }
             finally
             {
                 Environment.SetEnvironmentVariable("PATH", previous);
-                ReapProbeIfNeeded(marker);
             }
         }
 
@@ -180,62 +178,79 @@ namespace Chaptarr.Core.Test.Backup
             Assert.That(Directory.Exists(folders.GetBackupWorkingFolder()), Is.False);
         }
 
-        // A normal exit is observably different from being killed by the timeout
-        // or cancellation. Publish the start receipt atomically before blocking.
+        // Publish readiness before blocking. The parent can release the hold on test failure.
         private const string UnixProbeCommand =
-            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && sleep 15 && : > \"$1.outlived\"";
+            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" || exit 1; while [ -d \"${1%/*}\" ] && [ ! -e \"$1.release\" ]; do sleep 0.05; done";
 
         [TestCase(false)]
         [TestCase(true)]
-        public void postgres_tool_wait_is_bounded_and_caller_cancellation_stays_cancellation(bool cancel)
+        public async Task postgres_tool_wait_is_bounded_and_caller_cancellation_stays_cancellation(bool cancel)
         {
-            using var token = new CancellationTokenSource();
+            var deadline = TimeSpan.FromMinutes(30);
             var marker = Path.Combine(_root, "postgres-tool.pid");
             var executable = OperatingSystem.IsWindows() ? "powershell.exe" : "/bin/sh";
             var arguments = OperatingSystem.IsWindows()
-                ? new[] { "-NoProfile", "-Command", "& { param($Marker) [IO.File]::WriteAllText($Marker + '.tmp', [string]$PID); [IO.File]::Move($Marker + '.tmp', $Marker); Start-Sleep -Seconds 15; [IO.File]::WriteAllText($Marker + '.outlived', '') } '" + marker.Replace("'", "''") + "'" }
+                ? new[] { "-NoProfile", "-Command", "& { param($Marker) [IO.File]::WriteAllText($Marker + '.tmp', [string]$PID); [IO.File]::Move($Marker + '.tmp', $Marker); $Folder = [IO.Path]::GetDirectoryName($Marker); while ([IO.Directory]::Exists($Folder) -and -not [IO.File]::Exists($Marker + '.release')) { Start-Sleep -Milliseconds 50 } } '" + marker.Replace("'", "''") + "'" }
                 : new[] { "-c", UnixProbeCommand, "fixture", marker };
-            var run = Task.Run(() => PostgresBackup.Run(executable, arguments, null, token.Token,
-                timeout: TimeSpan.FromSeconds(cancel ? 20 : 5)));
-            TestDelegate complete = () => run.GetAwaiter().GetResult();
+            await AssertProbeInterrupted(marker, executable, deadline, cancel,
+                (token, clock) => PostgresBackup.Run(executable, arguments, null, token, timeProvider: clock));
+        }
+
+        private static async Task AssertProbeInterrupted(string marker, string executable, TimeSpan expectedDeadline, bool cancel,
+            Func<CancellationToken, TimeProvider, string> invoke)
+        {
+            using var caller = new CancellationTokenSource();
+            using var watchdog = new CancellationTokenSource(TestDeadline.Watchdog);
+            var clock = new TestDeadline();
+            var run = Task.Run(() => invoke(caller.Token, clock));
+            AsyncTestDelegate complete = async () => await run.WaitAsync(watchdog.Token);
             try
             {
+                while (!File.Exists(marker) && !run.IsCompleted)
+                    await Task.Delay(25, watchdog.Token);
+
+                Assert.That(File.Exists(marker), Is.True, "The child must start before the test issues an interruption.");
+                Assert.That(run.IsCompleted, Is.False, "The child must be waiting for an interruption.");
                 if (cancel)
                 {
-                    Assert.That(SpinWait.SpinUntil(() => File.Exists(marker) || run.IsCompleted, TimeSpan.FromSeconds(10)), Is.True);
-                    Assert.That(run.IsCompleted, Is.False, "Wait until the child has started before cancelling.");
-                    token.Cancel();
-                    Assert.Catch<OperationCanceledException>(complete);
+                    await caller.CancelAsync();
+                    var failure = Assert.CatchAsync<OperationCanceledException>(complete);
+                    Assert.That(failure.CancellationToken, Is.Not.EqualTo(watchdog.Token), "The watchdog is not the cancellation under test.");
                 }
                 else
                 {
-                    Assert.That(Assert.Throws<TimeoutException>(complete).Message, Does.Contain(Path.GetFileNameWithoutExtension(executable)).And.Contain("time limit"));
+                    await clock.Expire(expectedDeadline);
+                    Assert.That(Assert.ThrowsAsync<TimeoutException>(complete).Message, Does.Contain("time limit").And.Contain(Path.GetFileNameWithoutExtension(executable)));
                 }
 
+                Assert.That(run.IsCompleted, Is.True);
                 AssertProbeStopped(marker);
             }
             finally
             {
-                token.Cancel();
-                try { complete(); } catch (OperationCanceledException) { } catch (TimeoutException) { }
-                finally { ReapProbeIfNeeded(marker); }
+                if (!run.IsCompleted || ProbeIsRunning(marker))
+                {
+                    File.WriteAllText(marker + ".release", string.Empty);
+                    await caller.CancelAsync();
+                }
+
+                try { await run.WaitAsync(TestDeadline.Watchdog); }
+                catch when (run.IsCompleted) { /* Preserve the primary assertion or operation failure. */ }
+                using var child = FindProbeProcess(marker);
+                if (child != null && !child.HasExited)
+                    await child.WaitForExitAsync().WaitAsync(TestDeadline.Watchdog);
             }
         }
 
         private static void AssertProbeStopped(string marker)
         {
-            Assert.That(File.Exists(marker), Is.True, "Timing out before the child starts is not a valid test.");
-            Assert.That(File.Exists(marker + ".outlived"), Is.False, "The client ran to natural completion instead of being killed.");
-            using var child = FindProbeProcess(marker);
-            Assert.That(child == null || child.HasExited, Is.True, "The client process must be stopped on return.");
+            Assert.That(ProbeIsRunning(marker), Is.False, "The client process must be stopped on return.");
         }
 
-        private static void ReapProbeIfNeeded(string marker)
+        private static bool ProbeIsRunning(string marker)
         {
-            // The finite probe cleans up on its own on regression; never send a
-            // signal to a process selected from a potentially recycled PID.
             using var child = FindProbeProcess(marker);
-            child?.WaitForExit(17_000);
+            return child != null && !child.HasExited;
         }
 
         private static Process FindProbeProcess(string marker)

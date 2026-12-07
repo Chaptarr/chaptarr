@@ -477,8 +477,8 @@ namespace Chaptarr.Core.Test.Queue
                     if (method.Name != nameof(IM4bConversionService.ConvertToM4b)) throw new NotImplementedException(method.Name);
                     var options = (ConversionOptions)args[2];
                     entered.Set();
-                    Assert.That(options.CancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)), Is.True);
-                    Assert.That(release.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(options.CancellationToken.WaitHandle.WaitOne(TestDeadline.Watchdog), Is.True);
+                    Assert.That(release.Wait(TestDeadline.Watchdog), Is.True);
                     return lateSuccess ? new ConversionResult { Success = true } :
                         new ConversionResult { FailureCategory = ConversionFailureCategory.Cancelled, ErrorMessage = "Cancelled" };
                 });
@@ -488,11 +488,11 @@ namespace Chaptarr.Core.Test.Queue
                 context.Jobs.Handle(new ApplicationStartedEvent());
                 try
                 {
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     context.Controller.RemoveAction(10, removeFromClient: action == "remove", changeCategory: action == "category");
                     Assert.That(File.Exists(context.Output), Is.True, "The encoder still owns this folder until it returns");
                     release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => !Directory.Exists(context.WorkRoot) && context.Repository.FindByDownloadId(context.DownloadId) == null, TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => !Directory.Exists(context.WorkRoot) && context.Repository.FindByDownloadId(context.DownloadId) == null, TestDeadline.Watchdog), Is.True);
                     Assert.That(context.Repository.FindByDownloadId(context.DownloadId), Is.Null);
                     Assert.That(File.ReadAllText(context.LibraryFile), Is.EqualTo("imported recording"));
                     Assert.That(File.ReadAllText(context.Source), Is.EqualTo("source MP3"));

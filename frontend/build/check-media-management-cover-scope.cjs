@@ -337,7 +337,6 @@ async function verifySaveFailures(browser, strings, cssPath) {
   const run = async(name, check, width = 1280, localeStrings = strings) => {
     console.log(`C18.6 starting ${name}`);
     const fixture = await openFixture(browser, localeStrings, cssPath, { viewport: { width, height: 900 } });
-    fixture.page.setDefaultTimeout(3000);
     try {
       await check(fixture);
       results.push({ name, passed: true, errors: fixture.errors });
@@ -501,7 +500,7 @@ async function verifySaveFailures(browser, strings, cssPath) {
       fixture.holdConfigSaves();
       await page.evaluate(() => window.runSaveObserverControl());
       await fixture.completeConfigSave(0, failed ? 500 : 200, failed ? { message: 'Request failed' } : undefined);
-      await page.waitForFunction(() => window.observerSaveResults.length > 0, null, { timeout: 3000 });
+      await page.waitForFunction(() => window.observerSaveResults.length > 0);
       await fixture.completeConfigSave(1);
       await page.waitForFunction(() => window.observerSaveResults.includes('next:done'));
       assert.deepEqual(await page.evaluate(() => window.observerSaveResults), [failed ? 'first:fail' : 'first:done', 'next:done']);

@@ -535,7 +535,7 @@ namespace Chaptarr.Core.Test.Backup
             cancellation.Cancel();
             Assert.That(() => task.GetAwaiter().GetResult(), Throws.InstanceOf<OperationCanceledException>());
             Assert.That(SpinWait.SpinUntil(() => admin.ExecuteScalar<int>(
-                "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = name }) == 0, TimeSpan.FromSeconds(5)), Is.True);
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = name }) == 0, TestDeadline.Watchdog), Is.True);
             Assert.That(Directory.GetFileSystemEntries(service.GetBackupFolder(BackupType.Manual)), Is.Empty);
             Assert.That(Directory.GetFileSystemEntries(folders.TempFolder), Is.Empty);
             Assert.That(Directory.GetDirectories(_root, "chaptarr_pgpass_*", SearchOption.AllDirectories).Except(existingPasswordFolders), Is.Empty);
