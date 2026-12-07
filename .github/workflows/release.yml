@@ -44,8 +44,6 @@ jobs:
   audit:
     needs: preflight
     uses: ./.github/workflows/nuget-audit.yml
-    with:
-      release-audit: true
     permissions:
       contents: read
 
