@@ -3,39 +3,32 @@
 # This Dockerfile uses cross-compilation to build for multiple architectures
 # efficiently without QEMU emulation overhead
 
-###### node stage ######
-# Use a pinned Node image instead of curl|bash installers.
-FROM --platform=$BUILDPLATFORM node:20.11.1-bookworm-slim AS node
+# Standalone source builds use this stage. Release CI supplies its already
+# validated files as a named context, so BuildKit skips the UI build stages.
+FROM --platform=$BUILDPLATFORM node:24.22.2-bookworm-slim AS node
 RUN npm install -g yarn@1.22.22 --force
+
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build-frontend
+WORKDIR /src
+COPY --from=node /usr/local /usr/local
+COPY package.json yarn.lock ./
+RUN --mount=type=cache,target=/root/.cache/yarn yarn install --frozen-lockfile
+COPY . .
+RUN yarn typecheck
+RUN yarn build
+
+FROM scratch AS release-frontend
+COPY --from=build-frontend /src/_output/UI/ /
+
+FROM release-frontend AS ui
 
 ###### mp4v2 stage ######
 FROM --platform=$TARGETPLATFORM sandreas/mp4v2:2.1.1@sha256:c186cccc63b69a428be6a60359c29aff84bfacbd8597a4237038c7ccd7628a2d AS mp4v2
 
-###### deps stage ######
-# Always build on the native architecture for speed
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS deps
-WORKDIR /src
-
-# Copy Node + Yarn from the official Node image (avoids curl|bash installers).
-COPY --from=node /usr/local /usr/local
-
-# Copy only dependency manifests so cache is preserved when code changes
-COPY package.json yarn.lock ./
-
-# Use BuildKit cache mount so tarballs stay on host between builds
-RUN --mount=type=cache,target=/root/.cache/yarn \
-    yarn install --frozen-lockfile
-
 ###### build stage ######
-FROM --platform=$BUILDPLATFORM deps AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
-
-# Bring in the rest of the project *after* deps are installed
 COPY . .
-
-# Front‑end build (architecture-independent)
-RUN yarn typecheck
-RUN yarn build
 
 # Build for the target architecture only. When building multi-platform images with Buildx,
 # Docker runs this Dockerfile once per target platform, so producing *all* arch outputs here
@@ -52,16 +45,16 @@ RUN --mount=type=cache,target=/root/.nuget/packages,sharing=locked \
     dotnet restore src/Chaptarr.NoTests.sln -r "$RUNTIME_ID"; \
     dotnet publish src/NzbDrone.Console/Chaptarr.Console.csproj -c Release -f net10.0 -r "$RUNTIME_ID" --self-contained false -o /app --no-restore /p:EnableWindowsTargeting=true /p:RunAnalyzersDuringBuild=false /p:RunCodeAnalysis=false /p:PublishSingleFile=false
 
-# Copy UI output to app directory
-RUN mkdir -p /app/UI && cp -r _output/UI/* /app/UI/
-
 ###### runtime stage ######
 # This stage runs on the target platform
 FROM --platform=$TARGETPLATFORM mcr.microsoft.com/dotnet/aspnet:10.0
+COPY build-tools/install-postgres-clients.sh /tmp/install-postgres-clients.sh
+ARG TARGETARCH
+ARG TARGETVARIANT
 
 # Install runtime dependencies (these are architecture-specific)
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+RUN --mount=type=cache,id=apt-cache-${TARGETARCH}-${TARGETVARIANT},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lists-${TARGETARCH}-${TARGETVARIANT},target=/var/lib/apt,sharing=locked \
     set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -70,6 +63,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         wget \
         gosu \
         sqlite3 libsqlite3-0; \
+    sh /tmp/install-postgres-clients.sh; \
+    rm /tmp/install-postgres-clients.sh; \
     rm -rf /var/lib/apt/lists/*
 
 # Copy pinned mp4v2 tools used by m4b-tool for chapter and tag writes. These
@@ -110,6 +105,8 @@ RUN chmod +x /entrypoint.sh
 WORKDIR /app
 
 COPY --from=build /app /app
+COPY --from=ui / /app/UI/
+RUN test -s /app/UI/index.html
 
 # Set app permissions at build time
 RUN chmod -R 755 /app

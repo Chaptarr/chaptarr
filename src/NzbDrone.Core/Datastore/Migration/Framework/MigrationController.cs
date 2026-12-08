@@ -19,6 +19,8 @@ namespace NzbDrone.Core.Datastore.Migration.Framework
 
     public class MigrationController : IMigrationController
     {
+        public const int CommandTimeoutSeconds = 300;
+
         private readonly Logger _logger;
         private readonly ILoggerProvider _migrationLoggerProvider;
 
@@ -32,6 +34,11 @@ namespace NzbDrone.Core.Datastore.Migration.Framework
         public void Migrate(string connectionString, MigrationContext migrationContext, DatabaseType databaseType)
         {
             var sw = Stopwatch.StartNew();
+
+            if (databaseType == DatabaseType.PostgreSQL)
+            {
+                PostgresSequenceRepair.Run(connectionString, _logger);
+            }
 
             _logger.Info("*** Migrating {0} database ***", databaseType);
 
@@ -55,7 +62,7 @@ namespace NzbDrone.Core.Datastore.Migration.Framework
                 .Configure<ProcessorOptions>(opt =>
                 {
                     opt.PreviewOnly = false;
-                    opt.Timeout = TimeSpan.FromMinutes(5);
+                    opt.Timeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
                 })
                 .Configure<SelectingProcessorAccessorOptions>(cfg =>
                 {

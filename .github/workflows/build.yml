@@ -1,145 +1,550 @@
 name: Build Chaptarr
 
 on:
-  push:
-    branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
   workflow_call:
+    inputs:
+      release-frontend:
+        type: boolean
+        default: false
   workflow_dispatch:
 
-# Tests only, never publishes. PRs and merges are both validated automatically, but
-# nothing reaches users until release.yml is run by hand; docker-publish.yml is
-# workflow_call-only, so no run started here can push an image.
-
-# One live run per PR and per branch: a newer push supersedes the older run, so a
-# batch of merges costs one build of the combined result rather than one each.
-# Release-called runs are never cancelled - that would silently drop the gate.
+# Tests only, never publishes. Runs on PRs, not again after merge.
+# Release-called runs are never cancelled.
 concurrency:
   group: build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        include:
-          - os: ubuntu-latest
-            platform: linux
-          - os: windows-latest
-            platform: win
-          - os: macos-latest
-            platform: osx
+  # Validate the UI before release.yml creates a tag or release, not just during
+  # the later Docker build. The same frontend is used on every runtime platform.
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      browser-result: ${{ steps.browser_checks.outcome }}
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
+    - name: Setup Node
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version-file: package.json
+
+    - name: Setup Yarn
+      run: npm install -g "yarn@$(node -p 'require("./package.json").volta.yarn')" --force
+
+    - name: Install frontend dependencies
+      id: frontend_deps
+      run: yarn install --frozen-lockfile
+
+    - name: Install Chromium
+      id: browser_deps
+      if: ${{ !cancelled() && steps.frontend_deps.outcome == 'success' }}
+      timeout-minutes: 10
+      run: yarn playwright install --with-deps chromium
+
+    # Directory-based lint does not discover the .cjs checks or helpers.
+    - name: Lint browser checks
+      timeout-minutes: 5
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      run: yarn lint-browser-checks
+
+    - name: Check retag preview
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-retag-preview
+
+    - name: Check browser route capture
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 1
+      run: node --test frontend/build/capture-browser-route.test.cjs
+
+    # The browser checks the dialog and request body. Core checks filesystem deletion.
+    - name: Check author delete UI
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-author-delete
+
+    - name: Check author search and sync controls
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 10
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-author-search --with-sync
+
+    - name: Check author-entry
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-author-entry
+
+    - name: Check book-route-guards
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-book-route-guards
+
+    - name: Check header-search
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-header-search
+
+    - name: Check indexer-nfo
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-indexer-nfo
+
+    - name: Check ConfirmModal Enter behavior
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-confirm-modal
+
+    - name: Check manual import replacement confirmation
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-manual-import-confirmation
+
+    - name: Check installed-release popup
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-update-popup
+
+    - name: Check book-file deletion preview
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-book-file-delete
+
+    - name: Check Wanted Authors table and actions
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+        CHAPTARR_LAYOUT_ARTIFACTS: ${{ runner.temp }}/chaptarr-wanted-authors-evidence
+      run: yarn check-wanted-authors
+
+    - name: Upload Wanted Authors evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: wanted-authors-evidence
+        path: ${{ runner.temp }}/chaptarr-wanted-authors-evidence/*
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: Check book-cover-scope
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-book-cover-scope
+
+    - name: Check media-management-cover-scope
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-media-management-cover-scope
+
+    - name: Check import-lists
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-import-lists
+
+    - name: Check backups
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-backups
+
+    - name: Check notification-upgrade
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-notification-upgrade
+
+    - name: Check smart-narrator
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-smart-narrator
+
+    - name: Upload cover settings evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: cover-settings-evidence
+        path: ${{ runner.temp }}/chaptarr-cover-scope-*.png
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: Upload author delete evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: author-delete-evidence
+        path: ${{ runner.temp }}/chaptarr-delete-ui-*/*.png
+        retention-days: 7
+        if-no-files-found: warn
+    
+    - name: Check mobile toolbar
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+        CHAPTARR_LAYOUT_ARTIFACTS: ${{ runner.temp }}/chaptarr-toolbar-evidence
+      run: yarn check-mobile-toolbar
+
+    - name: Upload mobile toolbar evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: mobile-toolbar-evidence
+        path: ${{ runner.temp }}/chaptarr-toolbar-evidence/*.png
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: Record successful browser checks
+      id: browser_checks
+      run: echo "Browser UI checks passed."
+
+    - name: Typecheck
+      id: typecheck
+      if: ${{ !cancelled() && steps.frontend_deps.outcome == 'success' }}
+      run: yarn typecheck
+
+    - name: Check translation keys
+      id: translations
+      if: ${{ !cancelled() && steps.typecheck.outcome == 'success' }}
+      run: yarn check-translations
+
+    - name: Check user-facing JSX text
+      id: jsx_text
+      if: ${{ !cancelled() && steps.translations.outcome == 'success' }}
+      run: yarn check-jsx-literals
+
+    - name: Build frontend
+      id: frontend_build
+      if: ${{ !cancelled() && steps.jsx_text.outcome == 'success' }}
+      run: yarn build
+
+    - name: Upload validated release frontend
+      if: ${{ !cancelled() && inputs.release-frontend && steps.frontend_build.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: release-frontend-${{ github.sha }}
+        path: _output/UI/
+        if-no-files-found: error
+        retention-days: 30
+
+  compile-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
         fetch-depth: 0
+    - uses: ./.github/actions/compile-ci
 
-    - name: Guard (repo) - no merge-conflict markers
+    - name: Pack the compiled runtime
       shell: bash
+      run: tar -cf ci-runtime.tar _tests/net10.0 _output/net10.0
+
+    - name: Upload the compiled runtime
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ci-runtime-${{ runner.os }}
+        path: ci-runtime.tar
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Stage the native package
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ci-package-${{ runner.os }}
+        path: ./publish/
+        retention-days: 30
+        if-no-files-found: error
+
+  linux-core:
+    needs: compile-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - uses: ./.github/actions/load-ci-runtime
+
+    - name: Test
+      timeout-minutes: 60
+      env:
+        CHAPTARR_PHOTO_RESPONSE: ${{ runner.temp }}/author-photo-response.json
+      run: python3 build-tools/run-core-tests.py --results TestResults/core --workers 6
+
+    - name: Upload Core test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-tests-ubuntu-latest
+        path: TestResults/core
+
+    # Reuse the response emitted by the Core suite above. A correct API response
+    # alone cannot catch a carousel selecting the wrong photo after a reorder.
+    - name: Setup Node for browser check
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version-file: package.json
+
+    - name: Install browser check dependencies
+      id: browser_deps
+      timeout-minutes: 10
       run: |
-        if git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- .; then
-          echo "Merge-conflict markers found in tracked files."
+        npm install -g "yarn@$(node -p 'require("./package.json").volta.yarn')" --force
+        yarn install --frozen-lockfile
+        yarn playwright install --with-deps chromium
+
+    - name: Check author photos
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        CHAPTARR_PHOTO_RESPONSE: ${{ runner.temp }}/author-photo-response.json
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-author-photo
+
+    - name: Upload author photo evidence
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: author-photo-evidence
+        path: |
+          ${{ runner.temp }}/author-photo-response.json
+          ${{ runner.temp }}/chaptarr-photo-*/*.png
+        retention-days: 7
+        if-no-files-found: warn
+
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-linux-core
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
+
+  build-linux:
+    name: build (ubuntu-latest)
+    needs: [linux-core, frontend]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - name: Require the Linux Core and browser checks
+      shell: bash
+      env:
+        CORE_RESULT: ${{ needs.linux-core.result }}
+        BROWSER_RESULT: ${{ needs.frontend.outputs.browser-result }}
+      run: |
+        if [[ "$CORE_RESULT" != success || "$BROWSER_RESULT" != success ]]; then
+          echo "Linux Core result: $CORE_RESULT, browser result: $BROWSER_RESULT"
           exit 1
         fi
-        python -c "import json; json.load(open('package.json', encoding='utf-8'))"
 
-    - name: Guard (version) - package.json and Directory.Build.props in sync
-      shell: bash
-      run: python3 build-tools/version_guard.py sync
-
-    - name: Guard (version) - no decreases on develop
-      if: github.ref == 'refs/heads/develop' || github.base_ref == 'develop'
-      shell: bash
-      run: |
-        set -euo pipefail
-
-        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-          git fetch --no-tags origin "refs/heads/develop:refs/remotes/origin/develop"
-          COMPARE_REF="origin/develop"
-        else
-          COMPARE_REF="$(git describe --tags --match 'v*' --abbrev=0 HEAD 2>/dev/null || true)"
-
-          if [[ -z "$COMPARE_REF" ]]; then
-            echo "No reachable version tag is available for monotonic version comparison."
-            exit 1
-          fi
-        fi
-
-        python3 build-tools/version_guard.py monotonic \
-          --compare-ref "$COMPARE_REF" \
-          --event-path "$GITHUB_EVENT_PATH"
-
-    - name: Guard (version) - version-only commits stay pure
-      shell: bash
-      run: |
-        set -euo pipefail
-
-        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-          git fetch --no-tags origin "refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
-          COMPARE_REF="origin/${{ github.base_ref }}"
-        else
-          COMPARE_REF="$(git describe --tags --match 'v*' --abbrev=0 HEAD 2>/dev/null || true)"
-
-          if [[ -z "$COMPARE_REF" ]]; then
-            echo "No reachable version tag is available for version-only commit hygiene."
-            exit 1
-          fi
-        fi
-
-        python3 build-tools/version_guard.py commit-hygiene --compare-ref "$COMPARE_REF"
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+    - name: Download the staged native package
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
-        dotnet-version: 10.0.x
+        name: ci-package-${{ runner.os }}
+        path: ./publish/
 
-    - name: Cache NuGet packages
-      if: runner.os == 'Windows'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('src/NuGet.config', 'src/Directory.Packages.props', 'src/Directory.Build.props', 'src/Directory.Build.targets', 'src/Targets/**/*.targets', 'src/Chaptarr.NoTests.sln', 'src/**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-nuget-
-    
-    # FFmpeg is intentionally not downloaded in this compile/test workflow.
-    # Source builds resolve bundled tools first and then the system PATH; explicit
-    # native packaging owns bundled-tool acquisition and validation.
-
-    - name: Restore dependencies
-      run: |
-        dotnet restore src/Chaptarr.NoTests.sln
-        dotnet restore src/Chaptarr.Core.Test/Chaptarr.Core.Test.csproj
-    
-    - name: Build
-      run: dotnet build src/Chaptarr.NoTests.sln --configuration Release --no-restore
-    
-    - name: Test
-      run: dotnet test src/Chaptarr.Core.Test/Chaptarr.Core.Test.csproj --configuration Release --no-restore --verbosity normal
-    
-    - name: Publish
-      run: |
-        dotnet publish src/NzbDrone.Console/Chaptarr.Console.csproj -c Release -f net10.0 -o ./publish/Chaptarr
-        dotnet publish src/NzbDrone.Update/Chaptarr.Update.csproj -c Release -f net10.0 -o ./publish/Chaptarr/Chaptarr.Update
-    
     - name: Upload artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: chaptarr-${{ matrix.platform }}
+        name: chaptarr-linux
         path: ./publish/
         retention-days: 7
         if-no-files-found: error
 
-  postgres-migrations:
+  build-macos:
+    name: build (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        fetch-depth: 0
+    - uses: ./.github/actions/compile-ci
+
+    - name: Test
+      timeout-minutes: 60
+      env:
+        CHAPTARR_PHOTO_RESPONSE: ${{ runner.temp }}/author-photo-response.json
+      run: python3 build-tools/run-core-tests.py --results TestResults/core --workers 6
+
+    - name: Upload Core test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-tests-macos-latest
+        path: TestResults/core
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: chaptarr-osx
+        path: ./publish/
+        retention-days: 7
+        if-no-files-found: error
+
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-build-macos
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
+
+  compile-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      with:
+        fetch-depth: 0
+    - uses: ./.github/actions/compile-ci
+
+    - name: Pack the compiled runtime
+      shell: bash
+      run: tar -cf ci-runtime.tar _tests/net10.0
+
+    - name: Upload the compiled runtime
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ci-runtime-${{ runner.os }}
+        path: ci-runtime.tar
+        if-no-files-found: error
+        retention-days: 30
+
+    - name: Stage the native package
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ci-package-${{ runner.os }}
+        path: ./publish/
+        retention-days: 30
+        if-no-files-found: error
+
+  windows-core:
+    needs: compile-windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - uses: ./.github/actions/load-ci-runtime
+
+    - name: Test
+      timeout-minutes: 60
+      env:
+        CHAPTARR_PHOTO_RESPONSE: ${{ runner.temp }}/author-photo-response.json
+      run: python3 build-tools/run-core-tests.py --results TestResults/core --workers 6 --partition ${{ matrix.part }}/2
+
+    - name: Upload Core test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: windows-core-part-${{ matrix.part }}
+        retention-days: 30
+        path: TestResults/core
+
+  build-windows:
+    name: build (windows-latest)
+    needs: windows-core
+    if: ${{ always() }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - name: Download Core test partitions
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        pattern: windows-core-part-*
+        path: core-parts
+
+    - name: Verify and combine Core test partitions
+      shell: bash
+      run: python3 build-tools/run-core-tests.py --results TestResults/core --collect-partitions core-parts/windows-core-part-0 core-parts/windows-core-part-1
+
+    - name: Upload combined test results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-tests-windows-latest
+        path: TestResults/core
+
+    - name: Require successful test workers
+      shell: bash
+      env:
+        WORKER_RESULT: ${{ needs.windows-core.result }}
+      run: test "$WORKER_RESULT" = success
+
+    - name: Download the staged native package
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ci-package-${{ runner.os }}
+        path: ./publish/
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: chaptarr-win
+        path: ./publish/
+        retention-days: 7
+        if-no-files-found: error
+
+    - name: Upload case coverage for the lane union
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: case-coverage-build-windows
+        path: TestResults/core/case-coverage.json
+        if-no-files-found: error
+        retention-days: 30
+
+  postgres-core:
+    needs: compile-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CHAPTARR_REQUIRE_POSTGRES: 'true'
     services:
       postgres:
         image: postgres:16
@@ -157,19 +562,16 @@ jobs:
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
-    - name: Setup .NET
-      uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
-      with:
-        dotnet-version: 10.0.x
+    - uses: ./.github/actions/load-ci-runtime
 
     - name: Install PostgreSQL client
       shell: bash
       run: |
         set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y postgresql-client
+        sudo sh build-tools/install-postgres-clients.sh
 
     - name: Create databases
+      if: matrix.part == 0
       shell: bash
       env:
         PGPASSWORD: chaptarr
@@ -179,13 +581,22 @@ jobs:
         psql -h localhost -U chaptarr -d postgres -c 'CREATE DATABASE "chaptarr-log";'
         psql -h localhost -U chaptarr -d postgres -c 'CREATE DATABASE "chaptarr-cache";'
 
-    - name: Restore dependencies
-      run: dotnet restore src/Chaptarr.NoTests.sln
+    - name: Test - Core suite with PostgreSQL required
+      timeout-minutes: 60
+      env:
+        CHAPTARR_TEST_POSTGRES_CONNECTION_STRING: "Host=localhost;Port=5432;Database=postgres;Username=chaptarr;Password=chaptarr;Pooling=false"
+      run: python3 build-tools/run-core-tests.py --results TestResults/postgres --workers 6 --partition ${{ matrix.part }}/2
 
-    - name: Build (migrations smoke)
-      run: dotnet build src/Chaptarr.NoTests.sln --configuration Release --no-restore
+    - name: Upload PostgreSQL test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: postgres-core-part-${{ matrix.part }}
+        retention-days: 30
+        path: TestResults/postgres
 
     - name: Smoke - migrate up on fresh PostgreSQL
+      if: matrix.part == 0
       shell: bash
       env:
         Chaptarr__Postgres__Host: localhost
@@ -203,9 +614,15 @@ jobs:
         DATA_DIR="$(mktemp -d)"
         echo "Using data dir: $DATA_DIR"
 
-        dotnet run --project src/NzbDrone.Console/Chaptarr.Console.csproj -c Release --no-build --framework net10.0 -- \
+        dotnet _output/net10.0/Chaptarr.dll \
           /nobrowser "/data=$DATA_DIR" > app.log 2>&1 &
         pid=$!
+        cleanup() {
+          kill "$pid" >/dev/null 2>&1 || true
+          wait "$pid" >/dev/null 2>&1 || true
+          rm -rf -- "$DATA_DIR"
+        }
+        trap cleanup EXIT
 
         ready=""
         for i in $(seq 1 90); do
@@ -216,9 +633,6 @@ jobs:
           sleep 1
         done
 
-        kill "$pid" >/dev/null 2>&1 || true
-        wait "$pid" >/dev/null 2>&1 || true
-
         if [ "$ready" != "yes" ]; then
           echo "Chaptarr failed to start or /ping did not become ready."
           tail -n 400 app.log || true
@@ -226,3 +640,64 @@ jobs:
         fi
 
         echo "PostgreSQL migrations smoke test passed."
+
+  postgres-migrations:
+    needs: [postgres-core, linux-core, build-macos, build-windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - name: Download Core test partitions
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        pattern: postgres-core-part-*
+        path: core-parts
+
+    - name: Verify and combine Core test partitions
+      shell: bash
+      run: python3 build-tools/run-core-tests.py --results TestResults/postgres --collect-partitions core-parts/postgres-core-part-0 core-parts/postgres-core-part-1
+
+    - name: Upload combined test results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-tests-postgres
+        path: TestResults/postgres
+
+    - name: Require successful test workers
+      shell: bash
+      env:
+        WORKER_RESULT: ${{ needs.postgres-core.result }}
+      run: test "$WORKER_RESULT" = success
+
+    - name: Download Linux, macOS and Windows case coverage
+      # A failed producer already fails its own required check. Don't turn it
+      # into an unrelated missing-report failure here; healthy reports remain required.
+      if: >-
+        needs.linux-core.result == 'success' &&
+        needs.build-macos.result == 'success' &&
+        needs.build-windows.result == 'success'
+      id: lane_reports
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        pattern: case-coverage-*
+        path: lane-coverage
+
+    - name: Require every non-explicit Core test to pass in at least one lane
+      if: steps.lane_reports.outcome == 'success'
+      id: case_union
+      run: >-
+        python3 build-tools/run-core-tests.py --results TestResults/lane-coverage --verify-lanes
+        lane-coverage/case-coverage-linux-core/case-coverage.json
+        lane-coverage/case-coverage-build-macos/case-coverage.json
+        lane-coverage/case-coverage-build-windows/case-coverage.json
+        TestResults/postgres/case-coverage.json
+
+    - name: Upload lane coverage summary
+      if: ${{ !cancelled() && (steps.case_union.outcome == 'success' || steps.case_union.outcome == 'failure') }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: core-test-lane-coverage
+        path: TestResults/lane-coverage/lane-coverage.json
+        retention-days: 30

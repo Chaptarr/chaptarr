@@ -58,7 +58,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var importResults = new List<ImportResult>();
             var subject = new ImportApprovedBooks(
                 null, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null,
+                null, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  null, null, null, null, null,
                 LogManager.GetLogger("ImportApprovedBooksEbookAlternativeFixture"));
 
             var retained = subject.SelectSingleEbookAlternative(decisions, author, importResults);
@@ -67,6 +67,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(retained.Single().Item.Quality.Quality, Is.EqualTo(Quality.AZW3));
             Assert.That(importResults, Has.Count.EqualTo(3));
             Assert.That(importResults.All(r => r.Result == ImportResultType.Rejected), Is.True);
+            Assert.That(importResults.All(result => result.ImportDecision.Rejections.Single().Category == "EbookAlternative"), Is.True);
         }
 
         [Test]
@@ -170,7 +171,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             return new ImportApprovedBooks(
                 null, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null,
+                null, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  null, null, null, null, null,
                 LogManager.GetLogger("ImportApprovedBooksEbookAlternativeFixture"));
         }
 

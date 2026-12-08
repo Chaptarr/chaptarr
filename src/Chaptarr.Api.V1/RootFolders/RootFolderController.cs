@@ -5,12 +5,15 @@ using Chaptarr.Http;
 using Chaptarr.Http.REST;
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
+using Newtonsoft.Json.Linq;
 using NzbDrone.Common.Extensions;
-using NzbDrone.Common.Http;
+using NzbDrone.Common.Serializer;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Localization;
+using NzbDrone.Core.Profiles.Metadata;
+using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Validation;
 using NzbDrone.Core.Validation.Paths;
@@ -68,20 +71,16 @@ namespace Chaptarr.Api.V1.RootFolders
                 .SetValidator(pathExistsValidator)
                 .SetValidator(systemFolderValidator)
                 .SetValidator(folderReadableValidator)
-                .SetValidator(folderWritableValidator);
+                .SetValidator(folderWritableValidator).WithErrorCode("RootFolderNotWritable");
 
             PostValidator.RuleFor(c => c.Path)
                 .SetValidator(rootFolderValidator);
-
-            PostValidator.RuleFor(c => c)
-                .Must(HasAtLeastOneConfiguredMediaSide)
-                .WithMessage("Mixed root folders must configure at least one media type with quality and metadata profiles");
 
             AddMediaSettingsValidation(BookMediaType.Audiobook, qualityProfileExistsValidator, metadataProfileExistsValidator);
             AddMediaSettingsValidation(BookMediaType.Ebook, qualityProfileExistsValidator, metadataProfileExistsValidator);
 
             SharedValidator.RuleFor(c => c)
-                .Must(x => CalibreLibraryOnlyUsedOnce(x))
+                .Must(x => CalibreLibraryOnlyUsedOnce(CalibreLibraryIdentity.GetKey(x.UseSsl, x.Host, x.Port, x.UrlBase, x.Library), x.Id))
                 .When(x => x.IsCalibreLibrary)
                 .WithMessage("Calibre library is already configured as a root folder");
 
@@ -98,6 +97,15 @@ namespace Chaptarr.Api.V1.RootFolders
             SharedValidator.RuleFor(c => c.OutputProfile).IsEnumName(typeof(CalibreProfile));
         }
 
+        private RootFolder _storedRootForValidation;
+
+        private RootFolder GetStoredRoot(RootFolderResource resource)
+        {
+            if (HttpContext?.Request.Method != "PUT" || resource.Id <= 0) return null;
+            if (_storedRootForValidation?.Id != resource.Id) _storedRootForValidation = _rootFolderService.Get(resource.Id);
+            return _storedRootForValidation;
+        }
+
         private void AddMediaSettingsValidation(
             BookMediaType mediaType,
             QualityProfileExistsValidator qualityProfileExistsValidator,
@@ -105,32 +113,32 @@ namespace Chaptarr.Api.V1.RootFolders
         {
             var mediaLabel = mediaType == BookMediaType.Audiobook ? "audiobook" : "ebook";
 
-            PostValidator.RuleFor(resource => RootFolderResourceMapper.GetQualityProfileId(resource, mediaType))
+            // Every supported format needs usable profiles on both create and edit.
+            SharedValidator.RuleFor(resource => RootFolderResourceMapper.GetQualityProfileId(resource, mediaType))
                 .Cascade(CascadeMode.Stop)
                 .NotNull()
-                .WithMessage($"A {mediaLabel} quality profile is required")
+                .WithMessage($"An {mediaLabel} quality profile is required")
                 .GreaterThan(0)
                 .WithMessage($"A valid {mediaLabel} quality profile is required")
-                .SetValidator(qualityProfileExistsValidator)
+                .SetValidator(qualityProfileExistsValidator.ForType(mediaType == BookMediaType.Audiobook ? ProfileType.Audiobook : ProfileType.Ebook,
+                    value => mediaType == BookMediaType.Audiobook
+                        ? GetStoredRoot((RootFolderResource)value)?.GetAudiobookSettings()?.QualityProfileId
+                        : GetStoredRoot((RootFolderResource)value)?.GetEbookSettings()?.QualityProfileId))
                 .When(resource => RequiresMediaSettings(resource, mediaType))
                 .WithName($"{mediaLabel}QualityProfileId");
 
-            PostValidator.RuleFor(resource => RootFolderResourceMapper.GetMetadataProfileId(resource, mediaType))
+            SharedValidator.RuleFor(resource => RootFolderResourceMapper.GetMetadataProfileId(resource, mediaType))
                 .Cascade(CascadeMode.Stop)
                 .NotNull()
                 .WithMessage($"An {mediaLabel} metadata profile is required")
                 .GreaterThan(0)
                 .WithMessage($"A valid {mediaLabel} metadata profile is required")
-                .SetValidator(metadataProfileExistsValidator)
+                .SetValidator(metadataProfileExistsValidator.ForType(mediaType == BookMediaType.Audiobook ? MetadataProfileType.Audiobook : MetadataProfileType.Ebook,
+                    value => mediaType == BookMediaType.Audiobook
+                        ? GetStoredRoot((RootFolderResource)value)?.GetAudiobookSettings()?.MetadataProfileId
+                        : GetStoredRoot((RootFolderResource)value)?.GetEbookSettings()?.MetadataProfileId))
                 .When(resource => RequiresMediaSettings(resource, mediaType))
                 .WithName($"{mediaLabel}MetadataProfileId");
-        }
-
-        private static bool HasAtLeastOneConfiguredMediaSide(RootFolderResource resource)
-        {
-            return resource?.FolderType != (int)FolderType.Mixed ||
-                   RootFolderResourceMapper.HasAnyMediaTypeSettings(resource, BookMediaType.Audiobook) ||
-                   RootFolderResourceMapper.HasAnyMediaTypeSettings(resource, BookMediaType.Ebook);
         }
 
         private static bool RequiresMediaSettings(RootFolderResource resource, BookMediaType mediaType)
@@ -156,26 +164,27 @@ namespace Chaptarr.Api.V1.RootFolders
                 return mediaType == BookMediaType.Ebook;
             }
 
-            return folderType == FolderType.Mixed &&
-                   RootFolderResourceMapper.HasAnyMediaTypeSettings(resource, mediaType);
+            return folderType == FolderType.Mixed;
         }
 
-        private bool CalibreLibraryOnlyUsedOnce(RootFolderResource settings)
+        private bool CalibreLibraryOnlyUsedOnce(string newUri, int rootFolderId)
         {
-            var newUri = GetLibraryUri(settings);
-            return !_rootFolderService.All().Exists(x => x.Id != settings.Id &&
+            return newUri == null || !_rootFolderService.All().Exists(x => x.Id != rootFolderId &&
                                                     x.CalibreSettings != null &&
-                                                    GetLibraryUri(x.CalibreSettings) == newUri);
+                                                    CalibreLibraryIdentity.GetKey(x.CalibreSettings) == newUri);
         }
 
-        private string GetLibraryUri(RootFolderResource settings)
+        private void TestCalibreLibrary(RootFolder model)
         {
-            return HttpUri.CombinePath(HttpRequestBuilder.BuildBaseUrl(settings.UseSsl, settings.Host, settings.Port, settings.UrlBase), settings.Library);
-        }
-
-        private string GetLibraryUri(CalibreSettings settings)
-        {
-            return HttpUri.CombinePath(HttpRequestBuilder.BuildBaseUrl(settings.UseSsl, settings.Host, settings.Port, settings.UrlBase), settings.Library);
+            _calibreProxy.Test(model.CalibreSettings);
+            // Test resolves a blank library to the server's default before it can be persisted.
+            if (!CalibreLibraryOnlyUsedOnce(CalibreLibraryIdentity.GetKey(model.CalibreSettings), model.Id))
+            {
+                throw new ValidationException(new[]
+                {
+                    new FluentValidation.Results.ValidationFailure("Library", "Calibre library is already configured as a root folder")
+                });
+            }
         }
 
         protected override RootFolderResource GetResourceById(int id)
@@ -191,7 +200,7 @@ namespace Chaptarr.Api.V1.RootFolders
 
             if (model.IsCalibreLibrary)
             {
-                _calibreProxy.Test(model.CalibreSettings);
+                TestCalibreLibrary(model);
             }
 
             return Created(_rootFolderService.Add(model).Id);
@@ -232,14 +241,19 @@ namespace Chaptarr.Api.V1.RootFolders
             if (model.IsCalibreLibrary)
             {
                 if (model.CalibreSettings != null &&
-                    !string.IsNullOrWhiteSpace(model.CalibreSettings.Username) &&
                     string.IsNullOrWhiteSpace(rootFolderResource.Password) &&
-                    existingRootFolder.CalibreSettings != null)
+                    existingRootFolder.CalibreSettings != null &&
+                    (!string.IsNullOrWhiteSpace(model.CalibreSettings.Username) ||
+                     string.IsNullOrWhiteSpace(existingRootFolder.CalibreSettings.Username)))
                 {
                     model.CalibreSettings.Password = existingRootFolder.CalibreSettings.Password;
                 }
 
-                _calibreProxy.Test(model.CalibreSettings);
+                if (!existingRootFolder.IsCalibreLibrary ||
+                    !JToken.DeepEquals(JToken.Parse(existingRootFolder.CalibreSettings.ToJson()), JToken.Parse(model.CalibreSettings.ToJson())))
+                {
+                    TestCalibreLibrary(model);
+                }
             }
 
             _rootFolderService.Update(model);

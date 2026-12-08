@@ -1,28 +1,30 @@
 using System;
 using System.Collections.Generic;
+using System.IO.Abstractions;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using Chaptarr.Api.V1.RootFolders;
-using Chaptarr.Core.Test;
 using Chaptarr.Http.REST;
 using FluentValidation.Results;
-using NLog;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using NUnit.Framework;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.EnvironmentInfo;
-using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Serializer;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Localization;
-using NzbDrone.Core.Profiles.Metadata;
-using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Validation;
 using NzbDrone.Core.Validation.Paths;
 using NzbDrone.SignalR;
+using static Chaptarr.Core.Test.Common.InterfaceProxy;
 
 namespace Chaptarr.Core.Test.Api
 {
@@ -45,9 +47,10 @@ namespace Chaptarr.Core.Test.Api
             public RootFolder Updated { get; private set; }
             public int UpdateCallCount { get; private set; }
 
-            public List<RootFolder> All() => new();
+            public List<RootFolder> Roots { get; set; } = new();
+            public List<RootFolder> All() => Roots;
             public List<RootFolder> AllWithSpaceStats() => new();
-            public RootFolder Add(RootFolder rootFolder) => throw new NotImplementedException();
+            public RootFolder Add(RootFolder rootFolder) { rootFolder.Id = 42; Existing = rootFolder; return rootFolder; }
 
             public RootFolder Update(RootFolder rootFolder)
             {
@@ -65,6 +68,24 @@ namespace Chaptarr.Core.Test.Api
             public string GetBestRootFolderPath(string path, List<RootFolder> allRootFolders) => throw new NotImplementedException();
         }
 
+        private class ValidationEnvironmentProxy<T> : DispatchProxy where T : class
+        {
+            public bool Writable { get; set; } = true;
+            protected override object Invoke(MethodInfo method, object[] args)
+            {
+                return method.Name switch
+                {
+                    "get_RecycleBin" => string.Empty,
+                    "get_StartUpFolder" => @"C:\application".AsOsAgnostic(),
+                    "get_IsWindowsService" => false,
+                    nameof(IDiskProvider.FolderExists) => true,
+                    nameof(IDiskProvider.FolderWritable) => Writable,
+                    nameof(IDiskProvider.GetFileInfos) => new List<IFileInfo>(),
+                    _ => throw new NotImplementedException(method.Name)
+                };
+            }
+        }
+
         private sealed class StubAuthorService : IAuthorService
         {
             private readonly List<Author> _authors;
@@ -77,23 +98,25 @@ namespace Chaptarr.Core.Test.Api
             public List<Author> GetAllAuthors(bool bypassCache = false) => _authors;
 
             public Author GetAuthor(int authorId) => throw new NotImplementedException();
+            public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
             public List<Author> GetAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
             public Author AddAuthor(Author newAuthor, bool doRefresh) => throw new NotImplementedException();
             public List<Author> AddAuthors(List<Author> newAuthors, bool doRefresh) => throw new NotImplementedException();
             public Author FindByProviderId(string provider, string providerId) => throw new NotImplementedException();
             public Author FindByName(string title) => throw new NotImplementedException();
-            public Author FindByNameInexact(string title) => throw new NotImplementedException();
             public List<Author> GetCandidates(string title) => throw new NotImplementedException();
             public List<Author> GetReportCandidates(string reportTitle) => throw new NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new NotImplementedException();
+            public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new NotImplementedException();
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new NotImplementedException();
+            public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
             public Author UpdateAuthor(Author author) => throw new NotImplementedException();
             public Author UpdateAuthorProgressiveSettings(Author author, int? audiobookQualityProfileId, int? audiobookMetadataProfileId, bool? audiobookMonitored, NewItemMonitorTypes? audiobookMonitorNewItems, int? ebookQualityProfileId, int? ebookMetadataProfileId, bool? ebookMonitored, NewItemMonitorTypes? ebookMonitorNewItems, string rootFolderPath) => throw new NotImplementedException();
             public List<Author> UpdateAuthors(List<Author> authors, bool useExistingRelativeFolder) => throw new NotImplementedException();
-            public Dictionary<int, string> AllAuthorPaths() => throw new NotImplementedException();
+            public List<KeyValuePair<int, string>> AllAuthorPaths() => throw new NotImplementedException();
             public bool AuthorPathExists(string folder) => throw new NotImplementedException();
-            public void RemoveAddOptions(Author author) => throw new NotImplementedException();
+            public void SetAddOptions(Author author) => throw new NotImplementedException();
             public void SetMediaTypeMonitoring(int authorId, string mediaType, bool monitored) => throw new NotImplementedException();
             public long GetAuthorSizeForMediaType(int authorId, string mediaType) => throw new NotImplementedException();
             public void UpdateLastSelectedMediaType(int authorId, string mediaType) => throw new NotImplementedException();
@@ -128,38 +151,48 @@ namespace Chaptarr.Core.Test.Api
             public TestableRootFolderController(
                 StubRootFolderService rootFolderService,
                 StubAuthorService authorService,
-                StubLocalizationService localizationService)
+                StubLocalizationService localizationService, bool writable = true, ICalibreProxy calibre = null)
                 : base(
                     rootFolderService,
                     DispatchProxy.Create<IRootFolderScanService, ThrowingProxy<IRootFolderScanService>>(),
                     authorService,
-                    DispatchProxy.Create<ICalibreProxy, ThrowingProxy<ICalibreProxy>>(),
+                    calibre ?? DispatchProxy.Create<ICalibreProxy, ThrowingProxy<ICalibreProxy>>(),
                     ConfigServiceTestProxy.Create(),
                     localizationService,
                     DispatchProxy.Create<IBroadcastSignalRMessage, ThrowingProxy<IBroadcastSignalRMessage>>(),
-                    new RecycleBinValidator(DispatchProxy.Create<IConfigService, ThrowingProxy<IConfigService>>()),
+                    new RecycleBinValidator(DispatchProxy.Create<IConfigService, ValidationEnvironmentProxy<IConfigService>>()),
                     new RootFolderValidator(rootFolderService),
-                    new PathExistsValidator(DispatchProxy.Create<IDiskProvider, ThrowingProxy<IDiskProvider>>()),
+                    new PathExistsValidator(DispatchProxy.Create<IDiskProvider, ValidationEnvironmentProxy<IDiskProvider>>()),
                     new MappedNetworkDriveValidator(
-                        DispatchProxy.Create<IRuntimeInfo, ThrowingProxy<IRuntimeInfo>>(),
-                        DispatchProxy.Create<IDiskProvider, ThrowingProxy<IDiskProvider>>()),
-                    new StartupFolderValidator(DispatchProxy.Create<IAppFolderInfo, ThrowingProxy<IAppFolderInfo>>()),
+                        DispatchProxy.Create<IRuntimeInfo, ValidationEnvironmentProxy<IRuntimeInfo>>(),
+                        DispatchProxy.Create<IDiskProvider, ValidationEnvironmentProxy<IDiskProvider>>()),
+                    new StartupFolderValidator(DispatchProxy.Create<IAppFolderInfo, ValidationEnvironmentProxy<IAppFolderInfo>>()),
                     new SystemFolderValidator(),
-                    new FolderWritableValidator(DispatchProxy.Create<IDiskProvider, ThrowingProxy<IDiskProvider>>()),
-                    new FolderReadableValidator(DispatchProxy.Create<IDiskProvider, ThrowingProxy<IDiskProvider>>()),
+                    new FolderWritableValidator(CreateWritableDisk(writable)),
+                    new FolderReadableValidator(DispatchProxy.Create<IDiskProvider, ValidationEnvironmentProxy<IDiskProvider>>()),
                     new QualityProfileExistsValidator(new TestQualityProfileService()),
                     new MetadataProfileExistsValidator(new TestMetadataProfileService()))
             {
             }
 
-            public ValidationResult ValidatePost(RootFolderResource resource)
-            {
-                return PostValidator.Validate(resource);
-            }
-
             public ValidationResult ValidateShared(RootFolderResource resource)
             {
                 return SharedValidator.Validate(resource);
+            }
+
+            public void ValidateRequest(string verb, RootFolderResource resource)
+            {
+                var http = new DefaultHttpContext();
+                http.Request.Method = verb;
+                http.Request.Path = "/api/v1/rootfolder";
+                var descriptor = new ControllerActionDescriptor
+                {
+                    MethodInfo = typeof(RootFolderController).GetMethod(verb == "POST" ? nameof(CreateRootFolder) : nameof(UpdateRootFolder))
+                };
+                var action = new ActionContext(http, new RouteData(), descriptor);
+                ControllerContext = new ControllerContext(action);
+                OnActionExecuting(new ActionExecutingContext(action, new List<IFilterMetadata>(),
+                    new Dictionary<string, object> { ["rootFolderResource"] = resource }, this));
             }
         }
 
@@ -171,6 +204,133 @@ namespace Chaptarr.Core.Test.Api
             localizationService ??= new StubLocalizationService();
 
             return new TestableRootFolderController(rootFolderService, authorService, localizationService);
+        }
+
+        private static IDiskProvider CreateWritableDisk(bool writable)
+        {
+            var disk = DispatchProxy.Create<IDiskProvider, ValidationEnvironmentProxy<IDiskProvider>>();
+            ((ValidationEnvironmentProxy<IDiskProvider>)(object)disk).Writable = writable;
+            return disk;
+        }
+
+        [TestCase("create")]
+        [TestCase("enable")]
+        [TestCase("unchanged")]
+        [TestCase("name")]
+        [TestCase("anonymous-null")]
+        [TestCase("anonymous-empty")]
+        [TestCase("anonymous-legacy-password")]
+        [TestCase("disable-auth")]
+        [TestCase("password")]
+        [TestCase("host")]
+        [TestCase("library")]
+        [TestCase("disable")]
+        public void calibre_is_tested_only_for_creation_enabling_or_changed_settings(string change)
+        {
+            var existing = new RootFolder
+            {
+                Id = 42, Name = "Books", Path = @"C:\books".AsOsAgnostic(), FolderType = FolderType.Ebook,
+                IsCalibreLibrary = change != "enable",
+                CalibreSettings = new CalibreSettings { Host = "localhost", Library = "Books", Username = "reader", Password = "saved" }
+            };
+            if (change.StartsWith("anonymous"))
+            {
+                existing.CalibreSettings.Username = string.Empty;
+                existing.CalibreSettings.Password = change == "anonymous-null" ? null : change == "anonymous-legacy-password" ? "saved" : string.Empty;
+            }
+            var roots = new StubRootFolderService { Existing = existing };
+            if (change != "create") roots.Roots.Add(existing);
+            var tests = 0;
+            string testedPassword = null;
+            var controller = new TestableRootFolderController(roots, new StubAuthorService(new List<Author>()), new StubLocalizationService(),
+                calibre: Proxy<ICalibreProxy>((method, args) =>
+                {
+                    Assert.That(method.Name, Is.EqualTo(nameof(ICalibreProxy.Test)));
+                    tests++;
+                    testedPassword = ((CalibreSettings)args[0]).Password;
+                    return null;
+                }));
+            var originalPassword = existing.CalibreSettings.Password;
+            var resource = existing.ToResource();
+            resource.IsCalibreLibrary = change != "disable";
+            if (change == "disable-auth") resource.Username = string.Empty;
+            if (change == "name") resource.Name = "New name";
+            if (change == "password") resource.Password = "changed";
+            if (change == "host") resource.Host = "another-host";
+            if (change == "library") resource.Library = "Other";
+            if (change == "create") { resource.Password = "saved"; controller.CreateRootFolder(resource); }
+            else controller.UpdateRootFolder(resource);
+            if (change.StartsWith("anonymous")) Assert.That(roots.Updated.CalibreSettings.Password, Is.EqualTo(originalPassword));
+            Assert.That(tests, Is.EqualTo(change is "unchanged" or "name" or "disable" or "anonymous-null" or "anonymous-empty" or "anonymous-legacy-password" ? 0 : 1));
+            if (change != "create") Assert.That(roots.UpdateCallCount, Is.EqualTo(1));
+            if (tests > 0) Assert.That(testedPassword, Is.EqualTo(change == "password" ? "changed" : change == "disable-auth" ? string.Empty : "saved"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void resolved_default_library_cannot_duplicate_an_existing_root(bool update)
+        {
+            var existing = new RootFolder { Id = 42, Path = @"C:\other".AsOsAgnostic(), FolderType = FolderType.Ebook };
+            var roots = new StubRootFolderService { Existing = existing, Roots = new()
+            {
+                new RootFolder { Id = 1, CalibreSettings = new CalibreSettings { Host = "localhost", Library = "books" } }
+            } };
+            var controller = new TestableRootFolderController(roots, new StubAuthorService(new List<Author>()), new StubLocalizationService(),
+                calibre: Proxy<ICalibreProxy>((_, args) => { ((CalibreSettings)args[0]).Library = "books"; return null; }));
+            var resource = existing.ToResource();
+            resource.IsCalibreLibrary = true;
+            resource.Host = "localhost";
+            resource.Port = roots.Roots[0].CalibreSettings.Port;
+            resource.Library = string.Empty;
+            Assert.That(controller.ValidateShared(resource).Errors.Select(failure => failure.ErrorMessage),
+                Does.Not.Contain("Calibre library is already configured as a root folder"));
+            var error = Assert.Throws<FluentValidation.ValidationException>(() =>
+            {
+                if (update) controller.UpdateRootFolder(resource);
+                else controller.CreateRootFolder(resource);
+            });
+            Assert.That(error.Errors.Single().ErrorMessage, Is.EqualTo("Calibre library is already configured as a root folder"));
+            Assert.That(roots.Existing, Is.SameAs(existing));
+            Assert.That(roots.UpdateCallCount, Is.Zero);
+        }
+
+        [TestCase(false)] [TestCase(true)]
+        public void duplicate_calibre_library_uses_the_same_normalized_identity_as_backoff(bool sameLibrary)
+        {
+            var settings = new CalibreSettings { Host = "localhost", Port = 8080, UrlBase = "/calibre", Library = "books" };
+            var roots = new StubRootFolderService { Roots = new() { new RootFolder { Id = 1, Path = @"C:\existing".AsOsAgnostic(), CalibreSettings = settings } } };
+            var controller = BuildController(roots, new StubAuthorService(new List<Author>()));
+            var resource = new RootFolderResource { Id = 2, Name = "Other", Path = @"C:\other".AsOsAgnostic(), FolderType = (int)FolderType.Ebook,
+                IsCalibreLibrary = true, Host = "LOCALHOST", Port = 8080, UrlBase = "/calibre/", Library = sameLibrary ? "books" : "other" };
+            var result = controller.ValidateShared(resource);
+            Assert.That(result.Errors.Any(failure => failure.ErrorMessage == "Calibre library is already configured as a root folder"), Is.EqualTo(sameLibrary));
+        }
+
+        [Test]
+        public void invalid_calibre_identities_do_not_collide()
+        {
+            var roots = new StubRootFolderService { Roots = new() { new RootFolder { Id = 1, Path = @"C:\existing".AsOsAgnostic(), CalibreSettings = new CalibreSettings { Host = "" } } } };
+            var controller = BuildController(roots, new StubAuthorService(new List<Author>()));
+            var resource = new RootFolderResource { Id = 2, Name = "Other", Path = @"C:\other".AsOsAgnostic(), FolderType = (int)FolderType.Ebook,
+                IsCalibreLibrary = true, Host = "", Port = 0 };
+            Assert.That(controller.ValidateShared(resource).Errors, Has.None.Matches<FluentValidation.Results.ValidationFailure>(failure => failure.ErrorMessage == "Calibre library is already configured as a root folder"));
+        }
+
+        [TestCase("POST")]
+        [TestCase("PUT")]
+        public void unwritable_root_reports_the_docker_bind_mount_hint_at_the_api(string verb)
+        {
+            var controller = new TestableRootFolderController(new StubRootFolderService(),
+                new StubAuthorService(new List<Author>()), new StubLocalizationService(), writable: false);
+            var resource = new RootFolderResource
+            {
+                Id = verb == "PUT" ? 42 : 0, Name = "Books", Path = @"C:\books".AsOsAgnostic(),
+                FolderType = (int)FolderType.Audiobook, AudiobookQualityProfileId = 10, AudiobookMetadataProfileId = 20
+            };
+            var error = Assert.Throws<FluentValidation.ValidationException>(() => controller.ValidateRequest(verb, resource));
+            var failure = error.Errors.Single(item => item.PropertyName.Equals("path", StringComparison.OrdinalIgnoreCase));
+            Assert.That(failure.ErrorCode, Is.EqualTo("RootFolderNotWritable"));
+            Assert.That(failure.ErrorMessage, Does.Contain("Docker bind mounts").And.Contain("root:root"));
         }
 
         [Test]
@@ -200,10 +360,10 @@ namespace Chaptarr.Core.Test.Api
         public void post_should_reject_a_single_type_root_without_profile_defaults(FolderType folderType)
         {
             var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
-            var result = controller.ValidatePost(new RootFolderResource
+            var result = controller.ValidateShared(new RootFolderResource
             {
                 Name = "Books",
-                Path = "/books".AsOsAgnostic(),
+                Path = @"C:\books".AsOsAgnostic(),
                 FolderType = (int)folderType
             });
 
@@ -216,41 +376,41 @@ namespace Chaptarr.Core.Test.Api
         public void post_should_reject_a_mixed_root_without_any_media_defaults()
         {
             var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
-            var result = controller.ValidatePost(new RootFolderResource
+            var result = controller.ValidateShared(new RootFolderResource
             {
                 Name = "Books",
-                Path = "/books".AsOsAgnostic(),
+                Path = @"C:\books".AsOsAgnostic(),
                 FolderType = (int)FolderType.Mixed
             });
 
             Assert.That(result.IsValid, Is.False);
-            Assert.That(result.Errors.Any(failure => failure.ErrorMessage.Contains("at least one media type")), Is.True);
+            Assert.That(result.Errors.Any(failure => failure.PropertyName == "audiobookQualityProfileId"), Is.True);
         }
 
         [Test]
-        public void post_should_allow_a_mixed_root_with_one_complete_media_side_and_no_monitoring_defaults()
+        public void post_should_reject_a_mixed_root_with_one_complete_media_side_and_no_monitoring_defaults()
         {
             var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
-            var result = controller.ValidatePost(new RootFolderResource
+            var result = controller.ValidateShared(new RootFolderResource
             {
                 Name = "Books",
-                Path = "/books".AsOsAgnostic(),
+                Path = @"C:\books".AsOsAgnostic(),
                 FolderType = (int)FolderType.Mixed,
                 AudiobookQualityProfileId = 10,
                 AudiobookMetadataProfileId = 20
             });
 
-            Assert.That(result.IsValid, Is.True, () => string.Join(Environment.NewLine, result.Errors));
+            Assert.That(result.Errors.Select(failure => failure.PropertyName), Is.EquivalentTo(new[] { "ebookQualityProfileId", "ebookMetadataProfileId" }));
         }
 
         [Test]
         public void post_should_reject_an_incomplete_second_side_on_a_mixed_root()
         {
             var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
-            var result = controller.ValidatePost(new RootFolderResource
+            var result = controller.ValidateShared(new RootFolderResource
             {
                 Name = "Books",
-                Path = "/books".AsOsAgnostic(),
+                Path = @"C:\books".AsOsAgnostic(),
                 FolderType = (int)FolderType.Mixed,
                 AudiobookQualityProfileId = 10,
                 AudiobookMetadataProfileId = 20,
@@ -259,6 +419,73 @@ namespace Chaptarr.Core.Test.Api
 
             Assert.That(result.IsValid, Is.False);
             Assert.That(result.Errors.Any(failure => failure.PropertyName.StartsWith("ebook", StringComparison.OrdinalIgnoreCase)), Is.True);
+        }
+
+        [Test]
+        public void request_should_validate_profiles_for_each_supported_format(
+            [Values("POST", "PUT")] string verb, [Values] FolderType folderType,
+            [Values(false, true)] bool structured, [Values(false, true)] bool complete)
+        {
+            var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
+            var resource = new RootFolderResource
+            {
+                Id = verb == "PUT" ? 42 : 0,
+                Name = "Books",
+                Path = @"C:\books".AsOsAgnostic(),
+                FolderType = (int)folderType
+            };
+            foreach (var side in new[] { BookMediaType.Audiobook, BookMediaType.Ebook })
+            {
+                if (folderType == FolderType.Audiobook && side != BookMediaType.Audiobook ||
+                    folderType == FolderType.Ebook && side != BookMediaType.Ebook)
+                {
+                    continue;
+                }
+
+                var settings = new MediaTypeSettingsResource { QualityProfileId = 10, MetadataProfileId = complete ? 20 : null };
+                if (structured)
+                {
+                    if (side == BookMediaType.Audiobook) { resource.Audiobook = settings; }
+                    else { resource.Ebook = settings; }
+                }
+                else if (side == BookMediaType.Audiobook)
+                {
+                    resource.AudiobookQualityProfileId = settings.QualityProfileId;
+                    resource.AudiobookMetadataProfileId = settings.MetadataProfileId;
+                }
+                else
+                {
+                    resource.EbookQualityProfileId = settings.QualityProfileId;
+                    resource.EbookMetadataProfileId = settings.MetadataProfileId;
+                }
+            }
+
+            if (complete)
+            {
+                Assert.DoesNotThrow(() => controller.ValidateRequest(verb, resource));
+            }
+            else
+            {
+                var error = Assert.Throws<FluentValidation.ValidationException>(() => controller.ValidateRequest(verb, resource));
+                var expected = folderType == FolderType.Mixed
+                    ? new[] { "audiobookMetadataProfileId", "ebookMetadataProfileId" }
+                    : new[] { folderType == FolderType.Audiobook ? "audiobookMetadataProfileId" : "ebookMetadataProfileId" };
+                Assert.That(error.Errors.Select(failure => failure.PropertyName), Is.EquivalentTo(expected));
+            }
+        }
+
+        [Test]
+        public void request_should_reject_an_omitted_mixed_side([Values("POST", "PUT")] string verb)
+        {
+            var controller = BuildController(new StubRootFolderService(), new StubAuthorService(new List<Author>()));
+            var resource = JsonSerializer.Deserialize<RootFolderResource>(
+                "{\"id\":42,\"name\":\"Books\",\"folderType\":0,\"audiobookQualityProfileId\":10,\"audiobookMetadataProfileId\":20}",
+                STJson.GetSerializerSettings());
+            resource.Path = @"C:\books".AsOsAgnostic();
+
+            var error = Assert.Throws<FluentValidation.ValidationException>(() => controller.ValidateRequest(verb, resource));
+
+            Assert.That(error.Errors.Select(failure => failure.PropertyName), Is.EquivalentTo(new[] { "ebookQualityProfileId", "ebookMetadataProfileId" }));
         }
 
         [Test]
