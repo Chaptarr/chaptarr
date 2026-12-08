@@ -25,7 +25,10 @@ namespace NzbDrone.Core.Books
         Edition GetEditionByProviderAndId(string providerPrefix, string providerId);
         List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId);
         Dictionary<string, List<Edition>> GetEditionsByProviderIds(string provider, IEnumerable<string> ids) => throw new NotImplementedException();
-        List<Edition> GetMonitoredEditionsForBookList(BookMediaType? mediaType);
+        /// <summary>
+        /// Returns partial editions for inventory display only. Chapter content is not loaded.
+        /// </summary>
+        List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds);
         void InsertMany(List<Edition> editions);
         void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction);
         void RefreshProviderAliases(List<Edition> editions);
@@ -211,9 +214,9 @@ namespace NzbDrone.Core.Books
                 .ToList();
         }
 
-        public List<Edition> GetMonitoredEditionsForBookList(BookMediaType? mediaType)
+        public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds)
         {
-            return _editionRepository.GetMonitoredEditionsForBookList(mediaType);
+            return _editionRepository.GetMonitoredEditionsForBookList(bookIds);
         }
 
 	        public void InsertMany(List<Edition> editions)
