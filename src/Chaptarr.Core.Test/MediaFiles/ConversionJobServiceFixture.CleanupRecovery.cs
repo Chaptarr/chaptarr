@@ -113,14 +113,14 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (state == DownloadHistoryEventType.DownloadGrabbed) reported.Add(request.DownloadId);
                     service.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [4] = reported }));
-                    typeof(ConversionJobService).GetMethod("ReviewOrphanArtifacts", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.ReviewOrphanArtifacts();
                     Assert.That(File.Exists(request.OutputPath), Is.EqualTo(state == DownloadHistoryEventType.DownloadGrabbed));
                     Assert.That(File.Exists(request.Sources[0].Path), Is.True);
                     Assert.That(repository.All(), Is.Empty);
                     if (state == DownloadHistoryEventType.DownloadGrabbed)
                         SeedClientHistory(database, request.DownloadId, DownloadHistoryEventType.DownloadImported);
                     typeof(ConversionJobService).GetField("_orphanNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-                    typeof(ConversionJobService).GetMethod("ReviewOrphanArtifacts", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.ReviewOrphanArtifacts();
                     Assert.That(File.Exists(request.OutputPath), Is.False, "The same service must revisit an artifact when its download becomes terminal");
                 }
                 finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
@@ -176,7 +176,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private static void ReviewAttention(ConversionJobService service)
         {
             typeof(ConversionJobService).GetField("_attentionNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-            typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+            service.ReviewCleanupAttention();
         }
 
         [Test]

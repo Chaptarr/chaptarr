@@ -6,6 +6,7 @@ import { createSelector } from 'reselect';
 import { toggleAuthorMonitored } from 'Store/Actions/authorActions';
 import createAuthorSelector from 'Store/Selectors/createAuthorSelector';
 import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
+import createUISettingsSelector from 'Store/Selectors/createUISettingsSelector';
 import { getAuthorMonitoredValue } from 'Utilities/Author/getAuthorMediaTypeMonitoringStatus';
 import getAuthorMediaTypeRootFolderStatus from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
 import AuthorDetailsHeader from './AuthorDetailsHeader';
@@ -16,7 +17,8 @@ function createMapStateToProps() {
     createAuthorSelector(),
     createDimensionsSelector(),
     (state, props) => props.selectedMediaType,
-    (authors, author, dimensions, selectedMediaTypeProp) => {
+    createUISettingsSelector(),
+    (authors, author, dimensions, selectedMediaTypeProp, uiSettings) => {
       if (!author) {
         return {};
       }
@@ -53,6 +55,7 @@ function createMapStateToProps() {
         isSaving: authors.isSaving,
         alternateTitles,
         isSmallScreen: dimensions.isSmallScreen,
+        shortDateFormat: uiSettings.shortDateFormat,
         selectedMediaType: effectiveMediaType,
         qualityProfileId
       };

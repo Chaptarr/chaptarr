@@ -13,13 +13,13 @@ namespace NzbDrone.Core.MediaCover
         internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
         internal static HttpResponse Get(IHttpClient client, IConfigService config, string url,
-            string userAgent = null, Stream responseStream = null, CancellationToken cancellationToken = default, TimeSpan? timeout = null, bool logHttpError = true)
+            string userAgent = null, Stream responseStream = null, CancellationToken cancellationToken = default, TimeSpan? timeout = null, bool logHttpError = true, TimeProvider timeProvider = null)
         {
             return Execute(config, url, request =>
             {
                 request.ResponseStream = responseStream;
                 return client.Get(request);
-            }, cancellationToken, timeout, userAgent, logHttpError);
+            }, cancellationToken, timeout, userAgent, logHttpError, timeProvider);
         }
 
         internal static void Download(IHttpClient client, IConfigService config, string url, string path, TimeSpan timeout)
@@ -33,15 +33,17 @@ namespace NzbDrone.Core.MediaCover
 
         private static T Execute<T>(IConfigService config, string url, Func<HttpRequest, T> fetch,
             CancellationToken cancellationToken = default, TimeSpan? timeout = null,
-            string userAgent = null, bool logHttpError = true)
+            string userAgent = null, bool logHttpError = true, TimeProvider timeProvider = null)
         {
             if (!MediaCoverUrlSafetyPolicy.TryGetSafeImageUrl(url, config, out var safeUrl, out var reason))
             {
                 throw MediaCoverUrlSafetyPolicy.BlockedUrl(url, reason);
             }
 
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(timeout ?? Timeout);
+            using var deadline = new CancellationTokenSource(timeout ?? Timeout, timeProvider ?? TimeProvider.System);
+            using var operation = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
+                : null;
             var redirected = false;
             userAgent ??= ExternalImageRequestHeaders.GetRandomUserAgent();
             var goodreadsUserAgent = GoodreadsAndroidUserAgent.GetRandom();
@@ -55,7 +57,7 @@ namespace NzbDrone.Core.MediaCover
                 RedirectLimit = 5,
                 LogHttpError = logHttpError,
                 RequestTimeout = timeout ?? Timeout,
-                CancellationToken = deadline.Token,
+                CancellationToken = operation?.Token ?? deadline.Token,
                 TargetPolicy = MediaCoverUrlSafetyPolicy.CreateTargetPolicy(config),
                 OnRedirect = current =>
                 {

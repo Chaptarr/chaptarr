@@ -1,11 +1,8 @@
 using System;
 using System.Data;
-using System.IO;
 using System.Linq;
 using Dapper;
-using Microsoft.Data.Sqlite;
 using NLog;
-using Npgsql;
 using NUnit.Framework;
 using Chaptarr.Api.V1.ImportLists;
 using Chaptarr.Core.Test.Common;
@@ -114,38 +111,14 @@ namespace Chaptarr.Core.Test.ImportLists
         [TestCase(true, true)]
         public void migration_should_leave_authors_paused_and_save_independent_options(bool postgres, bool previousVersionRecorded)
         {
-            var path = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"list_options_{Guid.NewGuid():N}.db");
-            var schema = "list_options_" + Guid.NewGuid().ToString("N");
-            var adminString = Environment.GetEnvironmentVariable("CHAPTARR_TEST_POSTGRES_CONNECTION_STRING");
-            if (postgres && string.IsNullOrEmpty(adminString))
-            {
-                Assert.Ignore("Set CHAPTARR_TEST_POSTGRES_CONNECTION_STRING to exercise PostgreSQL import-list persistence");
-            }
-
-            var connectionString = postgres
-                ? new NpgsqlConnectionStringBuilder(adminString) { Database = schema, Pooling = false }.ConnectionString
-                : new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
-            if (postgres)
-            {
-                using var admin = new NpgsqlConnection(adminString);
-                admin.Open();
-                admin.Execute($"CREATE DATABASE \"{schema}\"");
-            }
-
-            IDbConnection Open()
-            {
-                IDbConnection connection = postgres ? new NpgsqlConnection(connectionString) : new SqliteConnection(connectionString);
-                connection.Open();
-                return connection;
-            }
-
-            try
+            DualDatabaseFixture.Run(postgres, database =>
             {
                 var controller = new MigrationController(LogManager.GetCurrentClassLogger(), null);
-                controller.Migrate(connectionString, new MigrationContext(MigrationType.Main, 110),
-                    postgres ? DatabaseType.PostgreSQL : DatabaseType.SQLite);
+                IDbConnection Open() => database.OpenConnection();
+                string connectionString;
                 using (var connection = Open())
                 {
+                    connectionString = connection.ConnectionString;
                     if (previousVersionRecorded)
                     {
                         connection.Execute(@"INSERT INTO ""VersionInfo"" (""Version"", ""AppliedOn"", ""Description"") VALUES (111, @AppliedOn, 'guard_edition_fts_renames')",
@@ -234,7 +207,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     connection.Execute(@"DELETE FROM ""ImportLists"" WHERE ""Name"" LIKE 'tolerant-%'");
                 }
 
-                ImportListRepository Repository() => new(new MainDatabase(new Database("import-list-options", Open)), null);
+                ImportListRepository Repository() => new(database, null);
                 var repository = Repository();
                 var migrated = repository.All();
                 Assert.That(migrated, Has.Count.EqualTo(8));
@@ -420,20 +393,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 Assert.That(afterOmission.MonitoringOptions.AudiobookMonitor, Is.EqualTo(MonitorTypes.Existing));
                 Assert.That(afterOmission.MonitoringOptions.EbookMonitored, Is.True);
 
-            }
-            finally
-            {
-                if (postgres)
-                {
-                    using var admin = new NpgsqlConnection(adminString);
-                    admin.Open();
-                    admin.Execute($"DROP DATABASE \"{schema}\"");
-                }
-                else if (File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-            }
+            }, desiredVersion: 110);
         }
     }
 }

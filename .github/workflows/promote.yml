@@ -1,0 +1,42 @@
+name: Promote to stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Baked release version (blank selects the newest develop release)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chaptarr-publication
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.selection.outputs.tag }}
+    steps:
+    - name: Require develop
+      run: test "$GITHUB_REF" = refs/heads/develop
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - name: Select and pin the baked release version
+      id: selection
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REQUESTED_VERSION: ${{ inputs.version }}
+      run: python3 build-tools/release_workflow.py plan-promotion --version "$REQUESTED_VERSION"
+  promote:
+    needs: resolve
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      operation: promote
+      tag: ${{ needs.resolve.outputs.tag }}
+    permissions:
+      contents: write
+    secrets: inherit

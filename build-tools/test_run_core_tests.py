@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import sys
@@ -17,6 +20,23 @@ def fixture(name, count=1, serial=False, state="Runnable"):
 
 
 class CoreRunnerTests(unittest.TestCase):
+    def test_lane_union_never_hides_a_skipped_postgres_fixture_variant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lanes = [root / f"{i}.json" for i in range(4)]
+            sqlite = ["Test.AuthorFixture(False)", "test_0", 1]
+            postgres = ["Test.AuthorFixture(True)", "test_0", 1]
+            for lane in lanes:
+                runner.write_json(lane, {"passed": [sqlite], "missing": [postgres]})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.verify_lane_union(lanes, root), 1)
+                summary = json.loads((root / "lane-coverage.json").read_text())
+                self.assertIn("Test.AuthorFixture(True).test_0", summary["coverageError"])
+                runner.write_json(lanes[-1], {"passed": [sqlite, postgres], "missing": []})
+                self.assertEqual(runner.verify_lane_union(lanes, root), 0)
+                lanes[1].unlink()
+                self.assertEqual(runner.verify_lane_union(lanes, root), 1)
+
     def test_symbol_selector_includes_helper_consumers_and_partials(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -229,6 +249,62 @@ class CoreRunnerTests(unittest.TestCase):
         passed = {"fixture": "A", "name": "test_0", "outcome": "Passed"}
         with self.assertRaisesRegex(ValueError, "Previously passing"):
             runner.verify_coverage(fixtures, [dict(passed, outcome="NotExecuted")], [passed])
+
+    @staticmethod
+    def partition_reports(root, second_outcome="Passed", second_count=1):
+        fixtures = {"N.A": fixture("N.A"), "N.B": fixture("N.B", second_count)}
+        plan = {"fixtures": fixtures, "groups": [["N.A"], ["N.B"]]}
+        paths = [root / f"part-{index}" for index in range(2)]
+        summaries = []
+        for index, path in enumerate(paths):
+            runtime = path / f"shard-{index}"
+            runtime.mkdir(parents=True)
+            name = plan["groups"][index][0]
+            runner.write_json(path / "plan.json", plan)
+            summary = {"assemblySha256": "test-dll", "workers": 2, "partition": [index, 2],
+                       "postgresRequired": True, "seconds": index + 1, "shards": [{"exitCode": 0}]}
+            summaries.append(summary)
+            runner.write_json(path / "summary.json", summary)
+            outcome = second_outcome if index == 1 else "Passed"
+            (runtime / "results.trx").write_text(f'''<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+              <TestDefinitions><UnitTest id="test"><TestMethod className="{name}" /></UnitTest></TestDefinitions>
+              <Results><UnitTestResult testId="test" testName="test_0" outcome="{outcome}" /></Results>
+            </TestRun>''', encoding="utf-8")
+            for filename in ("discovery.runsettings", "discovery.log", "discovery.xml"):
+                (path / filename).touch()
+
+        output = root / "combined"
+        output.mkdir()
+        return paths, summaries, output
+
+    def test_collect_partitions_requires_the_same_complete_suite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths, summaries, output = self.partition_reports(Path(directory))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.collect_partitions(paths, output), 0)
+            self.assertEqual(json.loads((output / "summary.json").read_text())["coverage"]["outcomes"], {"Passed": 2})
+
+            for incomplete in (paths[:1], paths[::-1]):
+                with self.subTest(incomplete=incomplete), self.assertRaisesRegex(ValueError, "different test plan or environment"):
+                    runner.collect_partitions(incomplete, output)
+            runner.write_json(paths[1] / "summary.json", dict(summaries[1], postgresRequired=False))
+            with self.assertRaisesRegex(ValueError, "different test plan or environment"):
+                runner.collect_partitions(paths, output)
+
+
+    def test_collect_partitions_rejects_a_missing_case_in_shard_trx(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Valid metadata reports both shards successful, but N.B's TRX omits test_1.
+            paths, _, output = self.partition_reports(Path(directory), second_count=2)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "Test coverage changed: missing=.*N.B.*test_1"):
+                runner.collect_partitions(paths, output)
+
+    def test_collect_partitions_rejects_a_failed_case_despite_successful_shards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths, _, output = self.partition_reports(Path(directory), second_outcome="Failed")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.collect_partitions(paths, output), 1)
+            self.assertEqual(json.loads((output / "summary.json").read_text())["coverage"]["outcomes"], {"Passed": 1, "Failed": 1})
 
 
 if __name__ == "__main__":

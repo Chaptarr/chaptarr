@@ -84,7 +84,7 @@ namespace NzbDrone.Core.Backup
             }
         }
 
-        internal static string Tool(string name, int major, CancellationToken cancellationToken = default)
+        internal static string Tool(string name, int major, CancellationToken cancellationToken = default, TimeProvider timeProvider = null)
         {
             var executable = name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty);
             var candidates = new[]
@@ -96,7 +96,7 @@ namespace NzbDrone.Core.Backup
 
             foreach (var path in candidates.Where(File.Exists))
             {
-                var version = Run(path, new[] { "--version" }, null, cancellationToken, timeout: TimeSpan.FromSeconds(10));
+                var version = Run(path, new[] { "--version" }, null, cancellationToken, timeout: TimeSpan.FromSeconds(10), timeProvider: timeProvider);
                 var match = Regex.Match(version, @"PostgreSQL\)\s+(\d+)\.");
                 if (match.Success && int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) == major)
                 {
@@ -140,10 +140,10 @@ namespace NzbDrone.Core.Backup
             return value.Replace("\\", "\\\\").Replace(":", "\\:");
         }
 
-        internal static string Run(string executable, IEnumerable<string> arguments, string connectionString, CancellationToken cancellationToken, string workingFolder = null, TimeSpan? timeout = null)
+        internal static string Run(string executable, IEnumerable<string> arguments, string connectionString, CancellationToken cancellationToken, string workingFolder = null, TimeSpan? timeout = null, TimeProvider timeProvider = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(30));
+            using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromMinutes(30), timeProvider ?? TimeProvider.System);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
             var operationToken = linked.Token;
             var info = new ProcessStartInfo(executable)

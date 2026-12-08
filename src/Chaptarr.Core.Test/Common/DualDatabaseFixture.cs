@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -14,7 +15,7 @@ namespace Chaptarr.Core.Test.Common
     public static class DualDatabaseFixture
     {
         // Templates belong to this test process only; each callback owns an independent clone.
-        private static readonly Dictionary<(bool Postgres, MigrationType Type, string Admin), string> Templates = new();
+        private static readonly Dictionary<(bool Postgres, MigrationType Type, string Admin, long? Version), string> Templates = new();
 
         public static void Run(bool postgres, Action<IMainDatabase> test, MigrationType migrationType = MigrationType.Main, long? desiredVersion = null)
         {
@@ -33,15 +34,7 @@ namespace Chaptarr.Core.Test.Common
 
             try
             {
-                if (desiredVersion.HasValue)
-                {
-                    CreateDatabase(postgres, name, adminString);
-                    Migrate(postgres, connectionString, migrationType, desiredVersion);
-                }
-                else
-                {
-                    CreateDatabase(postgres, name, adminString, GetTemplate(postgres, migrationType, adminString));
-                }
+                CreateDatabase(postgres, name, adminString, GetTemplate(postgres, migrationType, adminString, desiredVersion));
                 var connectionInfo = new DatabaseConnectionInfo(postgres ? DatabaseType.PostgreSQL : DatabaseType.SQLite, connectionString);
                 // The clone is already migrated; use the application's connection initialization.
                 var factory = new DbFactory(
@@ -74,11 +67,11 @@ namespace Chaptarr.Core.Test.Common
                 new MigrationContext(migrationType, desiredVersion), postgres ? DatabaseType.PostgreSQL : DatabaseType.SQLite);
         }
 
-        private static string GetTemplate(bool postgres, MigrationType migrationType, string adminString)
+        private static string GetTemplate(bool postgres, MigrationType migrationType, string adminString, long? desiredVersion)
         {
             lock (Templates)
             {
-                var key = (postgres, migrationType, postgres ? adminString : null);
+                var key = (postgres, migrationType, postgres ? adminString : null, desiredVersion);
                 if (Templates.TryGetValue(key, out var existing))
                 {
                     return existing;
@@ -87,9 +80,11 @@ namespace Chaptarr.Core.Test.Common
                 var name = DatabaseName(postgres, "chaptarr_test_template_");
                 try
                 {
+                    var started = Stopwatch.GetTimestamp();
                     CreateDatabase(postgres, name, adminString);
-                    Migrate(postgres, ConnectionString(postgres, name, adminString), migrationType);
+                    Migrate(postgres, ConnectionString(postgres, name, adminString), migrationType, desiredVersion);
                     Templates.Add(key, name);
+                    TestContext.Progress.WriteLine($"DB template #{Templates.Count}: {(postgres ? "PostgreSQL" : "SQLite")} {migrationType} version {desiredVersion?.ToString() ?? "latest"} built in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms");
                     return name;
                 }
                 catch
@@ -113,6 +108,11 @@ namespace Chaptarr.Core.Test.Common
                 File.Copy(template, name);
             }
         }
+
+        // Some tests need an exact SQLite filename (for example inside a backup).
+        // The caller owns that file and its surrounding fixture directory.
+        public static void CreateSqliteCloneAt(string path, MigrationType migrationType = MigrationType.Main) =>
+            CreateDatabase(false, path, null, GetTemplate(false, migrationType, null, null));
 
         private static void DeleteDatabase(bool postgres, string name, string adminString)
         {

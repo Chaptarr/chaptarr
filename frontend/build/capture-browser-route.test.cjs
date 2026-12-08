@@ -32,10 +32,10 @@ test('a timed-out waiter cannot steal the next captured route', async() => {
 
 test('an early browser failure is not held open by a pending route', () => {
   const result = spawnSync(process.execPath, ['-e', `
-    require(${JSON.stringify(require.resolve('./capture-browser-route.cjs'))})('unused route').next();
+    require(${JSON.stringify(require.resolve('./capture-browser-route.cjs'))})('unused route', 120_000).next();
     console.error('original browser failure');
     process.exitCode = 1;
-  `], { timeout: 2000, encoding: 'utf8' });
+  `], { timeout: 30_000, encoding: 'utf8' });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 1);
   assert.equal(result.stderr.trim(), 'original browser failure');

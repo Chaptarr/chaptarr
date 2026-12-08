@@ -616,20 +616,7 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
   assert.deepEqual(failures, [], 'New modal openings reuse root defaults; existing positive metadata fallback excludes zero');
 }
 
-(async() => {
-  const compiler = webpack(config);
-  await new Promise((resolve, reject) => compiler.run((error, stats) => {
-    compiler.close(() => {});
-    if (error || stats.hasErrors()) {
-      reject(error || new Error(stats.toString({ all: false, errors: true })));
-    } else {
-      console.log('Browser fixture webpack compilation completed.');
-      resolve();
-    }
-  }));
-
-  console.log('Launching Chromium for the mocked browser lifecycle.');
-  const browser = await chromium.launch();
+async function checkAuthorScenario(browser, syncOnly) {
   const unloadStops = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
@@ -642,11 +629,11 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
     response.writeHead(404);
     response.end();
   });
+  const context = await browser.newContext();
   try {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const css = fs.readdirSync(path.join(output, 'Content')).find((name) => name.endsWith('.css'));
     const strings = JSON.parse(fs.readFileSync(path.join(root, 'src/NzbDrone.Core/Localization/Core/en.json')));
-    const context = await browser.newContext();
     const page = await context.newPage();
     const errors = [];
     const releaseRequests = [];
@@ -856,7 +843,7 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
         return route.fulfill({ path: path.join(output, 'Content', css), contentType: 'text/css' });
       }
       if (pathname !== '/') {
-        if (process.env.CHAPTARR_SYNC_ONLY) {
+        if (syncOnly) {
           console.error(`Unmatched sync fixture request: ${request.method()} ${url.pathname}${url.search}`);
         }
         return route.fulfill({ status: 404, body: '' });
@@ -896,7 +883,7 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
       assert.deepEqual(errors, []);
       return;
     }
-    if (process.env.CHAPTARR_SYNC_ONLY) {
+    if (syncOnly) {
       await checkAuthorSync(page, {
         importRequests, checkAddAuthorPayloads, selectAddAuthorMonitor, setAddAuthorCheckbox, strings,
         beforeInjectedFailure: () => assert.deepEqual(errors, [], 'Normal form interactions have zero browser console or page errors'),
@@ -1630,12 +1617,44 @@ async function checkModalReopenAndZeroFallback(page, seriesRequests, bookRequest
 
     console.log('Author-search browser check passed: confirmation and media boundaries, scoped grabs, incremental/final merges, explicit Stop acceptance, retry, modal isolation, terminal cancellation, and unmount cleanup.');
   } finally {
+    try {
+      await context.close();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+}
+
+(async() => {
+  const compiler = webpack(config);
+  await new Promise((resolve, reject) => compiler.run((error, stats) => {
+    compiler.close(() => {});
+    if (error || stats.hasErrors()) {
+      reject(error || new Error(stats.toString({ all: false, errors: true })));
+    } else {
+      console.log('Browser fixture webpack compilation completed.');
+      resolve();
+    }
+  }));
+
+  console.log('Launching Chromium for the mocked browser lifecycle.');
+  const browser = await chromium.launch();
+  try {
+    const modes = process.argv.includes('--with-sync') ? [false, true] : [Boolean(process.env.CHAPTARR_SYNC_ONLY)];
+    for (const syncOnly of modes) {
+      try {
+        await checkAuthorScenario(browser, syncOnly);
+      } catch (error) {
+        console.error(`Author ${syncOnly ? 'sync' : 'search'} browser checks failed`, error);
+        process.exitCode = 1;
+      }
+    }
+  } finally {
     await browser.close();
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(output, { recursive: true, force: true });
   }
 })().catch((error) => {
-  fs.rmSync(output, { recursive: true, force: true });
   console.error(error);
   process.exitCode = 1;
+}).finally(() => {
+  fs.rmSync(output, { recursive: true, force: true });
 });

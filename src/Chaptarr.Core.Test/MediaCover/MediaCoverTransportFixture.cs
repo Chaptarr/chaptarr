@@ -97,7 +97,7 @@ namespace Chaptarr.Core.Test.MediaCover
             public string Url => $"http://127.0.0.1:{Port}/cover.png";
             public Server()
             {
-                Deadline = new(TimeSpan.FromSeconds(5));
+                Deadline = new(TestDeadline.Watchdog);
                 Listener.Start();
             }
             public void Dispose()
@@ -380,7 +380,7 @@ namespace Chaptarr.Core.Test.MediaCover
             {
                 useV6.SetValue(null, true);
                 resolvedV6.SetValue(null, false);
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var deadline = new CancellationTokenSource(TestDeadline.Watchdog);
                 var families = new List<AddressFamily>();
                 using var result = await Factory().ConnectWithFallback(async (family, token) =>
                 {
@@ -447,37 +447,36 @@ namespace Chaptarr.Core.Test.MediaCover
             Assert.That(await serving, Is.Zero, "Cancellation must close the pending body read");
         }
 
-        [Test]
-        public async Task stalled_response_body_reports_the_cover_attempt_timeout()
+        [TestCase(WebExceptionStatus.Timeout)]
+        [TestCase(WebExceptionStatus.ReceiveFailure)]
+        public async Task response_body_distinguishes_attempt_timeout_from_truncation_without_a_caller_token(WebExceptionStatus expected)
         {
             using var server = new Server();
-            using var body = new MemoryStream();
-            var fetch = Task.Run(() => MediaCoverHttpRequest.Get(Client(), Config(server.Url), server.Url,
-                responseStream: body, timeout: TimeSpan.FromSeconds(2)));
+            var overrideTimeout = TimeSpan.FromMinutes(5);
+            var timeout = expected == WebExceptionStatus.Timeout ? overrideTimeout : (TimeSpan?)null;
+            var attemptClock = new TestDeadline();
+            var body = new Pipe();
+            using var received = body.Reader.AsStream();
+            using var destination = body.Writer.AsStream();
+            var client = Client(onRequest: request => Assert.That(request.RequestTimeout, Is.EqualTo(timeout ?? MediaCoverHttpRequest.Timeout)));
+            var fetch = Task.Run(() => MediaCoverHttpRequest.Get(client, Config(server.Url), server.Url,
+                responseStream: destination, timeout: timeout, timeProvider: attemptClock));
 
             using var socket = await server.Listener.AcceptTcpClientAsync(server.Deadline.Token);
             var stream = socket.GetStream();
             await ReadHeaders(stream, server.Deadline.Token);
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na"u8.ToArray(), server.Deadline.Token);
 
-            var error = Assert.ThrowsAsync<WebException>(async () => await fetch.WaitAsync(server.Deadline.Token));
-            Assert.That(body.ToArray(), Is.EqualTo(new byte[] { (byte)'a' }));
-            Assert.That(error.Status, Is.EqualTo(WebExceptionStatus.Timeout));
-        }
+            var first = new byte[1];
+            await received.ReadExactlyAsync(first, server.Deadline.Token);
+            Assert.That(first[0], Is.EqualTo((byte)'a'));
+            if (expected == WebExceptionStatus.Timeout)
+                await attemptClock.Expire(overrideTimeout);
+            else
+                socket.Client.Shutdown(SocketShutdown.Send);
 
-        [Test]
-        public void attempt_deadline_expires_without_caller_cancellation()
-        {
-            var client = InterfaceProxy.Proxy<IHttpClient>((_, args) =>
-            {
-                var token = ((HttpRequest)args[0]).CancellationToken;
-                Assert.That(token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)), Is.True, "Attempt deadline never fired");
-                token.ThrowIfCancellationRequested();
-                return null;
-            });
-            var error = Assert.Throws<WebException>(() => MediaCoverHttpRequest.Get(client, null,
-                "https://cover.invalid/image", timeout: TimeSpan.FromMilliseconds(25)));
-            Assert.That(error.Status, Is.EqualTo(WebExceptionStatus.Timeout));
+            var error = Assert.ThrowsAsync<WebException>(async () => await fetch.WaitAsync(server.Deadline.Token));
+            Assert.That(error.Status, Is.EqualTo(expected));
         }
 
         // The Android identity is random per fetch, so one run would miss a per-hop re-pick 1 time in 25.

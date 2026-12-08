@@ -6,6 +6,7 @@ using System.IO.Abstractions;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using NLog;
@@ -577,13 +578,13 @@ namespace Chaptarr.Core.Test.Books
                     Task<Book> secondTask = null;
                     try
                     {
-                        Assert.That(firstRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(firstRead.Wait(TestDeadline.Watchdog), Is.True);
                         secondTask = Task.Run(() =>
                         {
                             secondStarted.Set();
                             return Service().AddWantedEditionCopy(source.Id, requested.Id).Book;
                         });
-                        Assert.That(secondStarted.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(secondStarted.Wait(TestDeadline.Watchdog), Is.True);
                         Assert.That(secondRead.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
                             "a concurrent request must wait before reading its selection snapshot");
                     }

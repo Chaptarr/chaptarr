@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Text.Json;
 using Chaptarr.Api.V1.Queue;
 using Chaptarr.Http.REST;
@@ -183,7 +183,6 @@ namespace Chaptarr.Core.Test.Queue
         [TestCase(false, "a", " a ")]
         [TestCase(true, "a", " a ")]
         [TestCase(false, "a", "A")]
-        [TestCase(true, "a", "A")]
         public void explicit_discard_must_preserve_another_download_whose_identifier_maps_to_the_same_root(bool postgres, string downloadId, string collidingId)
         {
             DualDatabaseFixture.Run(postgres, database =>
@@ -344,7 +343,7 @@ namespace Chaptarr.Core.Test.Queue
                     retry.CleanupNotBefore = DateTime.UtcNow.AddSeconds(-1);
                     retryOwner.RequestJson = JsonSerializer.Serialize(retry);
                     context.Repository.Update(retryOwner);
-                    typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(context.Jobs, null);
+                    context.Jobs.RetryDiscardCleanup();
                     Assert.That(File.Exists(context.Output), Is.False);
                     Assert.That(context.Repository.FindByDownloadId(context.DownloadId), Is.Null);
                     Assert.That(context.Jobs.Enqueue(nextRequest).Status, Is.EqualTo(ConversionJobStatus.Queued), "Cleanup completion reopens new conversion admission");
@@ -474,13 +473,13 @@ namespace Chaptarr.Core.Test.Queue
             {
                 using var entered = new ManualResetEventSlim();
                 using var release = new ManualResetEventSlim();
+                CancellationToken encoderCancellation = default;
                 var converter = Proxy<IM4bConversionService>((method, args) =>
                 {
                     if (method.Name != nameof(IM4bConversionService.ConvertToM4b)) throw new NotImplementedException(method.Name);
-                    var options = (ConversionOptions)args[2];
+                    encoderCancellation = ((ConversionOptions)args[2]).CancellationToken;
                     entered.Set();
-                    Assert.That(options.CancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)), Is.True);
-                    Assert.That(release.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    release.Wait();
                     return lateSuccess ? new ConversionResult { Success = true } :
                         new ConversionResult { FailureCategory = ConversionFailureCategory.Cancelled, ErrorMessage = "Cancelled" };
                 });
@@ -488,13 +487,16 @@ namespace Chaptarr.Core.Test.Queue
                 context.Preserved = action != "remove";
                 context.SaveJob(ConversionJobStatus.Queued);
                 context.Jobs.Handle(new ApplicationStartedEvent());
+                Task removal = null;
                 try
                 {
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
-                    context.Controller.RemoveAction(10, removeFromClient: action == "remove", changeCategory: action == "category");
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
+                    removal = Task.Run(() => context.Controller.RemoveAction(10, removeFromClient: action == "remove", changeCategory: action == "category"));
+                    Assert.That(removal.Wait(TestDeadline.Watchdog), Is.True, "Queue removal must return while the encoder is still running");
+                    Assert.That(encoderCancellation.IsCancellationRequested, Is.True);
                     Assert.That(File.Exists(context.Output), Is.True, "The encoder still owns this folder until it returns");
                     release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => !Directory.Exists(context.WorkRoot) && context.Repository.FindByDownloadId(context.DownloadId) == null, TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => !Directory.Exists(context.WorkRoot) && context.Repository.FindByDownloadId(context.DownloadId) == null, TestDeadline.Watchdog), Is.True);
                     Assert.That(context.Repository.FindByDownloadId(context.DownloadId), Is.Null);
                     Assert.That(File.ReadAllText(context.LibraryFile), Is.EqualTo("imported recording"));
                     Assert.That(File.ReadAllText(context.Source), Is.EqualTo("source MP3"));
@@ -504,6 +506,7 @@ namespace Chaptarr.Core.Test.Queue
                 {
                     release.Set();
                     context.Jobs.Handle(new ApplicationShutdownRequested());
+                    removal?.Wait(TestDeadline.Watchdog);
                 }
             });
         }

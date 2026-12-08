@@ -14983,6 +14983,13 @@
             "format": "date-time",
             "nullable": true
           },
+          "metadataLastChanged": {
+            "type": "string",
+            "description": "When the metadata server last published a change to this author's catalog. Submitted values are ignored.",
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true
+          },
           "links": {
             "type": "array",
             "items": {

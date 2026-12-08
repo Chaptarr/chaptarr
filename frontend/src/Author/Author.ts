@@ -20,6 +20,7 @@ interface Author extends ModelBase {
   tags: number[];
   authorName: string;
   lastSelectedMediaType?: string;
+  metadataLastChanged?: string | null;
   isSaving?: boolean;
 }
 

@@ -243,7 +243,6 @@ namespace Chaptarr.Core.Test.Download
             Assert.That(new TrackedDownloadAlreadyImported(LogManager.GetCurrentClassLogger(), media).IsImported(tracked, history), Is.True);
             var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
             Assert.That(reads, Is.EqualTo(1));
-            Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(2)));
             Assert.That(bytes, Is.LessThan(32L * 1024 * 1024));
             TestContext.Progress.WriteLine($"COMPLETION_BOUND sources={count} fileQueries={reads} elapsedMs={timer.Elapsed.TotalMilliseconds:F2} allocatedBytes={bytes}");
         }

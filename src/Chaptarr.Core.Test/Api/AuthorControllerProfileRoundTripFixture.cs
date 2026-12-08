@@ -43,6 +43,26 @@ namespace Chaptarr.Core.Test.Api
     [TestFixture]
     public partial class AuthorControllerProfileRoundTripFixture
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void author_details_exposes_the_stored_catalog_change_date(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database, false, false);
+                Assert.That(h.GetPayload().MetadataLastChanged, Is.Null);
+
+                var published = new DateTime(2026, 10, 9, 14, 13, 56, DateTimeKind.Utc);
+                h.Author.LastUpdated = published;
+                h.AuthorService.UpdateAuthor(h.Author);
+
+                var response = h.GetPayload();
+                Assert.That(response.MetadataLastChanged, Is.EqualTo(published));
+                response.MetadataLastChanged = published.AddDays(1);
+                Assert.That(response.ToModel(h.Authors.Get(h.Author.Id)).LastUpdated, Is.EqualTo(published));
+            });
+        }
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]
