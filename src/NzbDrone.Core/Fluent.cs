@@ -110,7 +110,8 @@ namespace NzbDrone.Core
             while (i < cs.Length)
             {
                 var charSize = 1;
-                if (i < (cs.Length - 1) && char.IsSurrogate(cs[i]))
+                // Only a valid high+low pair is one 2-char character. A lone surrogate is a single char.
+                if (char.IsSurrogatePair(s, i))
                 {
                     charSize = 2;
                 }
