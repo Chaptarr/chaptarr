@@ -80,6 +80,15 @@ namespace NzbDrone.Core.MediaFiles
             }
         }
 
+        /// <summary>
+        /// True when a tag reader failure means the file could not be read. Cancellation and
+        /// out-of-memory are not problems with the file, so they propagate unchanged.
+        /// </summary>
+        internal static bool IsTagReadFailure(Exception ex)
+        {
+            return ex is not OperationCanceledException and not OutOfMemoryException;
+        }
+
         private static Dictionary<string, List<string>> ToMulti(Dictionary<string, string> single)
         {
             var multi = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -823,7 +832,7 @@ namespace NzbDrone.Core.MediaFiles
 
                 }
             }
-            catch (Exception e)
+            catch (Exception e) when (IsTagReadFailure(e))
             {
                 _logger.Error(e, "[METADATA-EXTRACTION] Error reading EPUB tags");
                 throw new TagExtractionException(file, e);
@@ -904,7 +913,7 @@ namespace NzbDrone.Core.MediaFiles
                 }
 
             }
-            catch (Exception e)
+            catch (Exception e) when (IsTagReadFailure(e))
             {
                 _logger.Error(e, "[METADATA-EXTRACTION] Error reading AZW3/MOBI tags");
                 throw new TagExtractionException(file, e);
@@ -980,7 +989,7 @@ namespace NzbDrone.Core.MediaFiles
                     _logger.Debug("[METADATA-EXTRACTION] No metadata found in PDF");
                 }
             }
-            catch (Exception e)
+            catch (Exception e) when (IsTagReadFailure(e))
             {
                 _logger.Error(e, "[METADATA-EXTRACTION] Error reading PDF tags");
                 throw new TagExtractionException(file, e);
