@@ -154,6 +154,65 @@ namespace Chaptarr.Core.Test.Api
             Assert.That(result.Errors, Has.Some.Matches<ValidationFailure>(f => f.ErrorMessage == "At least one quality profile must be selected"));
         }
 
+        [Test]
+        public void should_allow_author_id_without_author_object()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(authorId => authorId == 381 ? new Author { Id = 381 } : null, (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895",
+                AuthorId = 381,
+                Author = null
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.True, () => string.Join(Environment.NewLine, result.Errors));
+        }
+
+        [Test]
+        public void should_reject_unknown_author_id_without_author_object()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(authorId => throw new NzbDrone.Core.Datastore.ModelNotFoundException(typeof(Author), authorId), (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895",
+                AuthorId = 999,
+                Author = null
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.False);
+            Assert.That(result.Errors, Has.Some.Matches<ValidationFailure>(f => f.PropertyName == "AuthorId"));
+        }
+
+        [Test]
+        public void should_reject_missing_author_and_author_id_without_throwing()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(getAuthor: null, findByProviderId: (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895"
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.False);
+        }
+
         [TestCase("30643037")]
         [TestCase("B000TEST01")]
         public void should_reject_native_book_import_with_bare_foreign_edition_id(string foreignEditionId)
