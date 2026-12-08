@@ -197,11 +197,12 @@ namespace NzbDrone.Mono.Disk
 
         protected override List<IMount> GetAllMounts()
         {
-            var mounts = new List<IMount>();
+            var procMounts = new List<IMount>();
+            var driveInfoMounts = new List<IMount>();
 
             try
             {
-                mounts.AddRange(_procMountProvider.GetMounts());
+                procMounts.AddRange(_procMountProvider.GetMounts());
             }
             catch (Exception e)
             {
@@ -210,7 +211,7 @@ namespace NzbDrone.Mono.Disk
 
             try
             {
-                mounts.AddRange(GetDriveInfoMounts()
+                driveInfoMounts.AddRange(GetDriveInfoMounts()
                     .Select(d =>
                     {
                         try
@@ -231,8 +232,51 @@ namespace NzbDrone.Mono.Disk
                 _logger.Warn(e, $"Unable to get drive mounts: {e.Message}");
             }
 
-            return mounts.DistinctBy(v => v.RootDirectory)
-                         .ToList();
+            return MergeMounts(procMounts, driveInfoMounts);
+        }
+
+        /// <summary>
+        /// Combines /proc/mounts entries with DriveInfo mounts, one entry per mount point.
+        /// /proc/mounts lists filesystems in mount order, so when one filesystem is mounted over
+        /// another at the same mount point the last entry is the one that is visible. DriveInfo
+        /// mounts only fill in mount points that /proc/mounts does not list.
+        /// </summary>
+        protected static List<IMount> MergeMounts(IEnumerable<IMount> procMounts, IEnumerable<IMount> driveInfoMounts)
+        {
+            var mounts = new List<IMount>();
+            var indexByRoot = new Dictionary<string, int>();
+
+            foreach (var mount in procMounts)
+            {
+                if (mount?.RootDirectory == null)
+                {
+                    continue;
+                }
+
+                if (indexByRoot.TryGetValue(mount.RootDirectory, out var index))
+                {
+                    mounts[index] = mount;
+                    continue;
+                }
+
+                indexByRoot[mount.RootDirectory] = mounts.Count;
+                mounts.Add(mount);
+            }
+
+            foreach (var mount in driveInfoMounts)
+            {
+                if (mount?.RootDirectory == null)
+                {
+                    continue;
+                }
+
+                if (indexByRoot.TryAdd(mount.RootDirectory, mounts.Count))
+                {
+                    mounts.Add(mount);
+                }
+            }
+
+            return mounts;
         }
 
         protected override bool IsSpecialMount(IMount mount)
