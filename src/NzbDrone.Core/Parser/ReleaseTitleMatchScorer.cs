@@ -745,13 +745,17 @@ namespace NzbDrone.Core.Parser
                     // A matching series position must not conceal
                     // the remaining words of a competing title.
                     if (context?.SeriesPosition == "1" &&
-                        !contradiction.IsFallback &&
+                        (!contradiction.IsFallback ||
+                         contradiction.RequiresTitleOmission) &&
                         !contradiction.IsNumberEquivalent &&
                         !contradiction.IsArticleVariant &&
                         titleSpans.Any(span =>
                         {
-                            var length = span.End - span.Start + 1;
                             var tokens = contradiction.Tokens;
+                            var matchedTitleTokens = releaseTokens
+                                .Skip(span.Start)
+                                .Take(span.End - span.Start + 1)
+                                .ToList();
                             var markerIndex = span.End + 1;
                             if (markerIndex >= releaseTokens.Count)
                             {
@@ -764,21 +768,21 @@ namespace NzbDrone.Core.Parser
                                 ? markerIndex + 1
                                 : markerIndex;
 
-                            return tokens.Count > length &&
-                                numberIndex < releaseTokens.Count &&
-                                (hasMarker
+                            return numberIndex < releaseTokens.Count &&
+                                ((hasMarker || MatchedSpanIsTargetSeries(
+                                    releaseTokens, span.Start, span.End, context))
                                     ? TryParseSeriesPositionSlotToken(
                                         releaseTokens[numberIndex], out var position)
                                     : TryParseNumberToken(
                                         releaseTokens[numberIndex], out position)) &&
                                 SeriesPositionSetContains(context.SeriesPosition, position) &&
-                                TokenizedEquals(
-                                    tokens.Take(length).ToList(),
-                                    releaseTokens.Skip(span.Start).Take(length).ToList()) &&
-                                TokenizedEquals(
-                                    tokens.Skip(length).ToList(),
-                                    releaseTokens.Skip(numberIndex + 1)
-                                        .Take(tokens.Count - length).ToList());
+                                FindExactTitleSpans(tokens, matchedTitleTokens)
+                                    .Where(prefix => prefix.Start == 0 &&
+                                        prefix.End < tokens.Count - 1)
+                                    .Any(prefix => FindExactTitleSpans(
+                                        releaseTokens.Skip(numberIndex + 1).ToList(),
+                                        tokens.Skip(prefix.End + 1).ToList())
+                                        .Any(suffix => suffix.Start == 0));
                         }) &&
                         seen.Add(contradiction.Title))
                     {

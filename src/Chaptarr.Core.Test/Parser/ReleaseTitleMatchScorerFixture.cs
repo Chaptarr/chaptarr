@@ -874,6 +874,10 @@ namespace Chaptarr.Core.Test.Parser
         [TestCase("Shirtaloon - He Who Fights with Monsters Vol 1 Variant Cover Pack", false)]
         [TestCase("Shirtaloon - He Who Fights with Monsters Book 01 Variant Cover Pack", false)]
         [TestCase("Shirtaloon - He Who Fights with Monsters Book I Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters I Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters I M4B", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters I MP3", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters II", false)]
         [TestCase("Shirtaloon - He Who Fights with Monsters Vol 1 M4B", true)]
         [TestCase("Shirtaloon - He Who Fights with Monsters Book I MP3", true)]
         [TestCase("AMBIGUITY:unrelated-longer-title", true)]
@@ -1266,6 +1270,173 @@ namespace Chaptarr.Core.Test.Parser
                 Assert.That(best?.IsMatch, Is.True);
                 Assert.That(best?.Book, Is.SameAs(messiah));
             });
+        }
+
+        [TestCase("He Who Fights with Monsters", true)]
+        [TestCase("He Who Fights with Monsters Book 1", true)]
+        [TestCase("He Who Fights with Monsters I M4B", true)]
+        [TestCase("He Who Fights with Monsters Companion Guide", false)]
+        [TestCase("He Who Fights with Monsters Book 1 Companion Guide", false)]
+        [TestCase("He Who Fights with Monsters 1 Companion Guide", false)]
+        [TestCase("He Who Fights with Monsters I Companion Guide", false)]
+        public void first_series_position_should_not_hide_subtitle_derived_sibling(string release, bool expected)
+        {
+            var author = new Author { Name = "Shirtaloon" };
+            var target = new Book
+            {
+                Id = 1,
+                Title = "He Who Fights with Monsters",
+                Author = author,
+                SeriesName = "He Who Fights with Monsters",
+                SeriesPosition = "1",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = "He Who Fights with Monsters: A LitRPG Adventure",
+                        Monitored = true
+                    }
+                }
+            };
+
+            var sibling = new Book
+            {
+                Id = 2,
+                Title = "He Who Fights with Monsters Companion Guide: Illustrated Edition",
+                Author = author,
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = "He Who Fights with Monsters Companion Guide: Illustrated Edition",
+                        Monitored = true
+                    }
+                }
+            };
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                author.Name + " - " + release,
+                author.Name,
+                new[] { target },
+                null,
+                new[] { target, sibling });
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected),
+                $"ProblemCode={result?.ProblemCode}; MatchedVariant={result?.MatchedVariant}");
+        }
+
+        [TestCase("LitRPG Adventure", "Book 1 LitRPG Adventure", false)]
+        [TestCase("LitRPG Adventure", "Book 1 Lit RPG Adventure", false)]
+        [TestCase("Lit RPG Adventure", "Book 1 LitRPG Adventure", false)]
+        [TestCase("Lit RPG Adventure", "Book 1 Lit RPG Adventure", false)]
+        [TestCase("LitRPG Adventure", "Book 1 M4B", true)]
+        [TestCase("Lit RPG Adventure", "Book 1 MP3", true)]
+        [TestCase("LitRPG Adventure", "I Lit RPG Adventure", false)]
+        [TestCase("Lit RPG Adventure", "I LitRPG Adventure", false)]
+        [TestCase("LitRPG Adventure", "1 Lit RPG Adventure", false)]
+        [TestCase("Lit RPG Adventure", "1 LitRPG Adventure", false)]
+        public void first_series_position_should_not_hide_compact_split_sibling(string siblingSuffix, string releaseSuffix, bool expected)
+        {
+            var author = new Author { Name = "Shirtaloon" };
+            var target = new Book
+            {
+                Id = 1,
+                Title = "He Who Fights with Monsters",
+                Author = author,
+                SeriesName = "He Who Fights with Monsters",
+                SeriesPosition = "1",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = "He Who Fights with Monsters",
+                        Monitored = true
+                    }
+                }
+            };
+
+            var siblingTitle = target.Title + " " + siblingSuffix;
+            var sibling = new Book
+            {
+                Id = 2,
+                Title = siblingTitle,
+                Author = author,
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = siblingTitle,
+                        Monitored = true
+                    }
+                }
+            };
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                author.Name + " - " + target.Title + " " + releaseSuffix,
+                author.Name,
+                new[] { target },
+                null,
+                new[] { target, sibling });
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected),
+                $"ProblemCode={result?.ProblemCode}; MatchedVariant={result?.MatchedVariant}");
+        }
+
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "Book 1 Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Book 1 Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "1 Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "1 Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "Book I Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Book I Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "Book 1 M4B", true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Book 1 MP3", true)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "Book 1 Companion", true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Book 1 Guide", true)]
+        public void first_series_position_should_not_hide_compact_split_prefix(string targetTitle, string alternateTitle, string releaseSuffix, bool expected)
+        {
+            var author = new Author { Name = "Example Author" };
+            var target = new Book
+            {
+                Id = 1,
+                Title = targetTitle,
+                Author = author,
+                SeriesName = targetTitle,
+                SeriesPosition = "1",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = targetTitle,
+                        Monitored = true
+                    }
+                }
+            };
+
+            var siblingTitle = alternateTitle + " Companion Guide";
+            var sibling = new Book
+            {
+                Id = 2,
+                Title = siblingTitle,
+                Author = author,
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = siblingTitle,
+                        Monitored = true
+                    }
+                }
+            };
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                author.Name + " - " + targetTitle + " " + releaseSuffix,
+                author.Name,
+                new[] { target },
+                null,
+                new[] { target, sibling });
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected),
+                $"ProblemCode={result?.ProblemCode}; MatchedVariant={result?.MatchedVariant}");
         }
 
         [Test]
