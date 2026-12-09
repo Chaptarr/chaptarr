@@ -47,8 +47,7 @@ class NarratorCell extends Component {
       authorName,
       bookTitle,
       hasFiles,
-      hasPinnedEdition,
-      className
+      hasPinnedEdition
     } = this.props;
 
     const {
@@ -62,7 +61,7 @@ class NarratorCell extends Component {
     const suppressNarratorText = hasFiles === false && hasPinnedEdition !== true;
 
     return (
-      <div className={className}>
+      <div className={styles.container}>
         <div className={styles.narratorDisplay}>
           {(() => {
             const selectedNames = getNarratorNamesForDisplay(narrators, narratorNames);
@@ -73,7 +72,7 @@ class NarratorCell extends Component {
               (typeof narrator === 'object' ? narrator?.name || narrator?.narratorName : narrator));
 
             if (!narratorName) {
-              return <span className={styles.narratorTextPlain} />;
+              return null;
             }
 
             const showMoreIndicator = names.length > 1;
@@ -114,6 +113,7 @@ class NarratorCell extends Component {
 
               return (
                 <Tooltip
+                  className={styles.narratorComposite}
                   anchor={anchor}
                   tooltip={tooltip}
                   position={tooltipPositions.TOP}
@@ -165,8 +165,7 @@ NarratorCell.propTypes = {
   authorName: PropTypes.string.isRequired,
   bookTitle: PropTypes.string.isRequired,
   hasFiles: PropTypes.bool,
-  hasPinnedEdition: PropTypes.bool,
-  className: PropTypes.string
+  hasPinnedEdition: PropTypes.bool
 };
 
 export default NarratorCell;
