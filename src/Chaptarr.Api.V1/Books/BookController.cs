@@ -1092,7 +1092,7 @@ namespace Chaptarr.Api.V1.Books
         [HttpGet("paged")]
         public ActionResult<PagedBookApiResource> GetBooksPaged(
             [FromQuery] int offset = 0,
-            [FromQuery] int pageSize = 200,
+            [FromQuery, global::System.ComponentModel.DataAnnotations.Range(1, PagedBookResource.MaxPageSize)] int pageSize = 200,
             [FromQuery] string sortKey = "cleanTitle",
             [FromQuery] string sortDirection = "ASC",
             [FromQuery] bool includeUnmonitored = false,
@@ -1107,12 +1107,6 @@ namespace Chaptarr.Api.V1.Books
             _logger.Debug("[API-INFINITE-SCROLL] GetBooksPaged called: offset={0}, pageSize={1}, sortKey={2}, sortDirection={3}, includeUnmonitored={4}, mediaType={5}, downloaded={6}, monitored={7}, missing={8}, wanted={9}, library={10}",
                 offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
             var normalizedMediaType = MediaTypeParameterParser.NormalizeOptional(mediaType);
-
-            // Validate parameters
-            if (pageSize <= 0 || pageSize > 1000)
-            {
-                return BadRequest("Page size must be between 1 and 1000");
-            }
 
             if (offset < 0)
             {

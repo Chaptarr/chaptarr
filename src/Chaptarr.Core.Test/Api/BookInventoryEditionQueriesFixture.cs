@@ -450,6 +450,64 @@ namespace Chaptarr.Core.Test.Api
             DualDatabaseFixture.Run(postgres, database => CheckInventoryHttp(database).GetAwaiter().GetResult());
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void paged_http_enforces_the_documented_page_size_limit(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database => CheckPageSizeHttp(database).GetAwaiter().GetResult());
+        }
+
+        private static async Task CheckPageSizeHttp(IMainDatabase database)
+        {
+            var library = new Library(database);
+            var book = library.AddBook(BookMediaType.Audiobook, "paged");
+            library.AddEdition(book, "Edition");
+            await using var app = CreateInventoryHttpHost(library, library.CreateAuthorService());
+            await app.StartAsync();
+
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(address) };
+
+            foreach (var size in new[] { 1, 500 })
+            {
+                using var page = JsonDocument.Parse(await client.GetStringAsync($"/api/v1/book/paged?pageSize={size}&includeUnmonitored=true"));
+                Assert.That(page.RootElement.GetProperty("pageSize").GetInt32(), Is.EqualTo(size));
+            }
+
+            foreach (var size in new[] { 0, 501, 1000 })
+            {
+                using var response = await client.GetAsync($"/api/v1/book/paged?pageSize={size}");
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), $"pageSize={size}");
+            }
+        }
+
+        private static WebApplication CreateInventoryHttpHost(Library library, IAuthorService authors, ConcurrentQueue<object> observed = null)
+        {
+            var host = WebApplication.CreateSlimBuilder();
+            host.Logging.ClearProviders();
+            host.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            host.Services.AddCors(options => options.AddPolicy("ApiCorsPolicy", policy => policy.AllowAnyOrigin()));
+            host.Services.AddControllers(options =>
+                {
+                    options.ReturnHttpNotAcceptable = true;
+                    if (observed != null)
+                    {
+                        options.Filters.Add(new ObserveResources(observed));
+                    }
+                })
+                .AddApplicationPart(typeof(BookController).Assembly)
+                .AddJsonOptions(options => STJson.ApplySerializerSettings(options.JsonSerializerOptions))
+                .AddControllersAsServices();
+            host.Services.AddTransient(_ => library.CreateController(legacy: false, authors: authors));
+            host.Services.AddTransient(_ => library.CreateControllers(legacy: false, authors: authors).Calendar);
+            var app = host.Build();
+            app.UseMiddleware<ServarrMediaTypeScopeMiddleware>();
+            app.UseRouting();
+            app.UseCors();
+            app.MapControllers();
+            return app;
+        }
+
         private static async Task CheckInventoryHttp(IMainDatabase database)
         {
             var library = new Library(database);
@@ -465,25 +523,7 @@ namespace Chaptarr.Core.Test.Api
             authors.UpdateAuthor(author);
 
             var observed = new ConcurrentQueue<object>();
-            var host = WebApplication.CreateSlimBuilder();
-            host.Logging.ClearProviders();
-            host.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-            host.Services.AddCors(options => options.AddPolicy("ApiCorsPolicy", policy => policy.AllowAnyOrigin()));
-            host.Services.AddControllers(options =>
-                {
-                    options.ReturnHttpNotAcceptable = true;
-                    options.Filters.Add(new ObserveResources(observed));
-                })
-                .AddApplicationPart(typeof(BookController).Assembly)
-                .AddJsonOptions(options => STJson.ApplySerializerSettings(options.JsonSerializerOptions))
-                .AddControllersAsServices();
-            host.Services.AddTransient(_ => library.CreateController(legacy: false, authors: authors));
-            host.Services.AddTransient(_ => library.CreateControllers(legacy: false, authors: authors).Calendar);
-            await using var app = host.Build();
-            app.UseMiddleware<ServarrMediaTypeScopeMiddleware>();
-            app.UseRouting();
-            app.UseCors();
-            app.MapControllers();
+            await using var app = CreateInventoryHttpHost(library, authors, observed);
             await app.StartAsync();
 
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();

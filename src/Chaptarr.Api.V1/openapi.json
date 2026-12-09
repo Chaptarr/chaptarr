@@ -2151,6 +2151,8 @@
             "name": "pageSize",
             "in": "query",
             "schema": {
+              "maximum": 500,
+              "minimum": 1,
               "type": "integer",
               "format": "int32",
               "default": 200
