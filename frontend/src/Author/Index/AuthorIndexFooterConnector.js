@@ -3,7 +3,7 @@ import { createSelector } from 'reselect';
 import createClientSideCollectionSelector from 'Store/Selectors/createClientSideCollectionSelector';
 import createDeepEqualSelector from 'Store/Selectors/createDeepEqualSelector';
 import { getAuthorMediaTypeMonitoringStatus, isAuthorMonitoredForSelection } from 'Utilities/Author/getAuthorMediaTypeMonitoringStatus';
-import getAuthorMediaTypeRootFolderStatus from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
+import { filterAuthorsByMediaType } from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
 import { getAuthorStatisticsForMediaType } from 'Utilities/Author/getAuthorStatisticsForMediaType';
 import AuthorIndexFooter from './AuthorIndexFooter';
 
@@ -15,21 +15,7 @@ function createUnoptimizedSelector() {
       const selectedMediaType = selectedMediaTypeProp || 'all';
 
       return {
-        items: authors.items
-          .filter((author) => {
-            const audiobookStatus = getAuthorMediaTypeRootFolderStatus(author, 'audiobook');
-            const ebookStatus = getAuthorMediaTypeRootFolderStatus(author, 'ebook');
-
-            switch (selectedMediaType) {
-              case 'audiobook':
-                return audiobookStatus.hasRootFolder;
-              case 'ebook':
-                return ebookStatus.hasRootFolder;
-              case 'all':
-              default:
-                return audiobookStatus.hasRootFolder || ebookStatus.hasRootFolder;
-            }
-          })
+        items: filterAuthorsByMediaType(authors.items, selectedMediaType)
           .map((author) => {
             return {
               id: author.id,

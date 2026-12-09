@@ -45,3 +45,13 @@ export default function getAuthorMediaTypeRootFolderStatus(author, mediaType) {
   };
 }
 
+export function filterAuthorsByMediaType(authors, mediaType) {
+  return authors.filter((author) => {
+    if (mediaType === 'audiobook' || mediaType === 'ebook') {
+      return getAuthorMediaTypeRootFolderStatus(author, mediaType).hasRootFolder;
+    }
+
+    return getAuthorMediaTypeRootFolderStatus(author, 'audiobook').hasRootFolder ||
+      getAuthorMediaTypeRootFolderStatus(author, 'ebook').hasRootFolder;
+  });
+}
