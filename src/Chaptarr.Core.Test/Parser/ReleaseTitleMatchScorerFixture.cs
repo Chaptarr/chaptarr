@@ -1439,6 +1439,65 @@ namespace Chaptarr.Core.Test.Parser
                 $"ProblemCode={result?.ProblemCode}; MatchedVariant={result?.MatchedVariant}");
         }
 
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "I Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "I Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "I M4B", true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "I MP3", true)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "Book I Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Book I Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "1 Companion Guide", false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "1 Companion Guide", false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "I Companion", true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "I Guide", true)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "M4B", true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "MP3", true)]
+        public void first_series_position_should_recognize_compact_split_release(string targetTitle, string alternateTitle, string releaseSuffix, bool expected)
+        {
+            var author = new Author { Name = "Example Author" };
+            var target = new Book
+            {
+                Id = 1,
+                Title = targetTitle,
+                Author = author,
+                SeriesName = targetTitle,
+                SeriesPosition = "1",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = targetTitle,
+                        Monitored = true
+                    }
+                }
+            };
+
+            var siblingTitle = alternateTitle + " Companion Guide";
+            var sibling = new Book
+            {
+                Id = 2,
+                Title = siblingTitle,
+                Author = author,
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = siblingTitle,
+                        Monitored = true
+                    }
+                }
+            };
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                author.Name + " - " + alternateTitle + " " + releaseSuffix,
+                author.Name,
+                new[] { target },
+                null,
+                new[] { target, sibling });
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected),
+                $"ProblemCode={result?.ProblemCode}; MatchedVariant={result?.MatchedVariant}");
+        }
+
         [Test]
         public void should_prefer_full_monitored_title_over_split_base_when_both_appear()
         {

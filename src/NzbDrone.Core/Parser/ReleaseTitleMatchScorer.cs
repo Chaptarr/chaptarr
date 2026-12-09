@@ -1116,15 +1116,22 @@ namespace NzbDrone.Core.Parser
         private static bool MatchedSpanIsTargetSeries(IReadOnlyList<string> releaseTokens, int matchedStart, int matchedEnd, BookTitleMatchContext context)
         {
             var seriesTokens = Tokenize(context?.SeriesName);
-            var matchedTokenCount = matchedEnd - matchedStart + 1;
-            if (seriesTokens.Count == 0 || matchedStart < 0 || matchedTokenCount != seriesTokens.Count)
+            if (seriesTokens.Count == 0 ||
+                matchedStart < 0 ||
+                matchedEnd < matchedStart ||
+                matchedEnd >= releaseTokens.Count)
             {
                 return false;
             }
 
-            return seriesTokens
-                .Select((token, index) => TokensMatch(token, releaseTokens[matchedStart + index]))
-                .All(matches => matches);
+            var matchedTokens = releaseTokens
+                .Skip(matchedStart)
+                .Take(matchedEnd - matchedStart + 1)
+                .ToList();
+
+            return FindExactTitleSpans(matchedTokens, seriesTokens)
+                .Any(span => span.Start == 0 &&
+                             span.End == matchedTokens.Count - 1);
         }
 
         private static bool IsMultipartNumberPattern(IReadOnlyList<string> releaseTokens, int numberIndex)
