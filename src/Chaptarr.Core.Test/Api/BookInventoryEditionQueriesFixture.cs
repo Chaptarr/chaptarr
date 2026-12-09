@@ -1,17 +1,33 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Chaptarr.Api.V1.Author;
 using Chaptarr.Api.V1.Books;
+using Chaptarr.Api.V1.Calendar;
 using Chaptarr.Core.Test.Common;
 using Chaptarr.Http.ErrorManagement;
 using Chaptarr.Http.REST;
 using Chaptarr.Http.Middleware;
 using Dapper;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.Formatters;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NLog;
 using NLog.Config;
 using NLog.Targets;
@@ -28,6 +44,8 @@ using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Validation;
+using LogLevel = NLog.LogLevel;
+using MediaCoverModel = NzbDrone.Core.MediaCover.MediaCover;
 
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
 
@@ -345,6 +363,285 @@ namespace Chaptarr.Core.Test.Api
             });
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void unpaged_inventory_loads_series_once_for_the_books_it_returns(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var library = new Library(database);
+                var (first, second, unlinked) = library.AddSeriesInventory();
+                var seriesReads = new List<int[]>();
+                var controller = library.CreateController(legacy: false, seriesReads: seriesReads);
+                var expectedIds = library.CatalogIds(BookMediaType.Audiobook);
+
+                var result = controller.GetBooks(null, null, null, mediaType: "audiobook");
+
+                Assert.That(result.Select(book => book.Id), Is.EquivalentTo(expectedIds));
+                Assert.That(result.Single(book => book.Id == first.Id).SeriesTitle, Is.EqualTo("Beta #1; Alpha #2"));
+                Assert.That(result.Single(book => book.Id == second.Id).SeriesTitle, Is.EqualTo("Alpha #3"));
+                Assert.That(result.Single(book => book.Id == unlinked.Id).SeriesTitle, Is.Empty);
+                Assert.That(seriesReads.Single(), Is.EqualTo(result.Select(book => book.Id)));
+
+                seriesReads.Clear();
+                Assert.That(controller.GetBooks(null, null, null, mediaType: "ebook", monitored: true), Is.Empty);
+                Assert.That(seriesReads, Is.Empty);
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void paged_inventory_loads_final_page_series_once_and_keeps_footer_totals(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var library = new Library(database);
+                var (first, second, unlinked) = library.AddSeriesInventory();
+                var seriesReads = new List<int[]>();
+                var controller = library.CreateController(legacy: false, seriesReads: seriesReads);
+
+                PagedBookApiResource LoadPage(int offset)
+                {
+                    seriesReads.Clear();
+                    var result = controller.GetBooksPaged(offset, pageSize: 2, sortKey: "title",
+                        sortDirection: "ASC", includeUnmonitored: true, mediaType: "audiobook", include: "author");
+                    var page = (PagedBookApiResource)((OkObjectResult)result.Result).Value;
+                    Assert.That((page.TotalCount, page.Offset, page.PageSize), Is.EqualTo((3, offset, 2)));
+                    return page;
+                }
+
+                var firstPage = LoadPage(0);
+                Assert.That(firstPage.Records.Select(book => book.Id), Is.EqualTo(new[] { first.Id, second.Id }),
+                    "Equal title sort keys must still be ordered by ID.");
+                Assert.That(firstPage.Records.Select(book => book.SeriesTitle), Is.EqualTo(new[] { "Beta #1; Alpha #2", "Alpha #3" }));
+                Assert.That(firstPage.Records[0].Statistics.BookFileCount, Is.EqualTo(1));
+                Assert.That(seriesReads.Single(), Is.EqualTo(new[] { first.Id, second.Id }));
+
+                var secondPage = LoadPage(2);
+                Assert.That(secondPage.Records.Single().Id, Is.EqualTo(unlinked.Id));
+                Assert.That(secondPage.Records.Single().SeriesTitle, Is.Empty);
+                Assert.That(seriesReads.Single(), Is.EqualTo(new[] { unlinked.Id }));
+
+                var emptyPage = LoadPage(4);
+                Assert.That(emptyPage.Records, Is.Empty);
+                Assert.That(seriesReads, Is.Empty);
+
+                var footerResult = controller.GetBookBuckets(includeUnmonitored: true, sortKey: "title",
+                    sortDirection: "ASC", mediaType: "audiobook");
+                var footer = (BookBucketResource)((OkObjectResult)footerResult.Result).Value;
+                Assert.That(footer.TotalCount, Is.EqualTo(3));
+                Assert.That(footer.FooterStatistics.TotalBooks, Is.EqualTo(3));
+                Assert.That(footer.FooterStatistics.AuthorCount, Is.EqualTo(1));
+                Assert.That(footer.FooterStatistics.MonitoredBooks, Is.EqualTo(1));
+                Assert.That(footer.FooterStatistics.FileCount, Is.EqualTo(1));
+                Assert.That(footer.FooterStatistics.TotalFileSize, Is.EqualTo(123));
+                Assert.That(seriesReads, Is.Empty);
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void inventory_http_uses_request_local_author_snapshots_without_changing_the_wire(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database => CheckInventoryHttp(database).GetAwaiter().GetResult());
+        }
+
+        private static async Task CheckInventoryHttp(IMainDatabase database)
+        {
+            var library = new Library(database);
+            var (first, second, _) = library.AddSeriesInventory();
+            library.AddBook(BookMediaType.Ebook, "second-ebook");
+            library.AddBook(BookMediaType.Audiobook, "another-author", authorId: library.AddAuthor("another-author", "hc:9002").Id);
+            var authors = library.CreateAuthorService();
+            var author = authors.GetAuthor(first.AuthorId);
+            author.Images = new List<MediaCoverModel> { new (MediaCoverTypes.Poster, "https://example.test/author.jpg") };
+            author.GoodreadsAuthorId = "gr:9011";
+            author.AudiobookQualityProfileId = 1;
+            author.EbookQualityProfileId = 2;
+            authors.UpdateAuthor(author);
+
+            var observed = new ConcurrentQueue<object>();
+            var host = WebApplication.CreateSlimBuilder();
+            host.Logging.ClearProviders();
+            host.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            host.Services.AddCors(options => options.AddPolicy("ApiCorsPolicy", policy => policy.AllowAnyOrigin()));
+            host.Services.AddControllers(options =>
+                {
+                    options.ReturnHttpNotAcceptable = true;
+                    options.Filters.Add(new ObserveResources(observed));
+                })
+                .AddApplicationPart(typeof(BookController).Assembly)
+                .AddJsonOptions(options => STJson.ApplySerializerSettings(options.JsonSerializerOptions))
+                .AddControllersAsServices();
+            host.Services.AddTransient(_ => library.CreateController(legacy: false, authors: authors));
+            host.Services.AddTransient(_ => library.CreateControllers(legacy: false, authors: authors).Calendar);
+            await using var app = host.Build();
+            app.UseMiddleware<ServarrMediaTypeScopeMiddleware>();
+            app.UseRouting();
+            app.UseCors();
+            app.MapControllers();
+            await app.StartAsync();
+
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(address) };
+            var json = app.Services.GetRequiredService<IOptions<MvcOptions>>().Value.OutputFormatters
+                .OfType<SystemTextJsonOutputFormatter>().Single().SerializerOptions;
+
+            async Task<T> Compare<T>(string route, T expected, bool unorderedInventory = false)
+            {
+                var body = await client.GetStringAsync(route);
+                var expectedBody = JsonSerializer.Serialize(expected, json);
+                if (unorderedInventory)
+                {
+                    using var actualJson = JsonDocument.Parse(body);
+                    using var expectedJson = JsonDocument.Parse(expectedBody);
+                    static IEnumerable<string> OrderedRows(JsonDocument document) => document.RootElement.EnumerateArray()
+                        .OrderBy(row => row.GetProperty("id").GetInt32()).Select(row => row.GetRawText());
+                    Assert.That(OrderedRows(actualJson), Is.EqualTo(OrderedRows(expectedJson)), route);
+                }
+                else
+                {
+                    Assert.That(body, Is.EqualTo(expectedBody), route);
+                }
+                Assert.That(observed.TryDequeue(out var actual), Is.True, route);
+                return (T)actual;
+            }
+
+            var direct = library.CreateController(legacy: true, authors: authors);
+            List<BookResource> ExpectedInventory(string mediaType = null, string include = null, string dialect = null, string path = null)
+            {
+                direct.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+                var facade = dialect == null ? null : new ReadarrFacadeContext(dialect, mediaType, path);
+                if (facade != null)
+                {
+                    direct.HttpContext.Items[ReadarrFacadeContext.ItemKey] = facade;
+                }
+
+                // Do not invoke the inventory resolver to build the wire oracle.
+                var expected = direct.GetBooks(null, null, null, mediaType: mediaType, include: include == "all" ? "overview,links" : null);
+                if (include is "all" or "author")
+                {
+                    var catalog = authors.GetAllAuthors().ToDictionary(item => item.Id);
+                    foreach (var book in expected)
+                    {
+                        var authorModel = catalog[book.AuthorId];
+                        book.Author = authorModel.ToResource(facade);
+                        book.AuthorTitle = $"{authorModel.SortNameLastFirst} {book.Title}";
+                    }
+                }
+
+                return expected;
+            }
+
+            List<BookResource> native = null;
+            foreach (var (path, dialect, format, id, quality) in new[]
+            {
+                ("", (string)null, (string)null, "hc:9001", (int?)null),
+                ("/audiobook", "hc", "audiobook", "9001", (int?)1),
+                ("/ebook", "hc", "ebook", "9001", (int?)2),
+                ("/readarr/gr/ebook", "gr", "ebook", "9011", (int?)2)
+            })
+            {
+                var query = dialect == null && format != null ? "&mediaType=" + format : "";
+                var inventory = await Compare(path + "/api/v1/book?include=all" + query, ExpectedInventory(format, "all", dialect, path), unorderedInventory: format != null);
+                var sameAuthor = inventory.Where(book => book.AuthorId == first.AuthorId).Select(book => book.Author).ToList();
+                Assert.That(sameAuthor.Count, Is.GreaterThan(1));
+                Assert.That(sameAuthor, Is.All.SameAs(sameAuthor[0]));
+                Assert.That(sameAuthor[0].ForeignAuthorId, Is.EqualTo(id));
+                Assert.That(sameAuthor[0].QualityProfileId, Is.EqualTo(quality));
+                Assert.That(sameAuthor[0].Images.Single().Url, Is.EqualTo("https://example.test/author.jpg"));
+                if (dialect == null)
+                {
+                    native = inventory;
+                    Assert.That(native.Single(book => book.AuthorId != first.AuthorId).Author, Is.Not.SameAs(sameAuthor[0]));
+                    var repeated = await Compare("/api/v1/book?include=all", ExpectedInventory(include: "all"));
+                    Assert.That(repeated.Single(book => book.Id == first.Id).Author, Is.Not.SameAs(sameAuthor[0]));
+                }
+            }
+
+            var omitted = await Compare("/api/v1/book", ExpectedInventory());
+            Assert.That(omitted.All(book => book.Author == null), Is.True);
+
+            var saved = authors.GetAuthor(first.AuthorId);
+            var previous = native.Single(book => book.Id == first.Id).Author;
+            saved.Name = "Updated by the next request";
+            saved.SortNameLastFirst = "Name, Updated";
+            authors.UpdateAuthor(saved);
+            var updated = await Compare("/api/v1/book?mediaType=audiobook&include=author", ExpectedInventory("audiobook", "author"), unorderedInventory: true);
+            var revised = updated.Single(book => book.Id == first.Id);
+            Assert.That(revised.Author, Is.Not.SameAs(previous));
+            Assert.That(previous.AuthorName, Is.EqualTo("Fixture Author"));
+            Assert.That(revised.Author.AuthorName, Is.EqualTo(saved.Name));
+            Assert.That(revised.AuthorTitle, Does.StartWith(saved.SortNameLastFirst + " "));
+
+            var paged = library.CreateController(legacy: false, authors: authors);
+            var page = (PagedBookApiResource)((OkObjectResult)paged.GetBooksPaged(
+                includeUnmonitored: true, mediaType: "audiobook", sortKey: "title", include: "author").Result).Value;
+            var actualPage = await Compare("/api/v1/book/paged?includeUnmonitored=true&mediaType=audiobook&sortKey=title&include=author", page);
+            AssertDetached(actualPage.Records);
+
+            var calendar = library.CreateControllers(legacy: false).Calendar;
+            calendar.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+            var start = new DateTime(2019, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var end = new DateTime(2022, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var actualCalendar = await Compare("/api/v1/calendar?start=2019-01-01&end=2022-01-01&unmonitored=true&includeAuthor=true",
+                calendar.GetCalendar(start, end, unmonitored: true, includeAuthor: true));
+            AssertDetached(actualCalendar);
+
+            void AssertDetached(List<BookResource> resources)
+            {
+                var a = resources.Single(book => book.Id == first.Id).Author;
+                var b = resources.Single(book => book.Id == second.Id).Author;
+                Assert.That(a, Is.Not.Null);
+                Assert.That(b, Is.Not.Null.And.Not.SameAs(a));
+            }
+        }
+
+        [Test]
+        public void book_mapping_uses_the_same_author_snapshot_for_the_sort_title_and_nested_author()
+        {
+            var options = BookResourceMappingOptions.Lean(includeAuthor: true);
+            var author = new Author { Id = 7, Name = "Persisted author" };
+            var book = new Book { Title = "Book", Author = author };
+            var snapshot = book.ToResource(options).Author;
+            Assert.That(snapshot.SortNameLastFirst, Is.Null);
+            author.UseMetadataFrom(new Author { Name = author.Name, SortNameLastFirst = "Updated sort name" });
+            Assert.That(author.SortNameLastFirst, Is.EqualTo("Updated sort name"));
+            options.ResolveAuthor = candidate => ReferenceEquals(candidate, author)
+                ? snapshot
+                : throw new AssertionException("Resolved a different author");
+
+            var mapped = book.ToResource(options);
+            Assert.That(mapped.Author, Is.SameAs(snapshot));
+            Assert.That(mapped.AuthorTitle, Is.EqualTo(" " + mapped.Title));
+
+            options.ResolveAuthor = _ => throw new AssertionException("Resolved an excluded or missing author");
+            options.IncludeAuthor = false;
+            Assert.That(book.ToResource(options).Author, Is.Null);
+
+            options.IncludeAuthor = true;
+            book.Author = null;
+            Assert.That(book.ToResource(options).Author, Is.Null);
+            options.ResolveAuthor = null;
+            book.Author = new Author { Name = "Unsaved author" };
+            Assert.That(book.ToResource(options).Author.AuthorName, Is.EqualTo("Unsaved author"));
+        }
+
+        private sealed class ObserveResources(ConcurrentQueue<object> responses) : IResultFilter
+        {
+            public void OnResultExecuting(ResultExecutingContext context)
+            {
+                if (context.Result is ObjectResult result)
+                {
+                    responses.Enqueue(result.Value);
+                }
+            }
+
+            public void OnResultExecuted(ResultExecutedContext context)
+            {
+            }
+        }
+
         private sealed class LegacyListBookRepository(IMainDatabase database, IEventAggregator events, bool reverse) : BookRepository(database, events), IBookRepository
         {
             List<Book> IBookRepository.GetBooksByMediaType(BookMediaType mediaType)
@@ -388,12 +685,40 @@ namespace Chaptarr.Core.Test.Api
                 Added = DateTime.UtcNow, HardcoverAuthorId = providerId
             });
 
+            public AuthorService CreateAuthorService() => new AuthorService(_authors, _events, null, null, null,
+                new CacheManager(), _books, null, _logger, null, null, null, _database,
+                new ProviderAliasService(new ProviderAliasRepository(_database, _events)));
+
             public Book AddBook(BookMediaType media, string slug, string title = null, bool monitored = false, int? authorId = null) => _books.Insert(new Book
             {
                 AuthorId = authorId ?? _author.Id, Title = title ?? slug, CleanTitle = title ?? slug, TitleSlug = slug, HardcoverBookId = "hc:5001",
                 MediaType = media, Added = DateTime.UtcNow, ReleaseDate = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                 Overview = "Book overview", AnyEditionOk = true, AudiobookMonitored = media == BookMediaType.Audiobook && monitored
             });
+
+            public int[] CatalogIds(BookMediaType mediaType) => _books.All().Where(book => book.MediaType == mediaType).Select(book => book.Id).ToArray();
+
+            public (Book First, Book Second, Book Unlinked) AddSeriesInventory()
+            {
+                var first = AddBook(BookMediaType.Audiobook, "first", "Shared title", monitored: true);
+                var outside = AddBook(BookMediaType.Ebook, "other-format");
+                var second = AddBook(BookMediaType.Audiobook, "second", "Shared title");
+                var unlinked = AddBook(BookMediaType.Audiobook, "last", "Zebra");
+                var edition = AddEdition(first, first.Title);
+                AddFile(edition, "audiobook", "m4b");
+                AddEdition(second, second.Title);
+
+                var links = new SeriesBookLinkRepository(_database, _events);
+                var series = new SeriesRepository(_database, _events, links, _logger);
+                var alpha = series.Insert(new Series { Title = "Alpha", TitleSlug = "alpha", MediaType = first.MediaType, GoodreadsSeriesId = "gr:401" });
+                var beta = series.Insert(new Series { Title = "Beta", TitleSlug = "beta", MediaType = first.MediaType, GoodreadsSeriesId = "gr:402" });
+                var other = series.Insert(new Series { Title = "Other format", TitleSlug = "other", MediaType = outside.MediaType, GoodreadsSeriesId = "gr:403" });
+                links.Insert(new SeriesBookLink { BookId = first.Id, SeriesId = alpha.Id, Position = "2" });
+                links.Insert(new SeriesBookLink { BookId = first.Id, SeriesId = beta.Id, Position = "1" });
+                links.Insert(new SeriesBookLink { BookId = second.Id, SeriesId = alpha.Id, Position = "3" });
+                links.Insert(new SeriesBookLink { BookId = outside.Id, SeriesId = other.Id, Position = "1" });
+                return (first, second, unlinked);
+            }
 
             public Edition AddEdition(Book book, string title, bool monitored = true) => Editions.Insert(new Edition
             {
@@ -415,16 +740,18 @@ namespace Chaptarr.Core.Test.Api
             });
 
             public BookController CreateController(bool legacy, Logger logger = null, IMapCoversToLocal covers = null,
-                FolderType[] folderTypes = null, bool reverseScopedBooks = false)
-                => CreateControllers(legacy, logger, covers, folderTypes, reverseScopedBooks).Books;
+                List<int[]> seriesReads = null, IAuthorService authors = null, FolderType[] folderTypes = null, bool reverseScopedBooks = false)
+                => CreateControllers(legacy, logger, covers, seriesReads, authors, folderTypes, reverseScopedBooks).Books;
 
-            public (BookController Books, BookService Service) CreateControllers(bool legacy, Logger logger = null,
-                IMapCoversToLocal covers = null, FolderType[] folderTypes = null, bool reverseScopedBooks = false)
+            public (BookController Books, CalendarController Calendar, BookService Service) CreateControllers(bool legacy, Logger logger = null,
+                IMapCoversToLocal covers = null, List<int[]> seriesReads = null, IAuthorService authors = null,
+                FolderType[] folderTypes = null, bool reverseScopedBooks = false)
             {
-                var authors = Proxy<IAuthorService>((method, args) => method.Name switch
+                authors ??= Proxy<IAuthorService>((method, args) => method.Name switch
                 {
                     nameof(IAuthorService.GetAllAuthors) => _authors.All().ToList(),
                     nameof(IAuthorService.GetAuthor) => _authors.Get((int)args[0]),
+                    nameof(IAuthorService.GetExistingAuthors) => _authors.FindExisting((IEnumerable<int>)args[0]),
                     _ => throw new AssertionException(method.Name)
                 });
                 var roots = Proxy<IRootFolderService>((method, _) => method.Name == nameof(IRootFolderService.All)
@@ -439,7 +766,14 @@ namespace Chaptarr.Core.Test.Api
                             .Where(edition => bookIds.Contains(edition.BookId)).ToList();
                     })
                     : new EditionService(Editions, _events, _logger);
-                var links = new SeriesBookLinkRepository(_database, _events);
+                var repository = new SeriesBookLinkRepository(_database, _events);
+                var links = seriesReads == null ? repository : Proxy<ISeriesBookLinkRepository>((method, args) =>
+                {
+                    Assert.That(method.Name, Is.EqualTo(nameof(ISeriesBookLinkRepository.GetLinksByBook)));
+                    var ids = (List<int>)args[0];
+                    seriesReads.Add(ids.ToArray());
+                    return repository.GetLinksByBook(ids);
+                });
                 var aliases = new ProviderAliasService(new ProviderAliasRepository(_database, _events));
                 var fileRepository = new MediaFileRepository(_database, _events);
                 var files = Proxy<IMediaFileService>((method, args) => method.Name == nameof(IMediaFileService.GetFilesByBooks)
@@ -447,11 +781,15 @@ namespace Chaptarr.Core.Test.Api
                     : throw new AssertionException(method.Name));
                 var bookRepository = legacy ? new LegacyListBookRepository(_database, _events, reverseScopedBooks) : _books;
                 var books = new BookService(bookRepository, editions, _events, authors, files, roots, links, null, _logger, providerAliasService: aliases);
-                return (new BookController(authors, books, null, editions, null, new SeriesBookLinkService(links),
-                    new AuthorStatisticsService(new AuthorStatisticsRepository(_database), new CacheManager()),
-                    null, covers ?? Proxy<IMapCoversToLocal>((_, _) => null), null, null, null, _events, roots,
-                    new QualityProfileExistsValidator(new TestQualityProfileService()),
-                    new MetadataProfileExistsValidator(new TestMetadataProfileService()), logger ?? _logger, providerAliasService: aliases), books);
+                var series = new SeriesBookLinkService(links);
+                var stats = new AuthorStatisticsService(new AuthorStatisticsRepository(_database), new CacheManager());
+                covers ??= Proxy<IMapCoversToLocal>((_, _) => null);
+                return (
+                    new BookController(authors, books, null, editions, null, series, stats,
+                        null, covers, null, null, null, _events, roots,
+                        new QualityProfileExistsValidator(new TestQualityProfileService()),
+                        new MetadataProfileExistsValidator(new TestMetadataProfileService()), logger ?? _logger, providerAliasService: aliases),
+                    new CalendarController(books, series, stats, covers, null, null), books);
             }
         }
     }

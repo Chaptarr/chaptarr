@@ -39,6 +39,7 @@ using NzbDrone.Core.Validation;
 using NzbDrone.Core.Validation.Paths;
 using NzbDrone.Http.REST.Attributes;
 using NzbDrone.SignalR;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -639,11 +640,16 @@ namespace Chaptarr.Api.V1.Books
                     }
                 }
 
+                var includeAuthor = IncludeRequested(include, "author");
+                var resolveAuthor = includeAuthor && filteredBooks.Count > 0
+                    ? CreateInventoryAuthorResolver(HttpContext?.GetReadarrFacadeContext())
+                    : null;
                 var resources = MapToResource(filteredBooks,
-                    IncludeRequested(include, "author"),
+                    includeAuthor,
                     statsByBookId,
                     includeOverview: IncludeRequested(include, "overview"),
-                    includeLinks: IncludeRequested(include, "links"));
+                    includeLinks: IncludeRequested(include, "links"),
+                    resolveAuthor: resolveAuthor);
                 _logger.Info("[API-PERFORMANCE] General book inventory prepared: mediaType={0}, resultCount={1}, preparationMs={2:F0}",
                     normalizedMediaType ?? "all", resources.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 return resources;
@@ -1589,6 +1595,22 @@ namespace Chaptarr.Api.V1.Books
                    ((statsByBookId != null && statsByBookId.TryGetValue(book.Id, out var stats) && stats?.BookFileCount > 0) ||
                     (book.LazyBookFiles?.IsLoaded == true && book.HasFiles) ||
                     (book.LazyEditions?.IsLoaded == true && book.Editions?.Any(edition => edition.BookFiles?.Any() == true) == true));
+        }
+
+        private static Func<AuthorModel, AuthorResource> CreateInventoryAuthorResolver(ReadarrFacadeContext facadeContext)
+        {
+            // Use only the canonical author objects supplied to this response, never value equality.
+            var resources = new Dictionary<AuthorModel, AuthorResource>(ReferenceEqualityComparer.Instance);
+            return author =>
+            {
+                if (!resources.TryGetValue(author, out var resource))
+                {
+                    resource = author.ToResource(facadeContext);
+                    resources.Add(author, resource);
+                }
+
+                return resource;
+            };
         }
 
         private static bool IncludeRequested(string include, string token)

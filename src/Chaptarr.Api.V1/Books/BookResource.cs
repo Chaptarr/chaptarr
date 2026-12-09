@@ -18,6 +18,7 @@ using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.Parser;
 using Swashbuckle.AspNetCore.Annotations;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -166,6 +167,7 @@ namespace Chaptarr.Api.V1.Books
         public bool IncludeLinks { get; set; } = true;
         public BookStatistics Statistics { get; set; }
         public ReadarrFacadeContext FacadeContext { get; set; }
+        internal Func<AuthorModel, AuthorResource> ResolveAuthor { get; set; }
 
         public static BookResourceMappingOptions Rich(bool includeAuthor = true)
         {
@@ -234,7 +236,11 @@ namespace Chaptarr.Api.V1.Books
 
             var title = BookTitleDisplay.GetTitle(model.Title, selectedEdition?.Title, seriesLabels);
 
-            var authorTitle = $"{model.Author?.SortNameLastFirst} {title}";
+            var author = model.Author;
+            var sharedAuthor = options.IncludeAuthor && author != null ? options.ResolveAuthor?.Invoke(author) : null;
+            // Refresh can mutate the catalog author in place. Keep both fields on the same snapshot.
+            var authorSortName = sharedAuthor != null ? sharedAuthor.SortNameLastFirst : author?.SortNameLastFirst;
+            var authorTitle = $"{authorSortName} {title}";
             var hasFiles = options.Statistics != null
                 ? options.Statistics.BookFileCount > 0
                 : model.HasFiles;
@@ -259,7 +265,7 @@ namespace Chaptarr.Api.V1.Books
             {
                 Id = model.Id,
                 AuthorId = model.AuthorId,
-                Author = options.IncludeAuthor ? model.Author?.ToResource(options.FacadeContext) : null,
+                Author = options.IncludeAuthor ? sharedAuthor ?? author?.ToResource(options.FacadeContext) : null,
                 ForeignBookId = foreignBookId,
                 LocalBookId = model.Id.ToString(),
                 ForeignEditionId = ReadarrFacadeEditionIdentity.BuildForeignEditionId(selectedEdition, options.FacadeContext),

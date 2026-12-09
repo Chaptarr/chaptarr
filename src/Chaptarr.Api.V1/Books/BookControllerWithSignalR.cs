@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Chaptarr.Api.V1.Author;
@@ -8,6 +9,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.DecisionEngine.Specifications;
 using NzbDrone.Core.MediaCover;
 using NzbDrone.SignalR;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -87,7 +89,8 @@ namespace Chaptarr.Api.V1.Books
                                                    bool includeAuthor,
                                                    IReadOnlyDictionary<int, BookStatistics> statsByBookId,
                                                    bool includeOverview,
-                                                   bool includeLinks)
+                                                   bool includeLinks,
+                                                   Func<AuthorModel, AuthorResource> resolveAuthor = null)
         {
             if (books.Count == 0)
             {
@@ -124,7 +127,8 @@ namespace Chaptarr.Api.V1.Books
                     IncludeOverview = includeOverview,
                     IncludeLinks = includeLinks,
                     Statistics = stats,
-                    FacadeContext = facadeContext
+                    FacadeContext = facadeContext,
+                    ResolveAuthor = resolveAuthor
                 });
             }).ToList();
             BookResourceMapper.WarnFacadeIdentityGaps(result, facadeContext, "book response");

@@ -3017,7 +3017,6 @@ namespace NzbDrone.Core.Books
                     if (books.Records != null && books.Records.Any())
                     {
                         LoadAuthorRelationships(books.Records);
-                        LoadSeriesLinks(books.Records);
 
                         // Paged index responses are lean: the monitored edition is the display truth.
                         var bookIds = books.Records.Select(b => b.Id).ToList();
