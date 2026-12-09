@@ -435,6 +435,95 @@ namespace Chaptarr.Core.Test.Books
             }, seed: connection => connection.Execute("UPDATE \"Editions\" SET \"Title\" = CASE WHEN \"BookId\" = 3 THEN 'Zulu' ELSE 'Alpha' END"));
         }
 
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void paged_author_sort_uses_book_monitoring_and_preserves_order_and_totals(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                void AssertPages(string mediaType, bool? monitored, int[] expectedIds, string direction = "ASC")
+                {
+                    var includeUnmonitored = monitored.HasValue;
+                    const int pageSize = 2;
+                    var pageCount = (expectedIds.Length + pageSize - 1) / pageSize;
+                    var pages = Enumerable.Range(0, pageCount + 1).Select(page => repository.GetBooksPaged(
+                        offset: page * pageSize,
+                        pageSize: pageSize,
+                        sortKey: "authorTitle",
+                        sortDirection: direction,
+                        includeUnmonitored: includeUnmonitored,
+                        mediaType: mediaType,
+                        downloaded: null,
+                        monitored: monitored)).ToList();
+
+                    Assert.That(pages.Select(page => page.TotalCount), Is.All.EqualTo(expectedIds.Length));
+                    Assert.That(pages.Select(page => page.Offset), Is.EqualTo(Enumerable.Range(0, pageCount + 1).Select(page => page * pageSize)));
+                    Assert.That(pages.Select(page => page.PageSize), Is.All.EqualTo(pageSize));
+                    Assert.That(pages.SelectMany(page => page.Records).Select(book => book.Id), Is.EqualTo(expectedIds));
+                    Assert.That(pages[^1].Records, Is.Empty);
+
+                    Assert.That(repository.GetBookIds(includeUnmonitored, mediaType, monitored: monitored), Is.EquivalentTo(expectedIds));
+                    var buckets = repository.GetBookBuckets("authorTitle", direction, includeUnmonitored, mediaType, downloaded: null, monitored: monitored);
+                    Assert.That(buckets.TotalCount, Is.EqualTo(expectedIds.Length));
+                    Assert.That(buckets.FooterStatistics.TotalBooks, Is.EqualTo(expectedIds.Length));
+                }
+
+                // Paused authors still contribute monitored books. A monitored author does not
+                // make their unmonitored books monitored. IDs 6 and 11 tie across the first page.
+                AssertPages("audiobook", true, new[] { 7, 6, 11 });
+                AssertPages("audiobook", true, new[] { 11, 6, 7 }, direction: "DESC");
+                AssertPages("audiobook", false, new[] { 9 });
+                AssertPages("ebook", true, new[] { 8, 10, 4, 3, 5, 1 });
+                AssertPages("ebook", false, new[] { 2 });
+                AssertPages(null, true, new[] { 8, 7, 10, 4, 3, 5, 1, 6, 11 });
+                AssertPages(null, false, new[] { 9, 2 });
+                AssertPages("audiobook", null, new[] { 7, 6, 11 });
+            }, seed: connection => SeedAuthorSort(connection, databaseType));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void paged_author_sort_keeps_the_separate_missing_and_wanted_author_gate(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                void AssertPage(string mediaType, bool wanted, params int[] expectedIds)
+                {
+                    var page = repository.GetBooksPaged(0, 10, "authorTitle", "ASC",
+                        includeUnmonitored: true, mediaType: mediaType, downloaded: null, monitored: null,
+                        missing: !wanted, wanted: wanted);
+
+                    Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(expectedIds));
+                    Assert.That(page.TotalCount, Is.EqualTo(expectedIds.Length));
+                }
+
+                AssertPage("audiobook", false, 7);
+                AssertPage("audiobook", true, 7);
+                AssertPage("ebook", false, 5, 1);
+                AssertPage("ebook", true, 1);
+            }, seed: connection => SeedAuthorSort(connection, databaseType));
+        }
+
+        private static void SeedAuthorSort(IDbConnection connection, DatabaseType databaseType)
+        {
+            var enabled = databaseType == DatabaseType.PostgreSQL ? "TRUE" : "1";
+            var disabled = databaseType == DatabaseType.PostgreSQL ? "FALSE" : "0";
+            connection.Execute($@"
+                UPDATE ""Authors"" SET ""Name"" = CASE ""Id"" WHEN 10 THEN 'Zulu' WHEN 20 THEN 'Alpha' ELSE 'ALPHA' END;
+
+                INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""CleanTitle"", ""MediaType"", ""AudiobookMonitored"", ""EbookMonitored"", ""ReleaseDate"")
+                VALUES
+                    (9, 20, 'Unmonitored audio', 'unmonitored audio', @audiobook, {disabled}, {disabled}, @past),
+                    (10, 20, 'Paused ebook', 'paused ebook', @ebook, {disabled}, {enabled}, @past),
+                    (11, 10, 'Paused Audiobook', 'paused audiobook', @audiobook, {enabled}, {disabled}, @past);",
+                new
+                {
+                    audiobook = (int)BookMediaType.Audiobook,
+                    ebook = (int)BookMediaType.Ebook,
+                    past = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                });
+        }
+
         private static void WithRepository(Action<BookRepository> action)
         {
             WithRepository(DatabaseType.SQLite, action);
@@ -548,6 +637,7 @@ namespace Chaptarr.Core.Test.Books
             connection.Execute($@"
                 CREATE TABLE ""Authors"" (
                     ""Id"" INTEGER PRIMARY KEY,
+                    ""Name"" TEXT NULL,
                     ""AudiobookMonitored"" {booleanType} NULL,
                     ""AudiobookMonitorNewItems"" INTEGER NULL,
                     ""EbookMonitored"" {booleanType} NULL,

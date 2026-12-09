@@ -1071,7 +1071,7 @@ namespace NzbDrone.Core.Books
             if (!effectiveMonitored.HasValue && !includeUnmonitored && library != true)
             {
                 var trueIndicator = _database.DatabaseType == DatabaseType.PostgreSQL ? "true" : "1";
-                builder.Where($"(\"AudiobookMonitored\" = {trueIndicator} OR \"EbookMonitored\" = {trueIndicator})");
+                builder.Where($"(\"{tableName}\".\"AudiobookMonitored\" = {trueIndicator} OR \"{tableName}\".\"EbookMonitored\" = {trueIndicator})");
             }
 
             if (!string.IsNullOrWhiteSpace(normalizedMediaType))
@@ -1080,7 +1080,7 @@ namespace NzbDrone.Core.Books
                 {
                     normalizedMediaTypeForFiles = normalizedMediaType;
                     var mediaTypeValue = normalizedMediaType == "audiobook" ? 0 : 1;
-                    builder.Where("\"MediaType\" = @mediaType", new { mediaType = mediaTypeValue });
+                    builder.Where($"\"{tableName}\".\"MediaType\" = @mediaType", new { mediaType = mediaTypeValue });
                 }
             }
 
@@ -1090,15 +1090,15 @@ namespace NzbDrone.Core.Books
 
                 if (normalizedMediaTypeForFiles == "audiobook")
                 {
-                    builder.Where("\"AudiobookMonitored\" = @monitored", new { monitored = monitoredValue });
+                    builder.Where($"\"{tableName}\".\"AudiobookMonitored\" = @monitored", new { monitored = monitoredValue });
                 }
                 else if (normalizedMediaTypeForFiles == "ebook")
                 {
-                    builder.Where("\"EbookMonitored\" = @monitored", new { monitored = monitoredValue });
+                    builder.Where($"\"{tableName}\".\"EbookMonitored\" = @monitored", new { monitored = monitoredValue });
                 }
                 else
                 {
-                    builder.Where("((\"MediaType\" = @audiobookMediaType AND \"AudiobookMonitored\" = @monitored) OR (\"MediaType\" = @ebookMediaType AND \"EbookMonitored\" = @monitored))",
+                    builder.Where($"((\"{tableName}\".\"MediaType\" = @audiobookMediaType AND \"{tableName}\".\"AudiobookMonitored\" = @monitored) OR (\"{tableName}\".\"MediaType\" = @ebookMediaType AND \"{tableName}\".\"EbookMonitored\" = @monitored))",
                         new
                         {
                             audiobookMediaType = (int)BookMediaType.Audiobook,
