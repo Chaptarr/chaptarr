@@ -223,7 +223,7 @@ namespace Chaptarr.Core.Test.Api
         [TestCase(true, BookMediaType.Ebook)]
         [TestCase(false, BookMediaType.Audiobook)]
         [TestCase(true, BookMediaType.Audiobook)]
-        public void scoped_list_skips_opposite_format_rows_and_requires_a_compatible_root(bool postgres, BookMediaType media)
+        public void scoped_list_skips_opposite_format_rows_regardless_of_root_configuration(bool postgres, BookMediaType media)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -251,22 +251,24 @@ namespace Chaptarr.Core.Test.Api
                 Assert.That(compatible.GetBooks(null, null, null, mediaType: format).Single().Id, Is.EqualTo(selected.Id));
                 Assert.That(mixed.GetBooks(null, null, null, mediaType: format).Single().Id, Is.EqualTo(selected.Id));
 
-                // A poisoned row IN the selected format proves the empty-root guard
-                // returns before the book read, not only before mapping the result.
-                Poison(selected);
+                var expected = STJson.ToJson(compatible.GetBooks(null, null, null, mediaType: format));
                 foreach (var folders in new[] { Array.Empty<FolderType>(), new[] { otherFolder } })
                 {
                     var unavailable = library.CreateController(legacy: false, folderTypes: folders);
-                    Assert.That(unavailable.GetBooks(null, null, null, mediaType: format), Is.Empty);
+                    Assert.That(STJson.ToJson(unavailable.GetBooks(null, null, null, mediaType: format)), Is.EqualTo(expected));
+                    var page = (PagedBookApiResource)((OkObjectResult)unavailable.GetBooksPaged(
+                        mediaType: format, includeUnmonitored: true).Result).Value;
+                    Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(new[] { selected.Id }));
                 }
 
+                Poison(selected);
                 Assert.That(Assert.Throws<DataException>(() => compatible.GetBooks(null, null, null, mediaType: format)).Message, Does.Contain("Ratings"));
             });
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void formatless_and_author_scoped_lists_keep_their_existing_contracts(bool postgres)
+        public void formatless_and_author_scoped_lists_return_stored_books_without_a_root(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -286,7 +288,8 @@ namespace Chaptarr.Core.Test.Api
                 Assert.That(StatusFor(invalid), Is.EqualTo(400));
                 Assert.That(controllers.Books.GetBooks(audio.AuthorId, null, null, mediaType: " EBOOK ").Single().Id, Is.EqualTo(ebook.Id));
                 Assert.That(controllers.Books.GetBooks(audio.AuthorId, null, null).Select(book => book.Id), Is.EquivalentTo(new[] { audio.Id, ebook.Id }));
-                Assert.That(noRoots.GetBooks(audio.AuthorId, null, null, mediaType: "audiobook"), Is.Empty);
+                Assert.That(noRoots.GetBooks(audio.AuthorId, null, null, mediaType: "audiobook").Single().Id, Is.EqualTo(audio.Id));
+                Assert.That(noRoots.GetBooks(audio.AuthorId, null, null, mediaType: "ebook").Single().Id, Is.EqualTo(ebook.Id));
 
                 var rich = controllers.Service.GetBooksForDisplay(audio.AuthorId, "audiobook").Single();
                 Assert.That(rich.Id, Is.EqualTo(audio.Id));
@@ -299,7 +302,8 @@ namespace Chaptarr.Core.Test.Api
                 foreach (var folders in new[] { Array.Empty<FolderType>(), new[] { FolderType.Ebook } })
                 {
                     var unavailable = library.CreateController(legacy: false, folderTypes: folders);
-                    Assert.That(unavailable.GetBooks(audio.AuthorId, null, null, mediaType: "audiobook"), Is.Empty);
+                    Assert.That(Assert.Throws<DataException>(() => unavailable.GetBooks(audio.AuthorId, null, null, mediaType: "audiobook")).Message,
+                        Does.Contain("Ratings"));
                     var missing = Assert.Throws<ModelNotFoundException>(() => unavailable.GetBooks(int.MaxValue, null, null, mediaType: "audiobook"));
                     Assert.That(StatusFor(missing), Is.EqualTo(404));
                 }

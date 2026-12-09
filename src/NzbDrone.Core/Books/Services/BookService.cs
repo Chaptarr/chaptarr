@@ -2270,16 +2270,6 @@ namespace NzbDrone.Core.Books
                 ? null
                 : mediaType.ToLower() == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
 
-            if (targetMediaType.HasValue)
-            {
-                var folderType = targetMediaType.Value == BookMediaType.Audiobook ? FolderType.Audiobook : FolderType.Ebook;
-                if (!_rootFolderService.All().Any(root => RootFolderDefaultResolver.IsCompatibleRootFolder(root, folderType)))
-                {
-                    _logger.Debug("[DISPLAY-DEBUG] No root folder configured for {0}, returning empty list", mediaType);
-                    return new List<Book>();
-                }
-            }
-
             List<Book> allBooks;
 
             if (authorId.HasValue)
