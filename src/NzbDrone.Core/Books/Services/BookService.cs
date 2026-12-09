@@ -2266,38 +2266,40 @@ namespace NzbDrone.Core.Books
         {
             _logger.Debug("[DISPLAY-DEBUG] GetBooksForDisplay called with authorId={0}, mediaType={1}", authorId, mediaType);
 
+            BookMediaType? targetMediaType = string.IsNullOrEmpty(mediaType)
+                ? null
+                : mediaType.ToLower() == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
+
+            if (targetMediaType.HasValue)
+            {
+                var folderType = targetMediaType.Value == BookMediaType.Audiobook ? FolderType.Audiobook : FolderType.Ebook;
+                if (!_rootFolderService.All().Any(root => RootFolderDefaultResolver.IsCompatibleRootFolder(root, folderType)))
+                {
+                    _logger.Debug("[DISPLAY-DEBUG] No root folder configured for {0}, returning empty list", mediaType);
+                    return new List<Book>();
+                }
+            }
+
             List<Book> allBooks;
 
             if (authorId.HasValue)
             {
                 allBooks = GetBooksByAuthor(authorId.Value);
                 _logger.Debug("[DISPLAY-DEBUG] GetBooksByAuthor returned {0} books for author {1}", allBooks.Count, authorId.Value);
+
+                if (targetMediaType.HasValue)
+                {
+                    allBooks = allBooks.Where(b => b.MediaType == targetMediaType.Value).ToList();
+                    _logger.Debug("[DISPLAY-DEBUG] Filtered to {0} books with MediaType={1}", allBooks.Count, targetMediaType.Value);
+                }
             }
             else
             {
-                allBooks = GetAllBooks();
-                _logger.Debug("[DISPLAY-DEBUG] GetAllBooks returned {0} books", allBooks.Count);
-            }
-
-            // NEW DUAL-INSTANCE LOGIC: Filter by MediaType enum if specified
-            if (!string.IsNullOrEmpty(mediaType))
-            {
-                var targetMediaType = mediaType.ToLower() == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
-                allBooks = allBooks.Where(b => b.MediaType == targetMediaType).ToList();
-                _logger.Debug("[DISPLAY-DEBUG] Filtered to {0} books with MediaType={1}", allBooks.Count, targetMediaType);
-
-                // CRITICAL: Check if root folder exists for this media type
-                // If no root folder, return empty list (GUI shows nothing)
-                var rootFolders = _rootFolderService.All();
-                var hasRootFolderForType = targetMediaType == BookMediaType.Audiobook
-                    ? rootFolders.Any(rf => rf.FolderType == FolderType.Audiobook || rf.FolderType == FolderType.Mixed)
-                    : rootFolders.Any(rf => rf.FolderType == FolderType.Ebook || rf.FolderType == FolderType.Mixed);
-
-                if (!hasRootFolderForType)
-                {
-                    _logger.Debug("[DISPLAY-DEBUG] No root folder configured for {0}, returning empty list", mediaType);
-                    return new List<Book>();
-                }
+                // The list mapper loads series links for the books it returns.
+                allBooks = targetMediaType.HasValue
+                    ? _bookRepository.GetBooksByMediaType(targetMediaType.Value)
+                    : _bookRepository.All().ToList();
+                _logger.Debug("[DISPLAY-DEBUG] Loaded {0} books for display (mediaType={1})", allBooks.Count, targetMediaType?.ToString() ?? "all");
             }
 
             // Bulk API/index sync path is intentionally lean: one monitored edition per book, no files.
@@ -2305,10 +2307,9 @@ namespace NzbDrone.Core.Books
             if (allBooks.Any())
             {
                 var bookIds = allBooks.Select(b => b.Id).Distinct().ToList();
-                var bookIdSet = bookIds.ToHashSet();
                 var allEditions = authorId.HasValue
                     ? _editionService.GetEditionsByBook(bookIds)
-                    : _editionService.GetAllMonitoredEditions().Where(e => e != null && bookIdSet.Contains(e.BookId)).ToList();
+                    : _editionService.GetMonitoredEditionsForBookList(bookIds);
                 var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
 
                 var filesByEdition = new Dictionary<int, List<BookFile>>();

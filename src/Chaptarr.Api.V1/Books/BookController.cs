@@ -593,7 +593,7 @@ namespace Chaptarr.Api.V1.Books
 
             if (!authorId.HasValue && !bookIds.Any() && bookId.IsNullOrWhiteSpace() && titleSlug.IsNullOrWhiteSpace())
             {
-                _logger.Warn("[API-PERFORMANCE] Taking general book path without an author/book filter.");
+                var started = Stopwatch.GetTimestamp();
 
                 var parsedMediaType = MediaTypeParameterParser.ParseOptional(mediaType);
                 var normalizedMediaType = parsedMediaType.HasValue ? MediaTypeParameterParser.ToApiValue(parsedMediaType.Value) : null;
@@ -639,11 +639,14 @@ namespace Chaptarr.Api.V1.Books
                     }
                 }
 
-                return MapToResource(filteredBooks,
+                var resources = MapToResource(filteredBooks,
                     IncludeRequested(include, "author"),
                     statsByBookId,
                     includeOverview: IncludeRequested(include, "overview"),
                     includeLinks: IncludeRequested(include, "links"));
+                _logger.Info("[API-PERFORMANCE] General book inventory prepared: mediaType={0}, resultCount={1}, preparationMs={2:F0}",
+                    normalizedMediaType ?? "all", resources.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                return resources;
             }
 
             if (authorId.HasValue)
