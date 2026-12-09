@@ -759,6 +759,465 @@ namespace Chaptarr.Core.Test.Parser
             Assert.That(result?.IsMatch == true, Is.EqualTo(expected));
         }
 
+        [TestCase("Shirtaloon - He Who Fights with Monsters", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 1", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 01", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters M4B", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters MP3", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 2", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 2", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 10", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 11", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 12", false)]
+        [TestCase("Different Author - He Who Fights with Monsters", false)]
+        public void subtitle_fallback_should_accept_first_book_with_numbered_sibling(string release, bool expected)
+        {
+            var author = new Author { Name = "Shirtaloon" };
+
+            var target = new Book
+            {
+                Id = 1,
+                Title = "He Who Fights with Monsters",
+                Author = author,
+                SeriesName = "He Who Fights with Monsters",
+                SeriesPosition = "1",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = "He Who Fights with Monsters: A LitRPG Adventure",
+                        Monitored = true
+                    }
+                }
+            };
+
+            var sibling = new Book
+            {
+                Id = 2,
+                Title = "He Who Fights with Monsters 11",
+                Author = author,
+                SeriesName = "He Who Fights with Monsters",
+                SeriesPosition = "11",
+                Editions = new List<Edition>
+                {
+                    new Edition
+                    {
+                        Title = "He Who Fights with Monsters 11: A LitRPG Adventure",
+                        Monitored = true
+                    }
+                }
+            };
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                release,
+                author.Name,
+                new[] { target },
+                null,
+                new[] { target, sibling });
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected));
+
+            if (expected)
+            {
+                Assert.That(result.Book, Is.SameAs(target));
+            }
+        }
+
+        [TestCase("Shirtaloon - He Who Fights with Monsters", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 1", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 01", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters M4B", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters MP3", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters: A LitRPG Adventure", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 2", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 2", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 3", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 3", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 4", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 4", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 5", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 5", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 6", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 6", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 7", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 7", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 8", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 8", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 9", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 9", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 10", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 10", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 11", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 11", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 12", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 12", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 13", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 13", false)]
+        [TestCase("Shirtaloon - He Who Fights With Monsters - Das Versprechen der Macht", false)]
+        [TestCase("Shirtaloon - He Who Fights With Monsters - Das Versprechen der Macht M4B", false)]
+        [TestCase("Shirtaloon - He Who Fights With Monsters - Das Versprechen der Macht: He Who Fights With Monsters, Band 3", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Variant Cover Pack MP3", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Variant Cover Pack Book 1", false)]
+        [TestCase("AMBIGUITY:different-series", false)]
+        [TestCase("AMBIGUITY:unknown-position", false)]
+        [TestCase("AMBIGUITY:same-position", false)]
+        [TestCase("AMBIGUITY:same-canonical-title", false)]
+        [TestCase("AMBIGUITY:missing-series", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 11: A LitRPG Adventure", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 12: A LitRPG Adventure", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 1 Variant Cover Pack", false)]
+        [TestCase("Different Author - He Who Fights with Monsters", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 14", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 1 Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters 01 Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Vol 1 Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book 01 Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book I Variant Cover Pack", false)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Vol 1 M4B", true)]
+        [TestCase("Shirtaloon - He Who Fights with Monsters Book I MP3", true)]
+        [TestCase("AMBIGUITY:unrelated-longer-title", true)]
+        [TestCase("AMBIGUITY:unrelated-longer-title-present", false)]
+        [TestCase("AMBIGUITY:unrelated-longer-title-numbered", false)]
+        public void shirtaloon_full_catalog_matching(string release, bool expected)
+        {
+            var author = new Author { Name = "Shirtaloon" };
+            var catalog = new List<Book>
+            {
+                new Book
+                {
+                    Id = 22001,
+                    Author = author,
+                    Title = "He Who Fights with Monsters",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "1",
+                    HardcoverBookId = "hc:2371526",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters: A LitRPG Adventure",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22002,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 2",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "2",
+                    HardcoverBookId = "hc:587448",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights With Monsters - Das Versprechen der Macht",
+                            Language = "deu",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22003,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 3",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "3",
+                    HardcoverBookId = "hc:567926",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights With Monsters - Das Versprechen der Macht: He Who Fights With Monsters, Band 3",
+                            Language = "deu",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22004,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 5",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "5",
+                    HardcoverBookId = "hc:587442",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 5",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22005,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 4",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "4",
+                    HardcoverBookId = "hc:587443",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 4",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22006,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 6",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "6",
+                    HardcoverBookId = "hc:587441",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 6",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22007,
+                    Author = author,
+                    Title = "He Who Fights With Monsters 8",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "8",
+                    HardcoverBookId = "hc:638211",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 8",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22008,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 10",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "10",
+                    HardcoverBookId = "hc:856789",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 10",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22009,
+                    Author = author,
+                    Title = "He Who Fights With Monsters 7",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "7",
+                    HardcoverBookId = null,
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 7",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22010,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 12",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "12",
+                    HardcoverBookId = "hc:1781745",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 12: A LitRPG Adventure",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22011,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 11",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "11",
+                    HardcoverBookId = "hc:1205399",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 11: A LitRPG Adventure",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22012,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 9",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "9",
+                    HardcoverBookId = "hc:638210",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 9",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22013,
+                    Author = author,
+                    Title = "He Who Fights with Monsters 13",
+                    SeriesName = "He Who Fights with Monsters",
+                    SeriesPosition = "13",
+                    HardcoverBookId = "hc:2707026",
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "He Who Fights with Monsters 13",
+                            Language = "eng",
+                            Monitored = true
+                        }
+                    }
+                },
+                new Book
+                {
+                    Id = 22014,
+                    Author = author,
+                    Title = "HE WHO FIGHTS WITH MONSTERS VARIANT COVER PACK",
+                    SeriesName = null,
+                    SeriesPosition = null,
+                    HardcoverBookId = null,
+                    Editions = new List<Edition>
+                    {
+                        new Edition
+                        {
+                            Title = "HE WHO FIGHTS WITH MONSTERS VARIANT COVER PACK",
+                            Language = "und",
+                            Monitored = true
+                        }
+                    }
+                }
+            };
+
+            var target = catalog.Find(book => book.Id == 22001);
+
+            if (release.StartsWith("AMBIGUITY:"))
+            {
+                var scenario = release.Substring("AMBIGUITY:".Length);
+                var rival = catalog.Find(book => book.Id == 22002);
+
+                switch (scenario)
+                {
+                    case "unrelated-longer-title":
+                    case "unrelated-longer-title-present":
+                    case "unrelated-longer-title-numbered":
+                        rival.SeriesName = "Unrelated Series";
+                        rival.SeriesPosition = null;
+                        rival.Title = target.Title + " Companion Guide";
+                        rival.Editions = new List<Edition>
+                        {
+                            new Edition
+                            {
+                                Title = rival.Title,
+                                Language = "eng",
+                                Monitored = true
+                            }
+                        };
+                        break;
+
+                    case "different-series":
+                        rival.SeriesName = "Unrelated Series";
+                        break;
+
+                    case "unknown-position":
+                        rival.SeriesPosition = null;
+                        break;
+
+                    case "same-position":
+                        rival.SeriesPosition = "1";
+                        break;
+
+                    case "same-canonical-title":
+                        rival.Title = target.Title;
+                        break;
+
+                    case "missing-series":
+                        rival.SeriesName = null;
+                        break;
+
+                    default:
+                        throw new System.ArgumentException(scenario);
+                }
+
+                release = "Shirtaloon - He Who Fights with Monsters";
+
+                if (scenario == "unrelated-longer-title-present")
+                {
+                    release += " Companion Guide";
+                }
+
+                if (scenario == "unrelated-longer-title-numbered")
+                {
+                    release += " Book 1 Companion Guide";
+                }
+
+            }
+
+
+            var result = ReleaseTitleMatchScorer.FindBestMatch(
+                release,
+                author.Name,
+                new[] { target },
+                null,
+                catalog);
+
+            Assert.That(result?.IsMatch == true, Is.EqualTo(expected));
+
+            if (expected)
+            {
+                Assert.That(result.Book, Is.SameAs(target));
+            }
+        }
+
         [TestCase("Shirtaloon - He Who Fights with Monsters 11")]
         [TestCase("Shirtaloon - He Who Fights with Monsters 11: A LitRPG Adventure")]
         public void subtitle_fallback_should_not_borrow_a_numbered_siblings_prefix(string release)
