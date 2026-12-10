@@ -575,10 +575,11 @@ window.renderCastLabelFixture = () => {
     [{ name: 'A Full Cast', isCastLabel: true }, { name: 'Inés del Castillo', isCastLabel: false }],
     [{ name: 'Varios narradores', isCastLabel: true }],
     [{ name: 'Full Cast', isCastLabel: false }], // The server's flag, not an English browser rule, decides.
-    [{ name: 'Diverse', isCastLabel: true }, { name: 'Dietmar Wunder', isCastLabel: false }, { name: 'Martin May', isCastLabel: false }]
+    [{ name: 'Diverse', isCastLabel: true }, { name: 'Dietmar Wunder', isCastLabel: false }, { name: 'Martin May', isCastLabel: false }],
+    []
   ];
   window.narratorDiscoveryNames = cases.map((credits) => getNarratorNamesForDisplay(credits));
-  ReactDOM.render(h('div', null, cases.map((narrators, index) => h('div', { key: index, 'data-cast-case': index },
+  ReactDOM.render(h('div', null, cases.map((narrators, index) => h('div', { key: index, 'data-cast-case': index, style: { display: 'flex', width: 160 } },
     h(NarratorCell, { bookId: 1, authorName: 'Test Author', bookTitle: 'Test Book', narrators, hasFiles: true })))),
   document.getElementById('root'));
 };

@@ -295,8 +295,13 @@ async function assertBookColumnsAndDialogToggles(page, theme, width) {
   const names = await page.locator('[data-cast-case] [class*=NarratorCell-narratorTextPlain]').allTextContents();
   assert.deepEqual(names, ['Inés del Castillo', 'Varios narradores', 'Full Cast', 'Dietmar Wunder']);
   assert.deepEqual(await page.evaluate(() => window.narratorDiscoveryNames), [
-    ['Inés del Castillo'], ['Varios narradores'], ['Full Cast'], ['Dietmar Wunder', 'Martin May']
+    ['Inés del Castillo'], ['Varios narradores'], ['Full Cast'], ['Dietmar Wunder', 'Martin May'], []
   ]);
+  const iconOffsets = await page.locator('[data-cast-case]').evaluateAll((rows) => rows.map((row) => {
+    const icon = row.querySelector('[class*=NarratorCell-searchIcon]');
+    return Math.abs(row.getBoundingClientRect().right - icon.getBoundingClientRect().right);
+  }));
+  assert(iconOffsets.every((offset) => offset < 1), 'narrator search remains at the right edge for short, multiple and empty names');
   await page.evaluate(() => window.renderBookColumnFixture());
   const narrator = page.locator('[class*=NarratorCell-narratorTextPlain]').first();
   await narrator.waitFor();
