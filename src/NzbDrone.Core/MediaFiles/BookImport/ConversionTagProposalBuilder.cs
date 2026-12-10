@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using NLog;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.MediaFiles.BookImport.Services;
@@ -23,18 +24,41 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             Author author,
             Edition edition,
             IContainmentValidator containmentValidator,
-            string mode)
+            string mode,
+            bool preserveOnDurationMismatch = false,
+            TimeSpan sourceDuration = default,
+            Logger logger = null)
         {
             var sources = (sourceBooks ?? Enumerable.Empty<LocalBook>())
                 .Where(source => source != null)
                 .ToList();
 
             var normalizedMode = ConversionTagModes.Normalize(mode);
-            var options = normalizedMode == ConversionTagModes.Clean
-                ? BuildCleanOptions(sources, book, author, edition)
-                : BuildPreserveOptions(sources, book, author, edition, containmentValidator);
+            var clean = normalizedMode == ConversionTagModes.Clean;
+            if (clean && preserveOnDurationMismatch && sourceDuration <= TimeSpan.Zero)
+                logger?.Info("Skipped the M4B conversion tag duration check for {0}: the source audio duration is unavailable.", edition?.Title ?? book?.Title);
 
-            options.Mode = normalizedMode;
+            var preserveSource = clean && preserveOnDurationMismatch &&
+                MediaDuration.OutsideAudioTagTolerance((long)Math.Round(sourceDuration.TotalSeconds), edition?.DurationSeconds);
+            ConversionTagOptions options;
+            if (preserveSource)
+            {
+                // Inherit the input tags without supplying any overrides from the suspect edition.
+                options = new ConversionTagOptions
+                {
+                    Mode = ConversionTagModes.Preserve,
+                    PreservedForDurationMismatch = true,
+                    UseFilenamesAsChapters = sources.Count > 1
+                };
+            }
+            else
+            {
+                options = clean
+                    ? BuildCleanOptions(sources, book, author, edition)
+                    : BuildPreserveOptions(sources, book, author, edition, containmentValidator);
+                options.Mode = normalizedMode;
+            }
+
             RefreshManifestJson(options, sources);
             return options;
         }
@@ -248,6 +272,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             var manifest = new
             {
                 mode = options.Mode,
+                preservedForDurationMismatch = options.PreservedForDurationMismatch,
                 selected = new
                 {
                     name = options.Name,

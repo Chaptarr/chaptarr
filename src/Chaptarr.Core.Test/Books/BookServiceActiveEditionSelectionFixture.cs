@@ -91,7 +91,7 @@ namespace Chaptarr.Core.Test.Books
             private readonly List<Edition> _editions;
             public Edition MonitoredEdition { get; private set; }
             public List<int> RequestedBookIds { get; private set; } = new();
-            public bool LoadedAllMonitoredEditions { get; private set; }
+            public bool LoadedMonitoredEditionsForBookList { get; private set; }
 
             public StubEditionService(IEnumerable<Edition> editions)
             {
@@ -125,10 +125,10 @@ namespace Chaptarr.Core.Test.Books
             public Edition GetEditionByGoogleBooksEditionId(string googleBooksEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions()
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds)
             {
-                LoadedAllMonitoredEditions = true;
-                return _editions.Where(e => e.Monitored).ToList();
+                LoadedMonitoredEditionsForBookList = true;
+                return _editions.Where(e => e.Monitored && bookIds.Contains(e.BookId)).ToList();
             }
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
             public void UpdateMany(List<Edition> editions, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction, Edition selectedEdition = null) => throw new System.NotSupportedException();
@@ -314,7 +314,7 @@ namespace Chaptarr.Core.Test.Books
 
             var result = service.GetBooksPaged(0, 2, "title", "ASC");
 
-            Assert.That(editionService.LoadedAllMonitoredEditions, Is.False);
+            Assert.That(editionService.LoadedMonitoredEditionsForBookList, Is.False);
             Assert.That(editionService.RequestedBookIds, Is.EquivalentTo(new[] { 1, 2 }));
             Assert.That(result.Records.Single(b => b.Id == 1).Editions.Select(e => e.Id), Is.EquivalentTo(new[] { 10 }));
             Assert.That(result.Records.Single(b => b.Id == 2).Editions.Select(e => e.Id), Is.EquivalentTo(new[] { 20 }));

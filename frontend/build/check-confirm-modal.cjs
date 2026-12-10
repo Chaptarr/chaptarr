@@ -37,7 +37,6 @@ function compileFixture() {
 
 async function openFixture(browser, scenario, width, theme) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
-  page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {

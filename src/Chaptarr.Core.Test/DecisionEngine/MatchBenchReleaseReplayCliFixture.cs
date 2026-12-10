@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -83,6 +84,8 @@ namespace Chaptarr.Core.Test.DecisionEngine
 
             Assert.Multiple(() =>
             {
+                Assert.That(result.Output.Split("*** Migrating SQLite database ***").Length - 1, Is.EqualTo(1),
+                    "Release replay should open only the catalog. Constructing services must not migrate unused log and cache databases.");
                 Assert.That(section, Does.Contain("audit=complete"));
                 Assert.That(section, Does.Contain("APPROVED - James Hunt - Powerless (epub)"));
                 Assert.That(section, Does.Contain("REJECTED - James Hunt - The Final Homestead - EMP Survival in a Powerless World (epub)"));
@@ -277,8 +280,7 @@ namespace Chaptarr.Core.Test.DecisionEngine
                 Pooling = false
             }.ConnectionString;
 
-            new MigrationController(LogManager.GetLogger(nameof(MatchBenchReleaseReplayCliFixture)), null)
-                .Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(databasePath);
 
             var authorName = "James Hunt";
             var authorCleanName = NzbDrone.Core.Parser.Parser.CleanAuthorName(authorName);

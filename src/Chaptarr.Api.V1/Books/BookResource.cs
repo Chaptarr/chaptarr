@@ -82,6 +82,8 @@ namespace Chaptarr.Api.V1.Books
         private DateTime? _releaseDate;
         internal bool ReleaseDateSpecified { get; private set; }
         public DateTime Added { get; set; }
+        [SwaggerSchema("UTC timestamp of the most recent indexer search for this book; submitted changes are ignored.", ReadOnly = true)]
+        public DateTime? LastSearchTime { get; set; }
         public int PageCount { get; set; }
         public List<string> Genres { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -189,6 +191,12 @@ namespace Chaptarr.Api.V1.Books
 
     public static class BookResourceMapper
     {
+        public static void MapCoversToLocal(this IMapCoversToLocal mapper, IEnumerable<BookResource> resources)
+        {
+            mapper.ConvertBookCoversToLocalUrls(resources.Select(book =>
+                new KeyValuePair<int, List<MediaCover>>(book.Id, book.Images)));
+        }
+
         private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
         private static List<MediaCover> CloneImages(IEnumerable<MediaCover> images)
@@ -218,7 +226,7 @@ namespace Chaptarr.Api.V1.Books
 
             options ??= BookResourceMappingOptions.Rich();
 
-            var selectedEdition = SelectMonitoredEdition(model.Editions);
+            var selectedEdition = BookEditionIdentity.GetMonitoredEdition(model);
 
             var seriesLabels = BookSeries.GetLinks(model).Select(BookSeries.Label).ToList();
             var headerSeries = BookSeries.GetHeaderLink(model);
@@ -230,6 +238,7 @@ namespace Chaptarr.Api.V1.Books
             var hasFiles = options.Statistics != null
                 ? options.Statistics.BookFileCount > 0
                 : model.HasFiles;
+            var mediaType = model.MediaType == BookMediaType.Audiobook ? "audiobook" : "ebook";
 
             // Readarr facade compatibility: foreignBookId is bare only inside a path-declared
             // provider dialect. Native Chaptarr responses keep provider prefixes.
@@ -275,6 +284,7 @@ namespace Chaptarr.Api.V1.Books
                     : (model.Ratings ?? new Ratings()),
                 ReleaseDate = selectedEdition?.ReleaseDate ?? model.ReleaseDate,
                 Added = model.Added,
+                LastSearchTime = model.LastSearchTime,
                 // Don't show page count for audiobooks
                 PageCount = model.MediaType == BookMediaType.Audiobook
                     ? 0
@@ -290,7 +300,7 @@ namespace Chaptarr.Api.V1.Books
                     : (options.IncludeOverview ? (model.Overview ?? string.Empty) : null),
                 Images = CloneImages(selectedEdition != null ? selectedEdition.Images : model.Images),
                 Links = links,
-                Statistics = options.Statistics?.ToResource(),
+                Statistics = options.Statistics?.ToResource(reportFileAvailability: options.FacadeContext?.MediaType == mediaType),
                 AddOptions = model.AddOptions,
                 RemoteCover = string.Empty,
                 Grabbed = false,
@@ -299,7 +309,7 @@ namespace Chaptarr.Api.V1.Books
                 NarratorNames = GetNarratorNamesForDisplay(model, selectedEdition),
                 Duration = GetDuration(model, selectedEdition),
                 DurationMinutes = GetDurationMinutes(model, selectedEdition),
-                MediaType = model.MediaType == BookMediaType.Audiobook ? "audiobook" : "ebook",
+                MediaType = mediaType,
                 HasFiles = hasFiles,
                 IsOmnibus = model.IsOmnibus
             };
@@ -625,7 +635,7 @@ namespace Chaptarr.Api.V1.Books
                     return null;
                 }
 
-                var selectedEdition = SelectMonitoredEdition(model.Editions);
+                var selectedEdition = BookEditionIdentity.GetMonitoredEdition(model);
 
                 return new BookLocalInstanceResource
                 {
@@ -638,14 +648,6 @@ namespace Chaptarr.Api.V1.Books
                     Monitored = model.IsMonitored(),
                     HasFiles = model.HasFiles
                 };
-            }
-
-            private static Edition SelectMonitoredEdition(IEnumerable<Edition> editions)
-            {
-                return editions?
-                    .Where(e => e != null && e.Monitored)
-                    .OrderBy(e => e.Id)
-                    .FirstOrDefault();
             }
 
             public static List<Book> ToModel(this IEnumerable<BookResource> resources)
@@ -1083,7 +1085,7 @@ namespace Chaptarr.Api.V1.Books
             }
             if (Logger.IsDebugEnabled)
             {
-                var selected = SelectMonitoredEdition(book.Editions);
+                var selected = BookEditionIdentity.GetMonitoredEdition(book);
                 var ignored = new List<string>();
                 if (resource.ReleaseDateSpecified && resource.ReleaseDate != (selected?.ReleaseDate ?? book.ReleaseDate)) ignored.Add("releaseDate");
                 if (resource.RatingsSpecified && !Equals(resource.Ratings, selected?.Ratings ?? book.Ratings ?? new Ratings())) ignored.Add("ratings");
@@ -1093,7 +1095,7 @@ namespace Chaptarr.Api.V1.Books
 
             // Round-tripped display metadata does not express a manual narrator choice.
             var shouldUpdateNarrator = resource.NarratorSpecified && !string.Equals(resource.Narrator,
-                GetNarratorDisplay(book, SelectMonitoredEdition(book.Editions), book.HasFiles), StringComparison.Ordinal);
+                GetNarratorDisplay(book, BookEditionIdentity.GetMonitoredEdition(book), book.HasFiles), StringComparison.Ordinal);
             if (resource.AnyEditionOkSpecified)
             {
                 book.AnyEditionOk = resource.AnyEditionOk;

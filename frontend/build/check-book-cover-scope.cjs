@@ -88,6 +88,12 @@ for (const rule of config.module.rules) {
     });
     await page.goto('http://book-cover-scope.test/');
     await page.evaluate(() => window.prepareBookCoverFixture());
+    const listPlaceholders = () => page.waitForFunction(() => {
+      const images = [...document.querySelectorAll('#root img')];
+      return images.length === 1000 && images.every((image) => {
+        return image.complete && image.naturalWidth > 0 && image.getAttribute('src')?.startsWith('data:image/');
+      });
+    });
 
     const unmonitoredFileless = {
       coverType: 'cover',
@@ -96,8 +102,7 @@ for (const rule of config.module.rules) {
       remoteUrl: 'https://images.example/unmonitored.jpg'
     };
     await page.evaluate((image) => window.renderBookCoverFixture('list', image, 1000), unmonitoredFileless);
-    await page.waitForFunction(() => document.querySelectorAll('#root img').length === 1000);
-    await page.waitForTimeout(100);
+    await listPlaceholders();
     assert.deepEqual(bookImages, [], '1,000 ineligible library rows must issue no local, proxy, or remote image request');
 
     const placeholderWithoutProxy = {
@@ -107,8 +112,7 @@ for (const rule of config.module.rules) {
       remoteUrl: 'https://images.example/nophoto.jpg'
     };
     await page.evaluate((image) => window.renderBookCoverFixture('list', image, 1000), placeholderWithoutProxy);
-    await page.waitForFunction(() => document.querySelectorAll('#root img').length === 1000);
-    await page.waitForTimeout(100);
+    await listPlaceholders();
     assert.deepEqual(bookImages, [], 'a missing temporary proxy URL must still suppress provider-placeholder requests');
 
     const eligible = {
@@ -129,8 +133,7 @@ for (const rule of config.module.rules) {
 
     const detailRequestCount = bookImages.length;
     await page.evaluate((image) => window.renderBookCoverFixture('list', image, 1000), unmonitoredFileless);
-    await page.waitForFunction(() => document.querySelectorAll('#root img').length === 1000);
-    await page.waitForTimeout(100);
+    await listPlaceholders();
     assert.equal(bookImages.length, detailRequestCount, 'returning to library rows must not reuse the detail-only opt-in');
     bookImages.length = 0;
     const uncachedAllBooks = {

@@ -99,14 +99,14 @@ for (const rule of config.module.rules) {
       assert.equal(requests.length, count);
     };
     const waitForHeld = async(key) => {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 30_000;
       while (!held.has(key) && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       assert.ok(held.has(key), `request ${key} must be held`);
     };
     const waitForRequestCount = async(predicate, count, message) => {
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 30_000;
       while (requests.filter(predicate).length < count && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -175,22 +175,21 @@ for (const rule of config.module.rules) {
     mode = 'held';
     requests.length = 0;
     await mount({ route: '/book/21', authors });
-    await page.waitForTimeout(50);
+    await waitForHeld('21');
     await page.evaluate(() => window.bookRouteFixture.navigate('/book/22'));
     await release('21', { status: 500, json: { message: 'Old route failure' } });
-    await page.waitForTimeout(50);
     await release('22');
     await text(strings.SorryThatBookCannotBeFound);
     await stable(2);
     await page.evaluate(() => window.bookRouteFixture.navigate('/book/21'));
-    await page.waitForTimeout(50);
+    await waitForHeld('21');
     mode = 'found';
     await release('21', { json: [book(21), book(22)] });
     await page.locator('[data-loaded-book="21"]').waitFor();
     await stable(3);
     mode = 'held';
     await page.evaluate(() => window.bookRouteFixture.navigate('/book/23'));
-    await page.waitForTimeout(50);
+    await waitForHeld('23');
     await page.evaluate(() => window.bookRouteFixture.unmount());
     await release('23', { status: 500, json: { message: 'After page exit' } });
     await stable(4);

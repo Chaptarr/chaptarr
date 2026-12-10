@@ -201,7 +201,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     new ImportListExclusionService(new ImportListExclusionRepository(database, events), logger),
                     new EditionMetadataProfileFilter(new TestTermMatcherService()), null, logger, new EditionSelector(logger));
                 new ProcessPendingImportsCommandHandler(pending, library, books,
-                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("A complete author blob must not require a direct work rescue.")),
+                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("A complete author blob must not require a direct work rescue.")), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     queue, events, logger, aliases).Execute(new ProcessPendingImportsCommand());
 
                 var remaining = pending.GetByProviderId(author.GoodreadsAuthorId);
@@ -239,7 +239,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 bookAdded.Handle(new BookInfoRefreshedEvent(savedAuthor,
                     savedBooks.Where(book => book.Id != unchanged.Id).ToList(), new List<Book> { unchanged }, new List<Book>()));
                 var scanHandler = new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger),
-                    authorService, queue, bookAdded, events, logger, books);
+                    authorService, queue, bookAdded, events, logger, books, pending);
                 scanHandler.Handle(new AuthorScannedEvent(savedAuthor));
                 var afterScan = books.GetBooksByAuthor(author.Id);
                 Assert.That(afterScan.Single(book => book.Id == selected.Id).IsMonitored(), Is.True);
@@ -474,7 +474,7 @@ namespace Chaptarr.Core.Test.ImportLists
                         persistedPending, database, new ImportListExclusionService(new ImportListExclusionRepository(database, events), logger),
                         new EditionMetadataProfileFilter(new TestTermMatcherService()), null, logger, new EditionSelector(logger));
                     new ProcessPendingImportsCommandHandler(persistedPending, library, books,
-                        Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("Complete author metadata must not use a work rescue.")),
+                        Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("Complete author metadata must not use a work rescue.")), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                         queue, events, logger, aliases).Execute(new ProcessPendingImportsCommand());
                 }
 
@@ -486,7 +486,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     Assert.That(BookEditionIdentity.GetMonitoredEdition(fulfilled)?.Id, Is.EqualTo(fulfilledPin));
                     Assert.That(attemptedSearches, Is.Empty, "The wanted writer must suppress searches for an already fulfilled narration.");
                     new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue,
-                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books).Handle(new AuthorScannedEvent(authors.Get(author.Id)));
+                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books, pending).Handle(new AuthorScannedEvent(authors.Get(author.Id)));
                     Assert.That(commands.OfType<BookSearchCommand>(), Is.Empty);
                     Assert.That(commands.OfType<MissingBookSearchCommand>(), Is.Empty);
                     return;
@@ -517,7 +517,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 if (scanBeforeRetry)
                 {
                     new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue,
-                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books)
+                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books, pending)
                         .Handle(new AuthorScannedEvent(authors.Get(author.Id)));
                     Assert.That(commands.OfType<BookSearchCommand>().Count(), Is.EqualTo(2));
                     Assert.That(commands.OfType<BookSearchCommand>().All(search => search.Trigger != CommandTrigger.Manual), Is.True);
@@ -536,7 +536,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 var persistedAuthor = authors.Get(author.Id);
                 Assert.That(side == BookMediaType.Audiobook ? persistedAuthor.AudiobookMonitored : persistedAuthor.EbookMonitored, Is.False);
                 var bookAdded = new BookAddedService(new CacheManager(), queue, books, logger);
-                new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue, bookAdded, events, logger, books)
+                new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue, bookAdded, events, logger, books, restartedPending)
                     .Handle(new AuthorScannedEvent(persistedAuthor));
                 Assert.Multiple(() =>
                 {
@@ -763,7 +763,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     library.Requests.Update(request);
                     var handler = new ProcessPendingImportsCommandHandler(library.Pending,
                         Proxy<IAuthorLibraryService>((method, args) => System.Threading.Tasks.Task.FromResult(library.Author)), library.Books,
-                        Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("The stored requested work is already available.")),
+                        Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("The stored requested work is already available.")), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                         library.Queue, library.Events, library.Logger, library.Aliases);
                     handler.Execute(new ProcessPendingImportsCommand());
                     Assert.That(library.Pending.GetByProviderId(library.Author.GoodreadsAuthorId), Is.Null);
@@ -1061,7 +1061,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     Quality = new NzbDrone.Core.Qualities.QualityModel(), MediaInfo = new NzbDrone.Core.Parser.Model.MediaInfoModel()
                 });
                 var scanned = new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
-                    stored.AuthorService, stored.Queue, Proxy<IBookAddedService>((method, args) => null), stored.Events, stored.Logger, stored.Books);
+                    stored.AuthorService, stored.Queue, Proxy<IBookAddedService>((method, args) => null), stored.Events, stored.Logger, stored.Books, stored.Pending);
                 scanned.Handle(new AuthorScannedEvent(author));
                 Assert.Multiple(() =>
                 {
@@ -1145,6 +1145,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 Assert.That(side == BookMediaType.Audiobook ? config.AudiobookMonitorExistingMode : config.EbookMonitorExistingMode, Is.EqualTo(initialMode));
                 typeof(AuthorLibraryService).GetMethod("ApplyMonitoringConfig", flags).Invoke(library, new object[] { stored.Author, config });
                 stored.Authors.Update(stored.Author);
+                stored.AuthorService.SetAddOptions(stored.Author);
                 var requested = CatalogBook(side, "Requested Work", "123");
                 requested.SetMonitored(true);
                 requested.AddOptions = new AddBookOptions { AddType = BookAddType.Manual };
@@ -1159,7 +1160,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 stored.Save(opposite);
                 var bookAdded = Proxy<IBookAddedService>((method, args) => null);
                 var handler = new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
-                    stored.AuthorService, stored.Queue, bookAdded, stored.Events, stored.Logger, stored.Books);
+                    stored.AuthorService, stored.Queue, bookAdded, stored.Events, stored.Logger, stored.Books, stored.Pending);
                 handler.Handle(new AuthorScannedEvent(stored.Authors.Get(stored.Author.Id)));
                 var expectedOther = initialMode == MonitorTypes.All || initialMode != MonitorTypes.None && monitoredBeforeScan;
                 Assert.Multiple(() =>
@@ -1323,7 +1324,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     profiles, new TestQualityProfileService(), Paths, Roots, Queue, Events, Pending, Database,
                     exclusions, filter, null, Logger, selector, refreshAuthor);
                 new ProcessPendingImportsCommandHandler(Pending, library, Books,
-                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("The complete author catalog must be used once.")),
+                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("The complete author catalog must be used once.")), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     Queue, Events, Logger, Aliases).Execute(new ProcessPendingImportsCommand());
             }
         }

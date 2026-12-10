@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using NzbDrone.Core.Update;
 
@@ -9,6 +10,20 @@ namespace Chaptarr.Core.Test.Update
     public class UpdatePackageProviderSupplementFixture
     {
         private static readonly Version InstalledVersion = new Version("0.9.600");
+
+        [Test]
+        public void current_version_uses_embedded_release_notes_without_leaking_into_another_version()
+        {
+            var candidate = new Version("0.9.1001.0");
+            var package = UpdatePackageProvider.GetChaptarrEnhancements(candidate).Single();
+            Assert.That(package.Version, Is.EqualTo(candidate));
+            Assert.That(package.Changes.New, Is.Not.Empty);
+            Assert.That(package.Changes.Fixed, Is.Not.Empty);
+
+            var unnotedVersion = new Version("99.99.99.0");
+            var noNotes = UpdatePackageProvider.GetChaptarrEnhancements(unnotedVersion);
+            Assert.That(noNotes, Is.Empty);
+        }
 
         private static List<UpdatePackage> Enhancements(string marker = "enhancement")
         {

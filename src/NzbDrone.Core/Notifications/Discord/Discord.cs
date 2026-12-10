@@ -130,7 +130,7 @@ namespace NzbDrone.Core.Notifications.Discord
             {
                 new ()
                 {
-                    Title = $"{deleteMessage.Book.Author.Name} - ${deleteMessage.Book.Title}",
+                    Title = $"{deleteMessage.Book.Author.Name} - {deleteMessage.Book.Title}",
                     Description = deleteMessage.DeletedFilesMessage
                 }
             };
@@ -146,7 +146,7 @@ namespace NzbDrone.Core.Notifications.Discord
             {
                 new ()
                 {
-                    Title = $"{deleteMessage.Book.Author.Name} - ${deleteMessage.Book.Title} - file deleted",
+                    Title = $"{deleteMessage.Book.Author.Name} - {deleteMessage.Book.Title} - file deleted",
                     Description = deleteMessage.BookFile.Path
                 }
             };

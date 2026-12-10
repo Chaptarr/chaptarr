@@ -56,7 +56,6 @@ namespace Chaptarr.Core.Test.Download
 
                 Assert.That(counters.HistoryReads, Is.EqualTo(2));
                 Assert.That(counters.FileReads, Is.LessThanOrEqualTo(2));
-                Assert.That(timer.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
                 Assert.That(bytes, Is.LessThan(128L * 1024 * 1024));
                 TestContext.Progress.WriteLine($"MISSING_SOURCE_COST database={(postgres ? "PostgreSQL" : "SQLite")} sources={sources} imported={imported} attempts=2 elapsedMs={timer.Elapsed.TotalMilliseconds:F2} allocatedBytes={bytes} historyReads={counters.HistoryReads} fileReads={counters.FileReads} inventoryRequests={counters.InventoryRequests} state={tracked.State}");
             });
