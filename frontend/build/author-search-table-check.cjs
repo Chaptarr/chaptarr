@@ -12,8 +12,8 @@ module.exports = async(page, { makeRelease, beginSearch, requestCount, artifacts
     const group = (bookId, title, releases = [], hiddenReleases = [], status = 'complete') => ({ bookId, title, mediaType, status, releases, hiddenReleases });
     const updateSearch = await beginSearch(mediaType, [
       group(701, 'Preferred and Alternatives', [
-        makeRelease({ guid: 'table-preferred', title: 'A Long Preferred Release Title With Complete Edition Information', bookId: 701, rank: 1, preferred: true }),
-        makeRelease({ guid: 'table-alternative', title: 'Alternative Release', bookId: 701, rank: 2 })
+        { ...makeRelease({ guid: 'table-preferred', title: 'A Long Preferred Release Title With Complete Edition Information', bookId: 701, rank: 1, preferred: true }), indexer: 'Jackett-MyAnonaMouse' },
+        { ...makeRelease({ guid: 'table-alternative', title: 'Alternative Release', bookId: 701, rank: 2 }), indexer: 'Jackett-AlternativeIndexer' }
       ]),
       group(702, 'Hidden Only', [], [makeRelease({ guid: 'table-hidden', title: 'Hidden Release', bookId: 702, rank: 3 })]),
       group(703, 'Empty'),
@@ -44,6 +44,7 @@ module.exports = async(page, { makeRelease, beginSearch, requestCount, artifacts
     state.collapsed.headers = await summary.locator(':scope > thead th').allTextContents();
     if (!captureOnly) {
       assert.equal(state.collapsed.badges, 0, 'Collapsed preferred summaries leave the release title unbadged');
+      assert.equal(await summary.getByText('Jackett-MyAnonaMouse', { exact: true }).getAttribute('title'), 'Jackett-MyAnonaMouse');
       assert.equal(state.collapsed.headers.includes('Narrator'), mediaType === 'audiobook');
       const count = mediaType === 'ebook' ? 6 : 7;
       assert.equal(state.collapsed.headers.length, count);
@@ -72,6 +73,7 @@ module.exports = async(page, { makeRelease, beginSearch, requestCount, artifacts
     await page.getByText('No other releases returned', { exact: true }).waitFor();
     if (!captureOnly) {
       assert.equal(await summary.locator('[class*="preferredBadge"]').count(), 2, 'Each expanded preferred summary shows its existing badge');
+      assert.equal(await summary.getByText('Jackett-AlternativeIndexer', { exact: true }).getAttribute('title'), 'Jackett-AlternativeIndexer');
       assert.equal(await page.getByText('Single Preferred Release', { exact: true }).count(), 1, 'Expansion never duplicates the preferred release');
       const expectedCells = mediaType === 'ebook' ? 13 : 14;
       for (const table of await summary.locator('td[class*="authorSearchExpandedCell"] table').all()) {
@@ -106,7 +108,8 @@ module.exports = async(page, { makeRelease, beginSearch, requestCount, artifacts
       for (const layout of state.layouts) {
         assert.ok(layout.width >= (mediaType === 'ebook' ? 990 : 1150));
         for (const table of layout.expanded) {
-          assert.ok(table.width >= (mediaType === 'ebook' ? 1042 : 1172));
+          assert.ok(table.width >= (mediaType === 'ebook' ? 1080 : 1210));
+          assert.ok(table.headers.find((header) => header.title === 'Indexer').width >= 119, 'Indexer retains its wider column');
           assert.ok(table.headers[0].width <= 60, 'Rank retains its existing narrow width');
           assert.ok(table.headers.at(-1).width <= 55, 'Download retains its width after narrator removal');
           assert.ok(table.headers.find((header) => header.title === 'Quality').width >= 110, 'Quality remains aligned after narrator removal');
