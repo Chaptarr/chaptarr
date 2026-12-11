@@ -219,6 +219,7 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
             var textRecords = ReadUInt16(record0, 8);
 
             // 1 = uncompressed, 2 = PalmDOC. HUFF/CDIC (17480) is not sampled; the locale is used instead.
+            var insufficientText = true;
             if (compression == 1 || compression == 2)
             {
                 var text = new List<byte>();
@@ -229,15 +230,19 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
                 }
 
                 var bytes = text.ToArray();
-                var detected = DetectText(MarkupRegex.Replace(Encoding.UTF8.GetString(bytes), " "))
-                               ?? DetectText(MarkupRegex.Replace(Encoding.Latin1.GetString(bytes), " "));
+                var detected = Classify(MarkupRegex.Replace(Encoding.UTF8.GetString(bytes), " "), out var utf8Insufficient)
+                               ?? Classify(MarkupRegex.Replace(Encoding.Latin1.GetString(bytes), " "), out insufficientText);
                 if (detected != null)
                 {
                     return detected;
                 }
+
+                insufficientText &= utf8Insufficient;
             }
 
-            if (record0.Length >= 0x60 && Encoding.ASCII.GetString(record0, 16, 4) == "MOBI")
+            // Like the EPUB package language, the header locale only helps when there is too little
+            // text; it never overrules text that is mixed.
+            if (insufficientText && record0.Length >= 0x60 && Encoding.ASCII.GetString(record0, 16, 4) == "MOBI")
             {
                 var locale = (int)(ReadUInt32(record0, 0x5C) & 0xFF);
                 if (MobiLocales.TryGetValue(locale, out var language))
