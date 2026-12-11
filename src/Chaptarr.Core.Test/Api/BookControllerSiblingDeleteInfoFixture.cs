@@ -87,6 +87,7 @@ namespace Chaptarr.Core.Test.Api
                 _getStats = getStats;
             }
 
+            public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds) => throw new NotImplementedException();
             public List<AuthorStatistics> AuthorStatistics() => throw new NotImplementedException();
             public AuthorStatistics AuthorStatistics(int authorId) => _getStats?.Invoke(authorId) ?? new AuthorStatistics();
             public List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds) => authorIds.Select(AuthorStatistics).ToList();

@@ -3008,11 +3008,7 @@ namespace NzbDrone.Core.Books
 
                         // Paged index responses are lean: the monitored edition is the display truth.
                         var bookIds = books.Records.Select(b => b.Id).ToList();
-                        var bookIdSet = bookIds.ToHashSet();
-                        var allEditions = _editionService.GetEditionsByBook(bookIds)
-                            .Where(e => e != null && bookIdSet.Contains(e.BookId))
-                            .Where(e => e.Monitored)
-                            .ToList();
+                        var allEditions = _editionService.GetMonitoredEditionsForBookList(bookIds);
                         var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
 
                         foreach (var book in books.Records)

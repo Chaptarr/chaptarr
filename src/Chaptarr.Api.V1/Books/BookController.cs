@@ -1067,7 +1067,8 @@ namespace Chaptarr.Api.V1.Books
             }
 
             var pagedBooks = _bookService.GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library);
-            var statsByBookId = BuildBookStatisticsById(_authorStatisticsService.AuthorStatistics(normalizedMediaType));
+            var statsByBookId = _authorStatisticsService.GetBookStatistics(pagedBooks.Records.Select(book => book.Id))
+                .ToDictionary(statistics => statistics.BookId);
 
             // Convert Book entities to BookResource
             var pagedResource = new PagedBookApiResource
