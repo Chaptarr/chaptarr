@@ -137,6 +137,8 @@ namespace NzbDrone.Core.Books
         void ReassignAuthor(Book book, int authorId) { throw new NotImplementedException(); }
         void ReassignAuthor(List<Book> books, int authorId) { throw new NotImplementedException(); }
         void DeleteMany(List<Book> books, bool filesAlreadyDeleted = false, List<BookFile> deletedBookFiles = null);
+        // Same as DeleteMany, but marks the book deletes as part of an author delete (no per-book notifications).
+        void DeleteManyForAuthorDelete(List<Book> books, bool filesAlreadyDeleted = false, List<BookFile> deletedBookFiles = null) => DeleteMany(books, filesAlreadyDeleted, deletedBookFiles);
         void SetAddOptions(IEnumerable<Book> books);
         List<Book> GetAuthorBooksWithFiles(Author author);
             List<Book> GetBooksForDisplay(int? authorId = null, string mediaType = null);
@@ -2055,7 +2057,11 @@ namespace NzbDrone.Core.Books
                 .ToList() ?? new List<Book>();
         }
 
-        public void DeleteMany(List<Book> books, bool filesAlreadyDeleted = false, List<BookFile> deletedBookFiles = null)
+        public void DeleteMany(List<Book> books, bool filesAlreadyDeleted = false, List<BookFile> deletedBookFiles = null) => DeleteMany(books, filesAlreadyDeleted, deletedBookFiles, false);
+
+        public void DeleteManyForAuthorDelete(List<Book> books, bool filesAlreadyDeleted = false, List<BookFile> deletedBookFiles = null) => DeleteMany(books, filesAlreadyDeleted, deletedBookFiles, true);
+
+        private void DeleteMany(List<Book> books, bool filesAlreadyDeleted, List<BookFile> deletedBookFiles, bool partOfAuthorDelete)
         {
             var booksToDelete = (books ?? new List<Book>())
                 .Where(book => book != null)
@@ -2068,7 +2074,7 @@ namespace NzbDrone.Core.Books
             _bookRepository.DeleteManyAtomic(booksToDelete.Select(book => book.Id), deletedBookFiles?.Select(file => file.Id));
             foreach (var book in booksToDelete)
             {
-                _eventAggregator.PublishEvent(new BookDeletedEvent(book, false, false, filesAlreadyDeleted: filesAlreadyDeleted));
+                _eventAggregator.PublishEvent(new BookDeletedEvent(book, false, false, filesAlreadyDeleted: filesAlreadyDeleted, partOfAuthorDelete: partOfAuthorDelete));
             }
         }
 
@@ -2243,7 +2249,7 @@ namespace NzbDrone.Core.Books
         {
             var books = GetBooksByAuthorId(message.Author.Id);
 
-            DeleteMany(books, filesAlreadyDeleted: message.DeleteFiles, deletedBookFiles: message.DeletedBookFiles);
+            DeleteManyForAuthorDelete(books, filesAlreadyDeleted: message.DeleteFiles, deletedBookFiles: message.DeletedBookFiles);
         }
 
         public void SyncMonitoredAcrossFormats(List<int> authorIds)
