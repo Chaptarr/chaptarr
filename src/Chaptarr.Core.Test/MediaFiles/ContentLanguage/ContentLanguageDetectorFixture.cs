@@ -78,8 +78,9 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
         [Test]
         public void huge_chapter_is_sampled_not_read_whole()
         {
-            // ~5 MB of text compresses to a few KB; only the sample budget is decoded.
-            using var epub = Epub(Repeat(English, 25_000));
+            // English fills the sample budget; the German rest would dominate a whole-chapter read.
+            var englishPrefix = Repeat(English, (ContentLanguageDetector.MaxSampleChars / English.Length) + 10);
+            using var epub = Epub(englishPrefix + Repeat(German, 25_000));
             Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.EqualTo("eng"));
         }
 
@@ -109,6 +110,27 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
         {
             using var epub = Epub(German, "de", "en");
             Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.Null);
+        }
+
+        [Test]
+        public void package_languages_are_matched_by_namespace_not_prefix()
+        {
+            using (var conflicting = EpubWithPackage(German,
+                "<package xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:d=\"http://purl.org/dc/elements/1.1/\"><metadata><dc:language>de</dc:language><d:language>en</d:language></metadata></package>"))
+            {
+                Assert.That(ContentLanguageDetector.DetectEpub(conflicting), Is.Null);
+            }
+
+            using (var otherPrefix = EpubWithPackage(German,
+                "<package xmlns:x=\"http://purl.org/dc/elements/1.1/\"><metadata><x:language>de</x:language><other:language xmlns:other=\"urn:other\">en</other:language></metadata></package>"))
+            {
+                Assert.That(ContentLanguageDetector.DetectEpub(otherPrefix), Is.EqualTo("deu"));
+            }
+
+            using (var malformed = EpubWithPackage(German, "<package><dc:language>de</dc:language>"))
+            {
+                Assert.That(ContentLanguageDetector.DetectEpub(malformed), Is.Null);
+            }
         }
 
         [TestCase("language", "de", "deu")]
@@ -170,14 +192,32 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
                 Write(zip, "OEBPS/chapter1.xhtml", $"<html><body><p>{bodyText}</p></body></html>");
                 if (packageLanguages.Length > 0)
                 {
-                    Write(zip, "META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>");
                     var languages = string.Concat(packageLanguages.Select(l => $"<dc:language>{l}</dc:language>"));
-                    Write(zip, "OEBPS/content.opf", $"<package><metadata>{languages}</metadata></package>");
+                    WritePackage(zip, $"<package xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><metadata>{languages}</metadata></package>");
                 }
             }
 
             stream.Position = 0;
             return stream;
+        }
+
+        private static MemoryStream EpubWithPackage(string bodyText, string package)
+        {
+            var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                Write(zip, "OEBPS/chapter1.xhtml", $"<html><body><p>{bodyText}</p></body></html>");
+                WritePackage(zip, package);
+            }
+
+            stream.Position = 0;
+            return stream;
+        }
+
+        private static void WritePackage(ZipArchive zip, string package)
+        {
+            Write(zip, "META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>");
+            Write(zip, "OEBPS/content.opf", package);
         }
 
         internal static byte[] Mobi(string text, int compression, int locale)

@@ -95,10 +95,17 @@ namespace Chaptarr.Core.Test.Download
                 throw new NotImplementedException();
             }
 
+            public int FailRemovals { get; set; }
+
             public void RemoveItem(DownloadClientItem item, bool deleteData)
             {
                 RemoveCalls++;
                 LastDeleteData = deleteData;
+                if (FailRemovals > 0)
+                {
+                    FailRemovals--;
+                    throw new System.Net.Http.HttpRequestException("client unreachable");
+                }
             }
 
             public DownloadClientInfo GetStatus()
@@ -398,6 +405,34 @@ namespace Chaptarr.Core.Test.Download
             subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
 
             Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+            Assert.That(tracked.DownloadItem.Removed, Is.True);
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void should_keep_removal_pending_until_the_client_removal_succeeds(bool removableAtFailure)
+        {
+            var downloadClient = new StubDownloadClient { FailRemovals = 1 };
+            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = false });
+            var tracked = FailedSeedingDownload();
+            tracked.DownloadItem.CanBeRemoved = removableAtFailure;
+            var failed = new DownloadFailedEvent { TrackedDownload = tracked };
+
+            subject.Handle(failed);
+            tracked.DownloadItem.CanBeRemoved = true;
+            if (!removableAtFailure)
+            {
+                subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+            }
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+            Assert.That(tracked.DownloadItem.Removed, Is.False);
+            Assert.That(tracked.PendingFailedRemoval, Is.True, "a client error must not drop the pending removal");
+
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(2));
             Assert.That(tracked.DownloadItem.Removed, Is.True);
             Assert.That(tracked.PendingFailedRemoval, Is.False);
         }

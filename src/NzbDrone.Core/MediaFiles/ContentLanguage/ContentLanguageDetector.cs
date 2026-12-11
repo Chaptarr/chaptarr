@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using NzbDrone.Core.Books.Calibre;
 
 namespace NzbDrone.Core.MediaFiles.ContentLanguage
@@ -23,12 +24,12 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
 
         private const int MaxContentDocuments = 5;
         private const int MaxMobiTextRecords = 12;
-        private const int MaxSampleChars = 200_000;
+        internal const int MaxSampleChars = 200_000;
 
         private static readonly Regex MarkupRegex = new Regex("<[^>]+>", RegexOptions.Compiled);
         private static readonly Regex WordRegex = new Regex(@"[\p{L}]+", RegexOptions.Compiled);
         private static readonly Regex RootfileRegex = new Regex(@"full-path\s*=\s*""([^""]+)""", RegexOptions.Compiled);
-        private static readonly Regex DcLanguageRegex = new Regex(@"<dc:language[^>]*>\s*([^<]+?)\s*</dc:language>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private const string DublinCoreNamespace = "http://purl.org/dc/elements/1.1/";
 
         // High-frequency function words per language (ISO 639-2/T codes as used by metadata profiles).
         private static readonly Dictionary<string, HashSet<string>> StopWords = new Dictionary<string, HashSet<string>>
@@ -155,13 +156,36 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
                 return null;
             }
 
-            var languages = DcLanguageRegex.Matches(ReadBounded(package, 262_144))
-                .Select(m => m.Groups[1].Value.CanonicalizeLanguage())
-                .Where(l => l != null)
-                .Distinct()
-                .ToList();
+            var languages = new HashSet<string>();
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
+            try
+            {
+                // Match Dublin Core language elements by namespace, whatever prefix the package uses.
+                using var reader = XmlReader.Create(new StringReader(ReadBounded(package, 262_144)), settings);
+                while (!reader.EOF)
+                {
+                    if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "language" &&
+                        reader.NamespaceURI == DublinCoreNamespace)
+                    {
+                        // Reading the content already moves to the next node.
+                        var language = reader.ReadElementContentAsString().Trim().CanonicalizeLanguage();
+                        if (language != null)
+                        {
+                            languages.Add(language);
+                        }
+                    }
+                    else
+                    {
+                        reader.Read();
+                    }
+                }
+            }
+            catch (XmlException)
+            {
+                return null;
+            }
 
-            return languages.Count == 1 ? languages[0] : null;
+            return languages.Count == 1 ? languages.Single() : null;
         }
 
         public static string DetectMobi(byte[] raw)
