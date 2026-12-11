@@ -13,7 +13,7 @@ function getSortClause(sortKey, sortDirection, sortPredicates, selectedMediaType
   };
 }
 
-function sortCollection(items, state) {
+function sortCollection(items, state, tieBreakById = false) {
   const {
     sortKey,
     sortDirection,
@@ -34,6 +34,11 @@ function sortCollection(items, state) {
          sortDirection !== secondarySortDirection)) {
     clauses.push(getSortClause(secondarySortKey, secondarySortDirection, sortPredicates, state.selectedMediaType));
     orders.push(secondarySortDirection === sortDirections.ASCENDING ? 'asc' : 'desc');
+  }
+
+  if (tieBreakById && sortKey !== 'id' && secondarySortKey !== 'id') {
+    clauses.push('id');
+    orders.push('asc');
   }
 
   return _.orderBy(items, clauses, orders);

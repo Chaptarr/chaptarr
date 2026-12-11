@@ -4,7 +4,7 @@ import { Grid, WindowScroller } from 'react-virtualized';
 import BookIndexItemConnector from 'Book/Index/BookIndexItemConnector';
 import Measure from 'Components/Measure';
 import dimensions from 'Styles/Variables/dimensions';
-import getIndexOfFirstCharacter from 'Utilities/Array/getIndexOfFirstCharacter';
+import { getBookFilingIndex } from 'Utilities/Book/getBookFilingKey';
 import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import BookIndexPoster from './BookIndexPoster';
 import styles from './BookIndexPosters.css';
@@ -109,7 +109,6 @@ class BookIndexPosters extends Component {
       scrollRestored: false
     };
 
-    this._isInitialized = false;
     this._grid = null;
     this._padding = props.isSmallScreen ? columnPaddingSmallScreen : columnPadding;
   }
@@ -123,7 +122,8 @@ class BookIndexPosters extends Component {
       isSmallScreen,
       isEditorActive,
       scrollTop,
-      selectedState
+      selectedState,
+      scrollToIndex
     } = this.props;
 
     const {
@@ -144,9 +144,9 @@ class BookIndexPosters extends Component {
             prevState.columnWidth !== columnWidth ||
             prevState.columnCount !== columnCount ||
             prevState.rowHeight !== rowHeight ||
-            hasDifferentItemsOrOrder(prevProps.items, items)) ||
+            hasDifferentItemsOrOrder(prevProps.items, items) ||
             prevProps.isEditorActive !== isEditorActive ||
-            prevProps.selectedState !== selectedState) {
+            prevProps.selectedState !== selectedState)) {
       // recomputeGridSize also forces Grid to discard its cache of rendered cells
       this._grid.recomputeGridSize();
     }
@@ -156,17 +156,18 @@ class BookIndexPosters extends Component {
       this._grid.scrollToPosition({ scrollTop });
     }
 
-    if (jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
-      const index = getIndexOfFirstCharacter(items, sortKey, jumpToCharacter);
+    let jumpIndex = null;
+    if (scrollToIndex != null && scrollToIndex !== prevProps.scrollToIndex) {
+      jumpIndex = scrollToIndex;
+    } else if (!this.props.getBookAtIndex && jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
+      jumpIndex = getBookFilingIndex(items, sortKey, jumpToCharacter);
+    }
 
-      if (this._grid && index != null) {
-        const row = Math.floor(index / columnCount);
-
-        this._grid.scrollToCell({
-          rowIndex: row,
-          columnIndex: 0
-        });
-      }
+    if (this._grid && jumpIndex != null && jumpIndex >= 0) {
+      this._grid.scrollToCell({
+        rowIndex: Math.floor(jumpIndex / columnCount),
+        columnIndex: 0
+      });
     }
   }
 
@@ -202,6 +203,7 @@ class BookIndexPosters extends Component {
   cellRenderer = ({ key, rowIndex, columnIndex, style }) => {
     const {
       items,
+      getBookAtIndex,
       sortKey,
       posterOptions,
       showRelativeDates,
@@ -227,10 +229,14 @@ class BookIndexPosters extends Component {
     } = posterOptions;
 
     const bookIdx = rowIndex * columnCount + columnIndex;
-    const book = items[bookIdx];
+    const book = getBookAtIndex ? getBookAtIndex(bookIdx) : items[bookIdx];
 
     if (!book) {
-      return null;
+      return getBookAtIndex ? (
+        <div key={key} style={{ ...style, padding: this._padding }}>
+          <div className={styles.placeholder} style={{ width: posterWidth, height: posterHeight }} />
+        </div>
+      ) : null;
     }
 
     return (
@@ -256,6 +262,7 @@ class BookIndexPosters extends Component {
           shortDateFormat={shortDateFormat}
           timeFormat={timeFormat}
           style={style}
+          book={getBookAtIndex ? book : undefined}
           bookId={book.id}
           authorId={book.authorId}
           isSelected={selectedState[book.id]}
@@ -276,11 +283,23 @@ class BookIndexPosters extends Component {
   //
   // Render
 
+  onSectionRendered = ({ rowOverscanStartIndex, rowOverscanStopIndex }) => {
+    const { columnCount } = this.state;
+
+    this.props.onRowsRendered({
+      startIndex: rowOverscanStartIndex * columnCount,
+      stopIndex: (rowOverscanStopIndex + 1) * columnCount - 1
+    });
+  };
+
   render() {
     const {
       scroller,
       items,
-      isSmallScreen
+      isSmallScreen,
+      rowCount: bookCount,
+      dataVersion,
+      onRowsRendered
     } = this.props;
 
     const {
@@ -290,7 +309,7 @@ class BookIndexPosters extends Component {
       rowHeight
     } = this.state;
 
-    const rowCount = Math.ceil(items.length / columnCount);
+    const rowCount = Math.ceil((bookCount ?? items.length) / columnCount);
 
     return (
       <Measure
@@ -318,8 +337,11 @@ class BookIndexPosters extends Component {
                   width={width}
                   onScroll={onChildScroll}
                   scrollTop={scrollTop}
-                  overscanRowCount={2}
+                  overscanRowCount={onRowsRendered ? 3 : 2}
+                  overscanColumnCount={onRowsRendered ? 1 : undefined}
                   cellRenderer={this.cellRenderer}
+                  onSectionRendered={onRowsRendered ? this.onSectionRendered : undefined}
+                  dataVersion={dataVersion}
                   scrollToAlignment={'start'}
                   isScrollingOptOut={true}
                 />
@@ -346,7 +368,12 @@ BookIndexPosters.propTypes = {
   timeFormat: PropTypes.string.isRequired,
   selectedState: PropTypes.object.isRequired,
   onSelectedChange: PropTypes.func.isRequired,
-  isEditorActive: PropTypes.bool.isRequired
+  isEditorActive: PropTypes.bool.isRequired,
+  rowCount: PropTypes.number,
+  getBookAtIndex: PropTypes.func,
+  dataVersion: PropTypes.object,
+  scrollToIndex: PropTypes.number,
+  onRowsRendered: PropTypes.func
 };
 
 export default BookIndexPosters;

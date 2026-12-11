@@ -21,7 +21,7 @@ namespace Chaptarr.Core.Test.Datastore
             DualDatabaseFixture.Run(postgres, database =>
             {
                 var repo = new BookRepository(database, InterfaceProxy.Proxy<IEventAggregator>((m, a) => null));
-                var author = new AuthorRepository(database, InterfaceProxy.Proxy<IEventAggregator>((m, a) => null), LogManager.GetCurrentClassLogger()).Insert(new Author
+                var author = DualDatabaseFixture.InsertLegacy(database, new Author
                 {
                     Name = "Fixture author", CleanName = "fixtureauthor", SortName = "fixtureauthor", SortNameLastFirst = "authorfixture",
                     TitleSlug = "fixture-author", Path = "/library/fixture", Added = DateTime.UtcNow

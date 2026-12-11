@@ -1,3 +1,5 @@
+import { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
+
 const serverSideFilterKeys = new Set([
   'all',
   'library',
@@ -13,7 +15,7 @@ export function isServerSideBookIndexFilter(filterKey) {
 }
 
 export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
-  const sortKey = bookIndex.sortKey || 'cleanTitle';
+  const sortKey = getBookSortKeyForMediaType(bookIndex.sortKey || 'title', selectedMediaType);
   const sortDirection = bookIndex.sortDirection || 'ascending';
   const filterKey = bookIndex.selectedFilterKey || 'all';
   const mediaType = selectedMediaType || 'audiobook';
@@ -41,7 +43,7 @@ export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
 
   return {
     queryKey: `${sortKey}_${sortDirection}_${filterKey}_${mediaType}`,
-    useClientSidePosters: !isServerSideBookIndexFilter(filterKey),
+    useClientSideBooks: !isServerSideBookIndexFilter(filterKey),
     queryParams: {
       sortKey,
       sortDirection,

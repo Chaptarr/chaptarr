@@ -78,6 +78,9 @@ namespace NzbDrone.Core.Books
         public string SortName { get; set; }
         public string NameLastFirst { get; set; }
         public string SortNameLastFirst { get; set; }
+        [MemberwiseEqualityIgnore]
+        [JsonIgnore]
+        public string FilingSortName { get; set; }
         public List<string> Aliases { get; set; }
         public string Overview { get; set; }
         public string Disambiguation { get; set; }
@@ -141,6 +144,12 @@ namespace NzbDrone.Core.Books
         public override IEnumerable<string> PrepareForPersistence(IReadOnlyCollection<string> fields)
         {
             foreach (var field in base.PrepareForPersistence(fields)) yield return field;
+            if (fields == null || fields.Contains(nameof(SortNameLastFirst)) || fields.Contains(nameof(FilingSortName)))
+            {
+                FilingSortName = BookTitleDisplay.GetFilingTitle(SortNameLastFirst);
+                yield return nameof(FilingSortName);
+            }
+
             if (fields == null || fields.Contains(nameof(Name)) || fields.Contains(nameof(SearchName)))
             {
                 SearchName = StringSuperNormalizer.NormalizeForFts(Name);

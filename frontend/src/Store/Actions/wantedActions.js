@@ -2,6 +2,7 @@ import $ from 'jquery';
 import { createAction } from 'redux-actions';
 import { filterTypes, sortDirections } from 'Helpers/Props';
 import { createThunk, handleThunks } from 'Store/thunks';
+import { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
 import serverSideCollectionHandlers from 'Utilities/serverSideCollectionHandlers';
 import translate from 'Utilities/String/translate';
@@ -386,6 +387,7 @@ export const actionHandlers = handleThunks({
 
       const state = getState();
       const selectedMediaType = (state?.wanted?.missing?.selectedMediaType || 'all').toLowerCase();
+      data.sortKey = getBookSortKeyForMediaType(data.sortKey, selectedMediaType);
       if (selectedMediaType !== 'all') {
         data.mediaType = selectedMediaType;
       }
@@ -420,6 +422,7 @@ export const actionHandlers = handleThunks({
 
       const state = getState();
       const selectedMediaType = (state?.wanted?.cutoffUnmet?.selectedMediaType || 'all').toLowerCase();
+      data.sortKey = getBookSortKeyForMediaType(data.sortKey, selectedMediaType);
       if (selectedMediaType !== 'all') {
         data.mediaType = selectedMediaType;
       }

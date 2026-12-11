@@ -15,6 +15,7 @@ import VirtualTableRowCell from 'Components/Table/Cells/VirtualTableRowCell';
 import VirtualTableSelectCell from 'Components/Table/Cells/VirtualTableSelectCell';
 import TagListConnector from 'Components/TagListConnector';
 import { icons } from 'Helpers/Props';
+import getBookAuthorPath from 'Utilities/Book/getBookAuthorPath';
 import formatDurationMinutes from 'Utilities/Date/formatDurationMinutes';
 import formatBytes from 'Utilities/Number/formatBytes';
 import translate from 'Utilities/String/translate';
@@ -93,6 +94,7 @@ class BookIndexRow extends Component {
       hasFiles,
       anyEditionOk,
       selectedMediaType,
+      mediaType,
       title,
       author,
       authorTitle,
@@ -124,7 +126,6 @@ class BookIndexRow extends Component {
       onSelectedChange
     } = this.props;
 
-    const hasNarrator = narrator && (typeof narrator !== 'string' || narrator.trim().length > 0);
     const showNarratorPicker = selectedMediaType === 'audiobook';
 
     const {
@@ -219,7 +220,7 @@ class BookIndexRow extends Component {
                   key={name}
                   className={styles[name]}
                 >
-                  {statistics.bookFileCount > 0 || hasNarrator || showNarratorPicker ? (
+                  {(mediaType || selectedMediaType) === 'audiobook' ? (
                     <NarratorCell
                       bookId={id}
                       narrator={narrator}
@@ -299,7 +300,7 @@ class BookIndexRow extends Component {
                   key={name}
                   className={styles[name]}
                 >
-                  {author?.path ?? ''}
+                  {getBookAuthorPath(this.props)}
                 </VirtualTableRowCell>
               );
             }

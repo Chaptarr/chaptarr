@@ -12,10 +12,12 @@ import BookRow from 'Author/Details/BookRow';
 import MediaTypeTripleToggle from 'Author/Index/MediaTypeTripleToggle';
 import BookIndex from 'Book/Index/BookIndex';
 import bookIndexStyles from 'Book/Index/BookIndex.css';
+import BookIndexConnector from 'Book/Index/BookIndexConnector';
 import bookFooterStyles from 'Book/Index/BookIndexFooter.css';
 import BookIndexFooterConnector from 'Book/Index/BookIndexFooterConnector';
 import getBookIndexQuery from 'Book/Index/getBookIndexQuery';
 import BookIndexFilterMenu from 'Book/Index/Menus/BookIndexFilterMenu';
+import BookIndexOverviewOptionsModalContentConnector from 'Book/Index/Overview/Options/BookIndexOverviewOptionsModalContentConnector';
 import BookIndexProgressBar from 'Book/Index/ProgressBar/BookIndexProgressBar';
 import CalendarPage from 'Calendar/CalendarPage';
 import { createMissingBookIdsSelector } from 'Calendar/CalendarPageConnector';
@@ -31,6 +33,7 @@ import ConfirmModal from 'Components/Modal/ConfirmModal';
 import Modal from 'Components/Modal/Modal';
 import ModalBody from 'Components/Modal/ModalBody';
 import ModalContent from 'Components/Modal/ModalContent';
+import PageJumpBar from 'Components/Page/PageJumpBar';
 import PageToolbar from 'Components/Page/Toolbar/PageToolbar';
 import PageToolbarButton from 'Components/Page/Toolbar/PageToolbarButton';
 import PageToolbarSection from 'Components/Page/Toolbar/PageToolbarSection';
@@ -40,11 +43,13 @@ import Table from 'Components/Table/Table';
 import TableOptionsModalWrapper from 'Components/Table/TableOptions/TableOptionsModalWrapper';
 import { icons } from 'Helpers/Props';
 import { setSelectedMediaType } from 'Store/Actions/appActions';
-import { filterPredicates as bookFilterPredicates, filters as bookFilters, sortPredicates as bookSortPredicates } from 'Store/Actions/bookActions';
-import { setBookFilter } from 'Store/Actions/bookIndexActions';
+import { set, update as updateData } from 'Store/Actions/baseActions';
+import { fetchBooks, filterPredicates as bookFilterPredicates, filters as bookFilters, sortPredicates as bookSortPredicates } from 'Store/Actions/bookActions';
+import { defaultState as bookIndexDefaultState, setBookFilter, setBookSort, setBookView } from 'Store/Actions/bookIndexActions';
 import { buildQueryParams } from 'Store/Actions/bookInfiniteScrollActions';
 import createAppStore from 'Store/createAppStore';
 import createBookClientSideCollectionItemsSelector from 'Store/Selectors/createBookClientSideCollectionItemsSelector';
+import { selectBookIndexCollection } from 'Store/Selectors/createBooksClientSideCollectionSelector';
 import createClientSideCollectionSelector from 'Store/Selectors/createClientSideCollectionSelector';
 import { isBookSearchEligible, SEARCH_CONFIRMATION_THRESHOLD, shouldConfirmSearch } from 'Utilities/Author/getAuthorStatisticsForMediaType';
 import getNarratorNamesForDisplay from 'Utilities/Book/getNarratorNamesForDisplay';
@@ -261,6 +266,25 @@ function Fixture() {
       h(PageToolbarSeparator), menu('View'), menu('Sort'), filterMenu));
 }
 
+window.getBookIndexTieOrder = () => {
+  const state = makeLibraryState();
+  const book = state.books.items[0];
+  state.books.items = [
+    { ...book, id: 30, title: '"Alpha"', filingTitle: '2alpha', releaseDate: '2001-01-01' },
+    { ...book, id: 20, title: 'Alpha', filingTitle: '2alpha', releaseDate: '2001-01-01' },
+    { ...book, id: 15, title: 'Éclair', filingTitle: '2eclair', releaseDate: '2001-01-01' },
+    { ...book, id: 10, title: 'Zulu', filingTitle: '2zulu', releaseDate: '2001-01-01' },
+    { ...book, id: 40, title: 'Earlier', filingTitle: '2earlier', releaseDate: '2000-01-01' },
+    { ...book, id: 5, title: 'Unknown', filingTitle: '2unknown', releaseDate: null }
+  ];
+  state.customFilters.items = [{ id: 17, type: 'books', filters: bookFilters.find((filter) => filter.key === 'library').filters }];
+  const select = createBookClientSideCollectionItemsSelector('bookIndex');
+  return ['releaseDate', 'authorName'].map((sortKey) => ['ascending', 'descending'].map((sortDirection) => select({
+    ...state,
+    bookIndex: { ...bookIndexDefaultState, selectedFilterKey: 17, sortKey, sortDirection }
+  }).items.map((item) => item.id)));
+};
+
 window.getLibraryFilterAssertions = () => {
   const rows = getLibraryRows();
   const state = makeLibraryState('table');
@@ -283,12 +307,12 @@ window.getLibraryFilterAssertions = () => {
     bookIndexIds: bookIndexItems.map((item) => item.id),
     audiobookQuery: {
       key: audiobookQuery.queryKey,
-      clientSide: audiobookQuery.useClientSidePosters,
+      clientSide: audiobookQuery.useClientSideBooks,
       params: buildQueryParams(audiobookQuery.queryParams)
     },
     ebookQuery: {
       key: ebookQuery.queryKey,
-      clientSide: ebookQuery.useClientSidePosters,
+      clientSide: ebookQuery.useClientSideBooks,
       params: buildQueryParams(ebookQuery.queryParams)
     },
     libraryIds: {
@@ -306,8 +330,18 @@ window.renderToolbarFixture = async() => {
   ReactDOM.render(h(Provider, { store }, h(Fixture)), document.getElementById('root'));
 };
 
+window.renderSharedJumpBar = (order, height) => {
+  const characters = Object.fromEntries(order.map((key) => [key, 1]));
+  ReactDOM.render(h('div', { style: { display: 'flex', height } },
+    h(PageJumpBar, { items: { order, characters }, onItemPress: () => {} })), document.getElementById('root'));
+};
+
 window.renderLibraryFooterFixture = (mode) => {
   const state = makeLibraryState(mode === 'infinite' ? 'posters' : 'table', mode === 'infinite' ? 'ebook' : 'audiobook');
+  if (mode === 'client') {
+    state.customFilters.items = [{ id: 17, type: 'books', filters: bookFilters.find((filter) => filter.key === 'library').filters }];
+    state.bookIndex.selectedFilterKey = 17;
+  }
   const footerStore = createStore(() => state);
   ReactDOM.render(h(Provider, { store: footerStore },
     h('div', { id: 'library-footer-content', className: bookIndexStyles.postersInnerContentBody },
@@ -525,15 +559,27 @@ window.renderDialogToggleFixture = () => {
   ReactDOM.render(h(DialogToggleFixture), document.getElementById('root'));
 };
 
+window.renderBookOverviewOptionsFixture = async() => {
+  await fetchTranslations();
+  const appStore = createAppStore(createMemoryHistory());
+  window.getOverviewShowMonitored = () => {
+    const state = appStore.getState();
+    return { book: state.bookIndex.overviewOptions.showMonitored, author: state.authorIndex.overviewOptions.showMonitored };
+  };
+  ReactDOM.render(h(Provider, { store: appStore }, h(Modal, { isOpen: true, onModalClose: () => {} },
+    h(BookIndexOverviewOptionsModalContentConnector, { onModalClose: () => {} }))), document.getElementById('root'));
+};
+
 window.renderCastLabelFixture = () => {
   const cases = [
     [{ name: 'A Full Cast', isCastLabel: true }, { name: 'Inés del Castillo', isCastLabel: false }],
     [{ name: 'Varios narradores', isCastLabel: true }],
     [{ name: 'Full Cast', isCastLabel: false }], // The server's flag, not an English browser rule, decides.
-    [{ name: 'Diverse', isCastLabel: true }, { name: 'Dietmar Wunder', isCastLabel: false }, { name: 'Martin May', isCastLabel: false }]
+    [{ name: 'Diverse', isCastLabel: true }, { name: 'Dietmar Wunder', isCastLabel: false }, { name: 'Martin May', isCastLabel: false }],
+    []
   ];
   window.narratorDiscoveryNames = cases.map((credits) => getNarratorNamesForDisplay(credits));
-  ReactDOM.render(h('div', null, cases.map((narrators, index) => h('div', { key: index, 'data-cast-case': index },
+  ReactDOM.render(h('div', null, cases.map((narrators, index) => h('div', { key: index, 'data-cast-case': index, style: { display: 'flex', width: 160 } },
     h(NarratorCell, { bookId: 1, authorName: 'Test Author', bookTitle: 'Test Book', narrators, hasFiles: true })))),
   document.getElementById('root'));
 };
@@ -570,10 +616,11 @@ window.renderPageToolbarFixture = async(pageName) => {
 };
 
 // Exercise each page's real action and modal, isolated from unrelated table rendering.
-window.renderSearchWarningFixture = async(pageName, count, selected = true, mediaType = 'audiobook', monitoredView = true) => {
+window.renderSearchWarningFixture = async(pageName, count, selected = true, mediaType = 'audiobook', monitoredView = true, paged = false) => {
   await fetchTranslations();
   window.searchWarningCalls = [];
   window.searchWarningRequests = [];
+  window.searchIdRequests = [];
   const record = (ids, monitoredOnly) => {
     window.searchWarningCalls.push(ids);
     window.searchWarningRequests.push({ ids, monitoredOnly });
@@ -598,11 +645,17 @@ window.renderSearchWarningFixture = async(pageName, count, selected = true, medi
     authors: { items: [author, paused], itemMap: { 1: 0, 2: 1 } }
   });
   const props = {
-    items: books,
+    items: paged ? books.slice(0, 1) : books,
     totalItems: 20, totalRecords: monitoredView ? count : 1, columns, customFilters: [],
     filters: [{ key: 'test', filters: [{ key: 'monitored', value: monitoredView }] }],
-    view: 'table', selectedMediaType: mediaType, selectedFilterKey: 'test',
+    view: paged ? 'posters' : 'table', selectedMediaType: mediaType, selectedFilterKey: 'test',
     sortKey: 'title', sortDirection: 'ascending',
+    useClientSideBooks: !paged, bookTotalCount: books.length,
+    bookQueryKey: 'paged', bookQueryParams: { filters: { mediaType } },
+    onFetchBookIds: (key, query, extraParams) => {
+      window.searchIdRequests.push({ key, query, extraParams });
+      return Promise.resolve(ids);
+    },
     isPopulated: true, isAuthorPopulated: true, hasAuthor: false,
     missingBookIds, calendarItems: [],
     onSearchPress: record, onSearchSelectedPress: record, onSearchMissingPress: record,
@@ -643,6 +696,108 @@ window.renderSearchWarningFixture = async(pageName, count, selected = true, medi
   };
   ReactDOM.unmountComponentAtNode(document.getElementById('root'));
   render();
+};
+
+window.verifyStaleBookSelection = async() => {
+  let resolveIds = null;
+  const component = new BookIndex({
+    items: [{ id: 1 }], view: 'posters', useClientSideBooks: false,
+    bookQueryKey: 'query', bookQueryParams: {},
+    onFetchBookIds: () => new Promise((resolve) => {
+      resolveIds = resolve;
+    })
+  });
+  component.setState = (update) => {
+    component.state = { ...component.state, ...(typeof update === 'function' ? update(component.state, component.props) : update) };
+  };
+  component.onEditorTogglePress();
+  component.onSelectAllChange({ value: true });
+  component.onEditorTogglePress();
+  component.onEditorTogglePress();
+  resolveIds([1, 2, 3]);
+  await Promise.resolve();
+  return { selected: component.getSelectedIds(), isSelectingAll: component.state.isSelectingAll };
+};
+
+window.verifyPagedShiftSelection = async() => {
+  const requests = [];
+  let resolveMembership = null;
+  let revision = 0;
+  const component = new BookIndex({
+    items: [{ id: 60, index: 0 }, { id: 50, index: 1 }, { id: 20, index: 4 }],
+    useClientSideBooks: false, bookTotalCount: 5, bookQueryKey: 'descending', bookQueryParams: {},
+    onFetchBookIds: (key, params, extraParams) => {
+      requests.push(extraParams);
+      if (requests.length === 1) {
+        return Promise.resolve([60, 50, 40, 30, 20]);
+      }
+      if (extraParams?.ordered) {
+        return Promise.resolve([60, 20, 10]);
+      }
+      if (++revision === 1) {
+        return new Promise((resolve) => {
+          resolveMembership = resolve;
+        });
+      }
+      return Promise.resolve([60, 20, 10]);
+    }
+  });
+  component.setState = (updateState) => {
+    component.state = { ...component.state, ...(typeof updateState === 'function' ? updateState(component.state) : updateState) };
+  };
+  component.onSelectedChange({ id: 60, value: true });
+  component.onSelectedChange({ id: 50, value: true, shiftKey: true });
+  const contiguous = component.getSelectedIds();
+  component.onSelectedChange({ id: 20, value: true, shiftKey: true });
+  await Promise.resolve();
+  const acrossGap = component.getSelectedIds();
+  const pending = component.revalidateSelection();
+  component.onSelectedChange({ id: 60, value: false });
+  component.onSelectedChange({ id: 60, value: false });
+  component.onSelectedChange({ id: 10, value: true, shiftKey: true });
+  component.revalidateSelection();
+  resolveMembership([60, 20, 10]);
+  await pending;
+  return { contiguous, acrossGap, afterMembershipChange: component.getSelectedIds(), requests };
+};
+
+window.fetchStoreBooks = (query) => createAppStore(createMemoryHistory()).dispatch(fetchBooks(query));
+
+window.getDescendingAuthorFilingOrder = () => {
+  const state = createAppStore(createMemoryHistory()).getState();
+  const items = [
+    { id: 1, filingAuthorName: '2able', filingTitle: '2aardvark' },
+    { id: 4, filingAuthorName: '2zulu', filingTitle: '2zebra' },
+    { id: 3, filingAuthorName: '2zulu', filingTitle: '2eclair' },
+    { id: 2, filingAuthorName: '2zulu', filingTitle: '2eclair' }
+  ].map((book) => ({ ...book, mediaType: 'audiobook' }));
+  return selectBookIndexCollection({
+    ...state,
+    app: { ...state.app, selectedMediaType: 'audiobook' },
+    authors: { ...state.authors, items: [], itemMap: {} },
+    books: { ...state.books, items },
+    bookIndex: { ...state.bookIndex, selectedFilterKey: 'all', sortKey: 'authorTitle', sortDirection: 'descending' }
+  }).items.map(({ id }) => id);
+};
+
+window.renderPagedBooks = (view, mediaType = 'audiobook') => {
+  const root = document.getElementById('root');
+  ReactDOM.unmountComponentAtNode(root);
+  const history = createMemoryHistory();
+  history.push('/books');
+  const appStore = createAppStore(history);
+  window.changePagedSort = (sortKey) => appStore.dispatch(setBookSort({ sortKey }));
+  window.getPagedCache = () => {
+    const { activeQueryKey, queries, entities } = appStore.getState().bookInfiniteScroll;
+    return { pages: Object.keys(queries[activeQueryKey].pages), ids: Object.keys(entities) };
+  };
+  appStore.dispatch(updateData({ section: 'authors', data: [{ id: 71, authorName: 'Paging Author', sortName: 'paging author', titleSlug: 'paging-author', audiobookQualityProfileId: 31 }] }));
+  appStore.dispatch(updateData({ section: 'settings.qualityProfiles', data: [{ id: 31, name: 'Paging Profile' }] }));
+  appStore.dispatch(set({ section: 'authors', isPopulated: true }));
+  appStore.dispatch(setSelectedMediaType({ mediaType }));
+  appStore.dispatch(setBookFilter({ selectedFilterKey: 'library' }));
+  appStore.dispatch(setBookView({ view }));
+  ReactDOM.render(h(Provider, { store: appStore }, h(MemoryRouter, null, h(BookIndexConnector, { history }))), root);
 };
 
 window.searchConfirmationRules = () => ({

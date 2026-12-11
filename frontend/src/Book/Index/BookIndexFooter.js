@@ -143,7 +143,7 @@ class BookIndexFooter extends PureComponent {
               <div className={styles.statistics}>
                 {isFetchingStatistics ? (
                   <LoadingIndicator />
-                ) : (
+                ) : statistics && (
                   <>
                     <DescriptionList>
                       <DescriptionListItem

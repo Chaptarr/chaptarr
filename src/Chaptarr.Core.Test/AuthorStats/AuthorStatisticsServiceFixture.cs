@@ -22,6 +22,7 @@ namespace Chaptarr.Core.Test.AuthorStats
                 return Stats();
             }
 
+            public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds) => throw new System.NotImplementedException();
             public List<BookStatistics> AuthorStatistics(int authorId) => Stats();
             public List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds) => Stats();
             public List<BookStatistics> AuthorStatistics(string mediaType) => Stats();

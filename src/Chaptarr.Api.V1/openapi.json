@@ -2094,6 +2094,36 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "searchEligibleOnly",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "ordered",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "sortKey",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortDirection",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2151,6 +2181,8 @@
             "name": "pageSize",
             "in": "query",
             "schema": {
+              "maximum": 500,
+              "minimum": 1,
               "type": "integer",
               "format": "int32",
               "default": 200
@@ -16053,6 +16085,22 @@
             "nullable": true
           },
           "authorTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorName": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingBucket": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorBucket": {
             "type": "string",
             "nullable": true
           },

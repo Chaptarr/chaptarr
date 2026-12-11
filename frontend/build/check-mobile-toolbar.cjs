@@ -13,6 +13,7 @@ const root = path.resolve(__dirname, '../..');
 const strings = JSON.parse(fs.readFileSync(path.join(root, 'src/NzbDrone.Core/Localization/Core/en.json')));
 // Prove More uses localization, rather than an English literal.
 strings.More = 'Autres actions';
+const pagingOnly = process.argv.includes('--book-paging');
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'chaptarr-toolbar-'));
 const config = require('./webpack.config')({ production: true });
 
@@ -58,6 +59,14 @@ async function assertSearchWarnings(page, theme, width) {
       }
     }
   }
+  await page.evaluate(() => window.renderSearchWarningFixture('books', 6, false, 'audiobook', true, true));
+  await page.getByRole('button', { name: 'Run search action', exact: true }).click();
+  await page.getByText('This will perform 6 book searches. Continue?', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.searchIdRequests.map((request) => request.extraParams)), [{ searchEligibleOnly: true }]);
+  assert.deepEqual(await page.evaluate(() => window.searchWarningCalls), []);
+  await page.getByRole('button', { name: strings.Search, exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.searchWarningRequests), [{ ids: [1, 2, 3, 4, 5, 6], monitoredOnly: true }]);
+  assert.deepEqual(await page.evaluate(() => window.verifyStaleBookSelection()), { selected: [], isSelectingAll: false });
   for (const surface of ['missing', 'cutoff']) {
     let countRequests = 0;
     await page.route(`**/api/v1/wanted/${surface}?*`, (route) => {
@@ -78,12 +87,148 @@ async function assertSearchWarnings(page, theme, width) {
   console.log(`Search warnings passed: ${theme} ${width}px; five/six boundary, selected count, cancel and single execution.`);
 }
 
+async function assertBookStoreFetchesFilingKeys(page) {
+  const includes = [];
+  await page.route('**/api/v1/book?*', (route) => {
+    includes.push(new URL(route.request().url()).searchParams.get('include'));
+    return route.fulfill({ json: [] });
+  });
+  // Author and library refetches replace the books store, whose title sorts read the server's filing key.
+  for (const query of [{ authorId: 7, mediaType: 'ebook' }, { mediaType: 'audiobook' }]) {
+    await Promise.all([
+      page.waitForResponse('**/api/v1/book?*'),
+      page.evaluate((params) => {
+        window.fetchStoreBooks(params);
+      }, query)
+    ]);
+  }
+  await page.unroute('**/api/v1/book?*');
+  assert.deepEqual(includes, ['index', 'index'], 'Every books-store fetch asks for the filing keys its title sorts use');
+}
+
+async function assertBookOverviewOptions(page) {
+  await page.evaluate(() => window.renderBookOverviewOptionsFixture());
+  const checkbox = page.locator('input[name=showMonitored]');
+  await checkbox.waitFor({ state: 'attached' });
+  for (const expected of [false, true]) {
+    await checkbox.focus();
+    await page.keyboard.press('Space');
+    assert.deepEqual(await page.evaluate(() => window.getOverviewShowMonitored()), { book: expected, author: true },
+      'Book Overview options change the Books overview, not the Author Index');
+    assert.equal(await checkbox.isChecked(), expected, 'Book Overview options show the Books overview values');
+  }
+}
+
+async function assertPagedBookViews(page) {
+  assert.deepEqual(await page.evaluate(() => window.getBookIndexTieOrder()), [[[40, 20, 30, 15, 10, 5], [20, 30, 15, 10, 40, 5]], [[20, 30, 40, 15, 5, 10], [20, 30, 40, 15, 5, 10]]],
+    'Custom filters use title A-Z then ID for equal selected sort values in either direction');
+  assert.deepEqual(await page.evaluate(() => window.verifyPagedShiftSelection()), {
+    contiguous: [50, 60], acrossGap: [20, 30, 40, 50, 60], afterMembershipChange: [10, 20, 60], requests: [{ ordered: true }, undefined, { ordered: true }]
+  });
+  const requests = [];
+  let failPage = true;
+  let heldPage = null;
+  const waiting = new Promise((resolve) => {
+    heldPage = resolve;
+  });
+  await page.route('**/api/v1/book**', (route) => {
+    const url = new URL(route.request().url());
+    const json = (data) => route.fulfill({ json: data });
+    if (url.pathname.endsWith('/overview')) {
+      return json({ overview: 'Paging overview' });
+    }
+    requests.push({ pathname: url.pathname, params: Object.fromEntries(url.searchParams.entries()) });
+    if (url.pathname.endsWith('/buckets')) {
+      return json({ totalCount: 801, buckets: { A: 200, B: 200, C: 200, D: 200, Z: 1 }, cumulativeIndexes: { A: 0, B: 200, C: 400, D: 600, Z: 800 },
+        footerStatistics: { totalBooks: 801, monitoredBooks: 100, fileCount: 0, totalFileSize: 0, authorCount: 1 } });
+    }
+    if (url.pathname.endsWith('/paged')) {
+      if (url.searchParams.get('sortKey') === 'added') {
+        heldPage(route);
+        return;
+      }
+      if (failPage) {
+        failPage = false;
+        return route.fulfill({ status: 503, body: 'fixture' });
+      }
+      const offset = Number(url.searchParams.get('offset'));
+      return json({ totalCount: 801, records: Array.from({ length: Math.min(200, 801 - offset) }, (_, i) => ({
+        id: offset + i + 1, authorId: 71, title: `Paging Row ${offset + i + 1}`, titleSlug: `paging-row-${offset + i + 1}`, mediaType: url.searchParams.get('mediaType'),
+        audiobookMonitored: true, ebookMonitored: false, anyEditionOk: true, hasFiles: false,
+        images: [], tags: [], genres: [], ratings: { value: 0, votes: 0 }, statistics: { bookFileCount: 0, sizeOnDisk: 0 }
+      })) });
+    }
+    return route.fulfill({ status: 400, body: 'Unexpected book endpoint' });
+  });
+  for (const view of ['table', 'overview', 'posters']) {
+    requests.length = 0;
+    await page.evaluate((nextView) => window.renderPagedBooks(nextView), view);
+    if (view === 'table') {
+      await page.getByRole('button', { name: strings.Retry }).click();
+    }
+    await page.getByText('Paging Row 1', { exact: true }).first().waitFor();
+    if (view === 'table') {
+      await page.getByText('Paging Author', { exact: true }).first().waitFor();
+      await page.getByText('Paging Profile', { exact: true }).first().waitFor();
+      const narratorSearch = page.locator('button:has(svg[data-icon="microphone"])').first();
+      await narratorSearch.waitFor();
+      assert(await narratorSearch.isEnabled());
+    }
+    await page.getByText('801', { exact: true }).first().waitFor();
+    await page.getByRole('button', { name: 'Z', exact: true }).click();
+    await page.getByText('Paging Row 801', { exact: true }).first().waitFor();
+    const cache = await page.evaluate(() => window.getPagedCache());
+    assert(!cache.pages.includes('0') && !cache.ids.includes('1'), `${view} evicted the first page after the jump`);
+    assert(requests.some(({ params }) => params.offset === '800'), `${view} loaded the deep page`);
+    assert(requests.some(({ pathname }) => pathname.endsWith('/paged')));
+    assert(requests.some(({ pathname }) => pathname.endsWith('/buckets')));
+    assert(requests.every(({ pathname, params }) => pathname !== '/api/v1/book' && params.library === 'true' && !('include' in params)));
+  }
+  assert.deepEqual(await page.evaluate(() => window.getDescendingAuthorFilingOrder()), [2, 3, 4, 1]);
+  await page.evaluate(() => window.renderPagedBooks('table', 'ebook'));
+  await page.getByText('Paging Row 1', { exact: true }).first().waitFor();
+  assert.equal(await page.locator('[class*=NarratorCell-searchIcon]').count(), 0);
+  assert.equal(await page.getByText(strings.Narrator, { exact: true }).count(), 0);
+  // Ebooks have no narrator column, so a saved narrator sort pages them by title.
+  for (const [sortKey, expected] of [['releaseDate', 'releaseDate'], ['narrator', 'title']]) {
+    const [request] = await Promise.all([
+      page.waitForRequest((candidate) => candidate.url().includes('/book/paged?')),
+      page.evaluate((key) => window.changePagedSort(key), sortKey)
+    ]);
+    assert.equal(new URL(request.url()).searchParams.get('sortKey'), expected, `ebook ${sortKey} sort pages by ${expected}`);
+  }
+  await page.evaluate(() => window.changePagedSort('title'));
+  await page.evaluate(() => window.renderPagedBooks('table', 'audiobook'));
+  await page.getByText('Paging Row 1', { exact: true }).first().waitFor();
+
+  // Hold a real XHR open during A -> B -> A. The obsolete request must physically abort.
+  await page.evaluate(() => {
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+      if (url.includes('/book/paged?') && new URL(url, location.href).searchParams.get('sortKey') === 'added') {
+        this.addEventListener('abort', () => {
+          window.pagedSortAborted = true;
+        });
+      }
+      return open.call(this, method, url, ...rest);
+    };
+    window.changePagedSort('added');
+  });
+  const held = await waiting;
+  await page.evaluate(() => window.changePagedSort('title'));
+  await page.waitForFunction(() => window.pagedSortAborted);
+  await held.fulfill({ json: { totalCount: 1, records: [{ id: 99001, title: 'Obsolete response' }] } }).catch(() => {});
+  await page.waitForFunction(() => window.getPagedCache().ids.length > 0);
+  assert(!(await page.evaluate(() => window.getPagedCache())).ids.includes('99001'));
+  await page.unroute('**/api/v1/book**');
+}
+
 async function assertFooterPopulation(page, theme, width, mode) {
   await page.evaluate((footerMode) => window.renderLibraryFooterFixture(footerMode), mode);
   const booksData = page.getByText('Books', { exact: true }).locator('xpath=..');
   const filesData = page.getByText('Files', { exact: true }).locator('xpath=..');
   await booksData.waitFor();
-  const expectedBookCount = mode === 'client' ? '3' : '2';
+  const expectedBookCount = '2';
   const renderedBookCount = (await booksData.innerText()).trim().split(/\s+/).pop();
   const renderedFileCount = (await filesData.innerText()).trim().split(/\s+/).pop();
   assert.equal(renderedBookCount, expectedBookCount, `${theme} ${width}px: ${mode} footer uses Library book population`);
@@ -159,8 +304,13 @@ async function assertBookColumnsAndDialogToggles(page, theme, width) {
   const names = await page.locator('[data-cast-case] [class*=NarratorCell-narratorTextPlain]').allTextContents();
   assert.deepEqual(names, ['Inés del Castillo', 'Varios narradores', 'Full Cast', 'Dietmar Wunder']);
   assert.deepEqual(await page.evaluate(() => window.narratorDiscoveryNames), [
-    ['Inés del Castillo'], ['Varios narradores'], ['Full Cast'], ['Dietmar Wunder', 'Martin May']
+    ['Inés del Castillo'], ['Varios narradores'], ['Full Cast'], ['Dietmar Wunder', 'Martin May'], []
   ]);
+  const iconOffsets = await page.locator('[data-cast-case]').evaluateAll((rows) => rows.map((row) => {
+    const icon = row.querySelector('[class*=NarratorCell-searchIcon]');
+    return Math.abs(row.getBoundingClientRect().right - icon.getBoundingClientRect().right);
+  }));
+  assert(iconOffsets.every((offset) => offset < 1), 'narrator search remains at the right edge for short, multiple and empty names');
   await page.evaluate(() => window.renderBookColumnFixture());
   const narrator = page.locator('[class*=NarratorCell-narratorTextPlain]').first();
   await narrator.waitFor();
@@ -263,7 +413,7 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
     const data = await page.evaluate(() => window.getLibraryFilterAssertions());
     assert.deepEqual(data.menuKeys, ['all', 'library'], 'Library follows All in the Books filter list');
     assert.deepEqual(data.footerIds, [1, 2, 5], 'client footer population includes each row’s own monitoring flag and own files');
-    assert.deepEqual(data.bookIndexIds, [1, 2, 5], 'table, overview, and client posters use the same Library population');
+    assert.deepEqual(data.bookIndexIds, [1, 2], 'the client index uses only the active audiobook Library population, even after an ebook update');
     assert.deepEqual(data.libraryIds.unscoped, [1, 2, 5], 'unscoped Books Library ignores monitoring flags from a different row media type');
     assert.deepEqual(data.libraryIds.audiobook, [1, 2], 'audiobook Library uses audiobook monitoring and always includes files');
     assert.deepEqual(data.libraryIds.ebook, [5], 'ebook Library uses its own monitoring flag');
@@ -484,7 +634,9 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
   try {
     const css = fs.readdirSync(path.join(output, 'Content')).find((file) => file.endsWith('.css'));
     let widths = process.env.CHAPTARR_COLUMNS_ONLY ? [320, 390, 1440] : [320, 360, 390, 600, 768, 769, 820, 900, 992, 1000, 1024, 1025, 1180, 1440];
-    if (process.env.CHAPTARR_TOOLBAR_WIDTHS) {
+    if (pagingOnly) {
+      widths = [1440];
+    } else if (process.env.CHAPTARR_TOOLBAR_WIDTHS) {
       widths = process.env.CHAPTARR_TOOLBAR_WIDTHS.split(',').map(Number);
     }
     let cases = 0;
@@ -513,23 +665,45 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
           return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>:root{${variables}}body{margin:0}#root{margin-left:${width > 768 ? 210 : 0}px}</style><div id="root"></div><div id="portal-root"></div><script>window.Chaptarr={isProduction:true,apiRoot:'/api/v1'};</script><script src="/fixture.js"></script>` });
         });
         await page.goto('http://toolbar.test/');
+        if (pagingOnly || (width === 1440 && theme === 'dark')) {
+          await assertPagedBookViews(page);
+          await assertBookStoreFetchesFilingKeys(page);
+          await assertBookOverviewOptions(page);
+        }
         if (width === 390 || width === 1440) {
           await assertSearchWarnings(page, theme, width);
         }
-        if ([320, 390, 1440].includes(width)) {
-          if (process.env.CHAPTARR_LAYOUT_ARTIFACTS) {
-            fs.mkdirSync(process.env.CHAPTARR_LAYOUT_ARTIFACTS, { recursive: true });
+        if (pagingOnly) {
+          // Authors, Bookshelf and the book index all use this component. It must recover
+          // from initially empty groups and keep first/last anchors in a short pane.
+          await page.evaluate(() => window.renderSharedJumpBar([], 75));
+          await page.evaluate(() => window.renderSharedJumpBar(['A', 'B', 'C', 'D', 'Z'], 75));
+          await page.getByRole('button', { name: 'Z', exact: true }).waitFor();
+          await page.getByRole('button', { name: 'A', exact: true }).waitFor();
+          await page.evaluate(() => window.renderSharedJumpBar(['A', 'B', 'C', 'D', 'Z'], 300));
+          await page.getByRole('button', { name: 'C', exact: true }).waitFor();
+          await assertFooterPopulation(page, theme, width, 'client');
+          await assertFooterPopulation(page, theme, width, 'infinite');
+        } else {
+          if ([320, 390, 1440].includes(width)) {
+            if (process.env.CHAPTARR_LAYOUT_ARTIFACTS) {
+              fs.mkdirSync(process.env.CHAPTARR_LAYOUT_ARTIFACTS, { recursive: true });
+            }
+            await assertBookColumnsAndDialogToggles(page, theme, width);
           }
-          await assertBookColumnsAndDialogToggles(page, theme, width);
-        }
-        if (!process.env.CHAPTARR_COLUMNS_ONLY) {
-          await assertToolbarAndPageNeighbors(page, theme, width);
+          if (!process.env.CHAPTARR_COLUMNS_ONLY) {
+            await assertToolbarAndPageNeighbors(page, theme, width);
+          }
         }
 
         assert.deepEqual(errors, [], `${theme} ${width}px: browser errors`);
         cases++;
         await context.close();
       }
+    }
+    if (pagingOnly) {
+      console.log(`PASS: ${cases} book paging cases, Table/Overview/Posters, error retry, selection, search and footer`);
+      return;
     }
     console.log(process.env.CHAPTARR_COLUMNS_ONLY ?
       `PASS: ${cases} book-column and dialog-toggle cases (320/390/1440px, dark/light)` :

@@ -1180,6 +1180,17 @@ namespace Chaptarr.Core.Test.ImportLists
             });
         }
 
+        private static Author CreateStoredListAuthor() => new()
+        {
+            Name = "Existing Author", Overview = string.Empty, CleanName = "existingauthor", SortName = "existingauthor", SortNameLastFirst = "Author, Existing",
+            TitleSlug = "existing-author", Path = @"C:\Existing\Existing Author".AsOsAgnostic(), Added = DateTime.UtcNow,
+            GoodreadsAuthorId = "gr:562254", AudiobookQualityProfileId = 9, EbookQualityProfileId = 9,
+            AudiobookMetadataProfileId = 8, EbookMetadataProfileId = 8,
+            AudiobookRootFolderPath = @"C:\ExistingAudio".AsOsAgnostic(), EbookRootFolderPath = @"C:\ExistingEbooks".AsOsAgnostic(),
+            AudiobookMonitored = false, EbookMonitored = false,
+            AudiobookMonitorNewItems = NewItemMonitorTypes.None, EbookMonitorNewItems = NewItemMonitorTypes.None
+        };
+
         private sealed class StoredListLibrary
         {
             public readonly NzbDrone.Core.Datastore.IMainDatabase Database;
@@ -1209,7 +1220,7 @@ namespace Chaptarr.Core.Test.ImportLists
             public readonly PendingAuthorImportService Pending;
             public readonly Author Author;
 
-            public StoredListLibrary(NzbDrone.Core.Datastore.IMainDatabase database, Action<object> onEvent = null, IMediaFileService files = null)
+            public StoredListLibrary(NzbDrone.Core.Datastore.IMainDatabase database, Action<object> onEvent = null, IMediaFileService files = null, Author existingAuthor = null)
             {
                 if (files != null) Files = files;
                 if (onEvent != null)
@@ -1250,17 +1261,7 @@ namespace Chaptarr.Core.Test.ImportLists
                         AddOptionsBatches.Add(((IEnumerable<Book>)args[0]).Select(book => book.Id).ToList());
                     return method.Invoke(realBooks, args);
                 });
-                Author = new Author
-                {
-                    Name = "Existing Author", Overview = string.Empty, CleanName = "existingauthor", SortName = "existingauthor", SortNameLastFirst = "Author, Existing",
-                    TitleSlug = "existing-author", Path = @"C:\Existing\Existing Author".AsOsAgnostic(), Added = DateTime.UtcNow,
-                    GoodreadsAuthorId = "gr:562254", AudiobookQualityProfileId = 9, EbookQualityProfileId = 9,
-                    AudiobookMetadataProfileId = 8, EbookMetadataProfileId = 8,
-                    AudiobookRootFolderPath = @"C:\ExistingAudio".AsOsAgnostic(), EbookRootFolderPath = @"C:\ExistingEbooks".AsOsAgnostic(),
-                    AudiobookMonitored = false, EbookMonitored = false,
-                    AudiobookMonitorNewItems = NewItemMonitorTypes.None, EbookMonitorNewItems = NewItemMonitorTypes.None
-                };
-                Authors.Insert(Author);
+                Author = existingAuthor ?? Authors.Insert(CreateStoredListAuthor());
                 Requests = new PendingAuthorImportRepository(storedDatabase, Events);
                 Pending = new PendingAuthorImportService(Requests, AuthorService, Events, Logger, Aliases);
             }

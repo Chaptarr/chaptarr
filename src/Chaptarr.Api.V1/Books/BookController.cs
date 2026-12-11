@@ -39,6 +39,7 @@ using NzbDrone.Core.Validation;
 using NzbDrone.Core.Validation.Paths;
 using NzbDrone.Http.REST.Attributes;
 using NzbDrone.SignalR;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -599,7 +600,8 @@ namespace Chaptarr.Api.V1.Books
                 var normalizedMediaType = parsedMediaType.HasValue ? MediaTypeParameterParser.ToApiValue(parsedMediaType.Value) : null;
 
                 // Load lean display/sync books: monitored edition only, no book files.
-                var allBooks = _bookService.GetBooksForDisplay(authorId: null, mediaType: normalizedMediaType);
+                var includeIndexMetadata = HttpContext?.GetReadarrFacadeContext() == null && IncludeRequested(include, "index", includeAll: false);
+                var allBooks = _bookService.GetBooksForDisplay(null, normalizedMediaType);
                 var authors = _authorService.GetAllAuthors().ToDictionary(x => x.Id);
 
                 var validBooks = new List<Book>(allBooks.Count);
@@ -639,11 +641,17 @@ namespace Chaptarr.Api.V1.Books
                     }
                 }
 
+                var includeAuthor = IncludeRequested(include, "author");
+                var resolveAuthor = includeAuthor && filteredBooks.Count > 0
+                    ? CreateInventoryAuthorResolver(HttpContext?.GetReadarrFacadeContext())
+                    : null;
                 var resources = MapToResource(filteredBooks,
-                    IncludeRequested(include, "author"),
+                    includeAuthor,
                     statsByBookId,
                     includeOverview: IncludeRequested(include, "overview"),
-                    includeLinks: IncludeRequested(include, "links"));
+                    includeLinks: IncludeRequested(include, "links"),
+                    resolveAuthor: resolveAuthor,
+                    includeIndexMetadata: includeIndexMetadata);
                 _logger.Info("[API-PERFORMANCE] General book inventory prepared: mediaType={0}, resultCount={1}, preparationMs={2:F0}",
                     normalizedMediaType ?? "all", resources.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 return resources;
@@ -660,9 +668,6 @@ namespace Chaptarr.Api.V1.Books
                 var displayBooks = _bookService.GetBooksForDisplay(authorId, normalizedMediaType);
 
                 var author = _authorService.GetAuthor(authorId.Value);
-                var editions = _editionService.GetEditionsByAuthor(authorId.Value)
-                    .GroupBy(x => x.BookId)
-                    .ToDictionary(x => x.Key, y => y.ToList());
 
                 foreach (var book in displayBooks)
                 {
@@ -701,60 +706,8 @@ namespace Chaptarr.Api.V1.Books
                     }
                 }
 
-                var resources = MapToResource(filteredBooks, false, statsByBookId, includeOverview: true, includeLinks: true);
-
-                // Ensure narrator search can work client-side even when the book-level Narrator display is gated.
-                // Use the full edition set for each book, so unmonitored editions
-                // still contribute to AvailableNarrators.
-                try
-                {
-                    foreach (var resource in resources)
-                    {
-                        if (resource == null)
-                        {
-                            continue;
-                        }
-
-                        if (!editions.TryGetValue(resource.Id, out var bookEditions) || bookEditions == null)
-                        {
-                            continue;
-                        }
-
-                        var narrators = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                        foreach (var edition in bookEditions)
-                        {
-                            if (edition == null)
-                            {
-                                continue;
-                            }
-
-                            if (edition.NarratorNames != null)
-                            {
-                                foreach (var name in edition.NarratorNames)
-                                {
-                                    if (!string.IsNullOrWhiteSpace(name))
-                                    {
-                                        narrators.Add(name.Trim());
-                                    }
-                                }
-                            }
-
-                            if (!string.IsNullOrWhiteSpace(edition.Narrator))
-                            {
-                                narrators.Add(edition.Narrator.Trim());
-                            }
-                        }
-
-                        resource.AvailableNarrators = narrators.Count > 0
-                            ? narrators.OrderBy(x => x).ToList()
-                            : new List<string>();
-                    }
-                }
-                catch
-                {
-                    // Best-effort only; the endpoint should still succeed if narrator aggregation fails.
-                }
+                var resources = MapToResource(filteredBooks, false, statsByBookId, includeOverview: true, includeLinks: true,
+                    includeIndexMetadata: HttpContext?.GetReadarrFacadeContext() == null && IncludeRequested(include, "index", includeAll: false));
 
                 return resources;
             }
@@ -1057,14 +1010,15 @@ namespace Chaptarr.Api.V1.Books
             [FromQuery] bool? wanted = null,
             [FromQuery] bool? library = null)
         {
+            var started = Stopwatch.GetTimestamp();
             _logger.Debug("[API-INFINITE-SCROLL] GetBookBuckets called: includeUnmonitored={0}, sortKey={1}, sortDirection={2}, mediaType={3}, downloaded={4}, monitored={5}, missing={6}, wanted={7}, library={8}",
                 includeUnmonitored, sortKey, sortDirection, mediaType, downloaded, monitored, missing, wanted, library);
             var normalizedMediaType = MediaTypeParameterParser.NormalizeOptional(mediaType);
 
             var buckets = _bookService.GetBookBuckets(sortKey, sortDirection, includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library);
 
-            _logger.Debug("[API-INFINITE-SCROLL] Buckets returned: {0} total books, {1} buckets",
-                buckets.TotalCount, buckets.Buckets?.Count ?? 0);
+            _logger.Debug("[API-INFINITE-SCROLL] Buckets returned: {0} total books, {1} buckets, preparationMs={2:F0}",
+                buckets.TotalCount, buckets.Buckets?.Count ?? 0, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
             return Ok(buckets);
         }
@@ -1077,16 +1031,26 @@ namespace Chaptarr.Api.V1.Books
             [FromQuery] bool? monitored = null,
             [FromQuery] bool? missing = null,
             [FromQuery] bool? wanted = null,
-            [FromQuery] bool? library = null)
+            [FromQuery] bool? library = null,
+            [FromQuery] bool searchEligibleOnly = false,
+            [FromQuery] bool ordered = false,
+            [FromQuery] string sortKey = null,
+            [FromQuery] string sortDirection = null)
         {
+            var started = Stopwatch.GetTimestamp();
             var normalizedMediaType = MediaTypeParameterParser.NormalizeOptional(mediaType);
-            return Ok(_bookService.GetBookIds(includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library));
+            var ids = _bookService.GetBookIds(includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library, searchEligibleOnly, ordered, sortKey, sortDirection);
+
+            _logger.Debug("[API-INFINITE-SCROLL] Book IDs returned: {0} ids, mediaType={1}, ordered={2}, sortKey={3}, searchEligibleOnly={4}, preparationMs={5:F0}",
+                ids.Count, normalizedMediaType, ordered, sortKey, searchEligibleOnly, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+
+            return Ok(ids);
         }
 
         [HttpGet("paged")]
         public ActionResult<PagedBookApiResource> GetBooksPaged(
             [FromQuery] int offset = 0,
-            [FromQuery] int pageSize = 200,
+            [FromQuery, global::System.ComponentModel.DataAnnotations.Range(1, PagedBookResource.MaxPageSize)] int pageSize = 200,
             [FromQuery] string sortKey = "cleanTitle",
             [FromQuery] string sortDirection = "ASC",
             [FromQuery] bool includeUnmonitored = false,
@@ -1098,15 +1062,10 @@ namespace Chaptarr.Api.V1.Books
             [FromQuery] string include = null,
             [FromQuery] bool? library = null)
         {
+            var started = Stopwatch.GetTimestamp();
             _logger.Debug("[API-INFINITE-SCROLL] GetBooksPaged called: offset={0}, pageSize={1}, sortKey={2}, sortDirection={3}, includeUnmonitored={4}, mediaType={5}, downloaded={6}, monitored={7}, missing={8}, wanted={9}, library={10}",
                 offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
             var normalizedMediaType = MediaTypeParameterParser.NormalizeOptional(mediaType);
-
-            // Validate parameters
-            if (pageSize <= 0 || pageSize > 1000)
-            {
-                return BadRequest("Page size must be between 1 and 1000");
-            }
 
             if (offset < 0)
             {
@@ -1114,7 +1073,8 @@ namespace Chaptarr.Api.V1.Books
             }
 
             var pagedBooks = _bookService.GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library);
-            var statsByBookId = BuildBookStatisticsById(_authorStatisticsService.AuthorStatistics(normalizedMediaType));
+            var statsByBookId = _authorStatisticsService.GetBookStatistics(pagedBooks.Records.Select(book => book.Id))
+                .ToDictionary(statistics => statistics.BookId);
 
             // Convert Book entities to BookResource
             var pagedResource = new PagedBookApiResource
@@ -1129,8 +1089,8 @@ namespace Chaptarr.Api.V1.Books
                 PageSize = pagedBooks.PageSize
             };
 
-            _logger.Debug("[API-INFINITE-SCROLL] Paged response: {0} records, offset={1}, totalCount={2}",
-                pagedResource.Records.Count, pagedResource.Offset, pagedResource.TotalCount);
+            _logger.Debug("[API-INFINITE-SCROLL] Paged response: {0} records, offset={1}, totalCount={2}, preparationMs={3:F0}",
+                pagedResource.Records.Count, pagedResource.Offset, pagedResource.TotalCount, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
             return Ok(pagedResource);
         }
@@ -1591,7 +1551,23 @@ namespace Chaptarr.Api.V1.Books
                     (book.LazyEditions?.IsLoaded == true && book.Editions?.Any(edition => edition.BookFiles?.Any() == true) == true));
         }
 
-        private static bool IncludeRequested(string include, string token)
+        private static Func<AuthorModel, AuthorResource> CreateInventoryAuthorResolver(ReadarrFacadeContext facadeContext)
+        {
+            // Use only the canonical author objects supplied to this response, never value equality.
+            var resources = new Dictionary<AuthorModel, AuthorResource>(ReferenceEqualityComparer.Instance);
+            return author =>
+            {
+                if (!resources.TryGetValue(author, out var resource))
+                {
+                    resource = author.ToResource(facadeContext);
+                    resources.Add(author, resource);
+                }
+
+                return resource;
+            };
+        }
+
+        private static bool IncludeRequested(string include, string token, bool includeAll = true)
         {
             if (string.IsNullOrWhiteSpace(include) || string.IsNullOrWhiteSpace(token))
             {
@@ -1601,7 +1577,7 @@ namespace Chaptarr.Api.V1.Books
             return include
                 .Split(',', StringSplitOptions.RemoveEmptyEntries)
                 .Select(x => x.Trim())
-                .Any(x => x.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                .Any(x => (includeAll && x.Equals("all", StringComparison.OrdinalIgnoreCase)) ||
                           x.Equals(token, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -2068,7 +2044,7 @@ namespace Chaptarr.Api.V1.Books
                 BroadcastResourceChange(ModelAction.Deleted, new BookResource { Id = id });
             var survivors = message.BookIds.Except(message.RemovedBookIds).ToList();
             if (survivors.Count > 0)
-                foreach (var resource in MapFilteredBooksToResource(_bookService.GetBooks(survivors), null))
+                foreach (var resource in MapToResource(_bookService.GetBooks(survivors), false, includeIndexMetadata: true))
                     BroadcastResourceChange(ModelAction.Updated, resource);
         }
 
