@@ -1513,11 +1513,20 @@ namespace Chaptarr.Api.V1.Books
                 return;
             }
 
+            bookResource.Author = BuildAuthorReference(existingAuthor, facadeContext);
+        }
+
+        // This resource only feeds the add flow, so it carries the stored provider identity in its
+        // native prefixed form. A facade projection would blank it when the author has no id in that
+        // facade's dialect (e.g. only hc:123 behind /readarr/gr), and the add flow's fallbacks need it.
+        internal static global::Chaptarr.Api.V1.Author.AuthorResource BuildAuthorReference(NzbDrone.Core.Books.Author existingAuthor, ReadarrFacadeContext facadeContext)
+        {
             var existingResource = existingAuthor.ToResource(facadeContext);
-            bookResource.Author = new global::Chaptarr.Api.V1.Author.AuthorResource
+
+            return new global::Chaptarr.Api.V1.Author.AuthorResource
             {
                 Id = existingAuthor.Id,
-                ForeignAuthorId = existingResource.ForeignAuthorId,
+                ForeignAuthorId = NzbDrone.Core.Books.AuthorIdentity.GetPreferredProviderId(existingAuthor) ?? existingResource.ForeignAuthorId,
                 AuthorName = existingResource.AuthorName
             };
         }

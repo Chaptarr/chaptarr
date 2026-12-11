@@ -174,6 +174,21 @@ namespace Chaptarr.Core.Test.Api
             Assert.That(result.IsValid, Is.True, () => string.Join(Environment.NewLine, result.Errors));
         }
 
+        [TestCase(null)]
+        [TestCase("gr")]
+        [TestCase("hc")]
+        public void author_id_reference_keeps_native_provider_id_behind_any_facade(string dialect)
+        {
+            // Only a Hardcover id: the /readarr/gr projection would blank it.
+            var author = new Author { Id = 381, Name = "Pierce Brown", HardcoverAuthorId = "hc:123" };
+            var facade = dialect == null ? null : new Chaptarr.Http.Middleware.ReadarrFacadeContext(dialect, "ebook", $"/readarr/{dialect}/ebook");
+
+            var reference = BookController.BuildAuthorReference(author, facade);
+
+            Assert.That(reference.Id, Is.EqualTo(381));
+            Assert.That(reference.ForeignAuthorId, Is.EqualTo("hc:123"));
+        }
+
         [Test]
         public void should_reject_unknown_author_id_without_author_object()
         {
