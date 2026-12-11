@@ -3,7 +3,7 @@ using NzbDrone.Core.Datastore.Migration.Framework;
 
 namespace NzbDrone.Core.Datastore.Migration
 {
-    [Migration(130)]
+    [Migration(9130)]
     public class make_http_response_url_unique : NzbDroneMigrationBase
     {
         protected override void CacheDbUpgrade()
