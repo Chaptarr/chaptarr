@@ -19930,6 +19930,12 @@
           "extraFileExtensions": {
             "type": "string",
             "nullable": true
+          },
+          "verifyContentLanguageOnImport": {
+            "type": "boolean"
+          },
+          "failDownloadOnContentMismatch": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

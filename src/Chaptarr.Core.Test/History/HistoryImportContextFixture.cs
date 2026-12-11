@@ -217,7 +217,8 @@ namespace Chaptarr.Core.Test.History
                 Proxy<IDownloadedBooksImportService>((method, args) => method.Name == nameof(IDownloadedBooksImportService.ProcessIncludedMedia) ? new List<ImportResult>() : Results),
                 Proxy<IDownloadImportModeResolver>((method, args) => ImportMode.Copy),
                 Proxy<ITrackedDownloadAlreadyImported>((method, args) => false),
-                Logger, NoopDownloadClientFileSnapshotService.Instance);
+                Logger, NoopDownloadClientFileSnapshotService.Instance,
+                failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             public TrackedDownloadService Tracker(RemoteBook remote) => new(
                 Proxy<IParsingService>((method, args) => remote), new CacheManager(), History, Events,
