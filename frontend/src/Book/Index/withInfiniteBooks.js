@@ -69,7 +69,7 @@ function withInfiniteBooks(WrappedComponent) {
     }
 
     componentDidMount() {
-      registerPagePopulator(this._refreshAfterChanges, ['bookChanged', 'bookSync', 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync', 'authorUpdated']);
+      registerPagePopulator(this._refreshAfterChanges, ['bookSync', 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync', 'authorUpdated']);
       this.startQuery();
     }
 
