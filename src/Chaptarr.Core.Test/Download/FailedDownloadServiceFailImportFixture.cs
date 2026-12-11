@@ -36,6 +36,19 @@ namespace Chaptarr.Core.Test.Download
             });
         }
 
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void seeding_downloads_are_marked_for_later_removal(bool canBeRemoved, bool expectedPending)
+        {
+            var events = new List<DownloadFailedEvent>();
+            var tracked = Tracked("download-id");
+            tracked.DownloadItem.CanBeRemoved = canBeRemoved;
+
+            Subject(new List<EntityHistory> { Grab(901) }, events).FailImport(tracked, "wrong language");
+
+            Assert.That(tracked.PendingFailedRemoval, Is.EqualTo(expectedPending));
+        }
+
         [Test]
         public void downloads_not_grabbed_by_chaptarr_are_not_failed()
         {

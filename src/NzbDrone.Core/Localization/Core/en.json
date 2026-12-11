@@ -816,7 +816,7 @@
   "ExtraFileExtensionsHelpText": "Comma separated list of extra files to import",
   "ExtraFileExtensionsHelpTextsExamples": "Examples: '.jpg, .png, .cue, .m3u, .opf, .json' or 'jpg,png,cue,m3u,opf,json'",
   "FailDownloadOnContentMismatch": "Fail Downloads with Wrong Language or Media Type",
-  "FailDownloadOnContentMismatchHelpText": "Treat downloads that contain the wrong media type (e.g. an ebook grabbed as an audiobook) or a language not allowed by the metadata profile as failed: the release is blocklisted and, if Redownload Failed is enabled, an alternative is searched",
+  "FailDownloadOnContentMismatchHelpText": "Treat downloads that contain the wrong media type (e.g. an ebook grabbed as an audiobook) or a language not allowed by the metadata profile as failed: the release is blocklisted and, if Redownload Failed (and for interactive searches Redownload Failed from Interactive Search) is enabled, an alternative is searched. Downloads without grab history cannot be failed and stay blocked for manual import",
   "FailedDownloadHandling": "Failed Download Handling",
   "FailedLoadingSearchResults": "Failed to load search results, please try again.",
   "FailedToFetchSettings": "Failed to fetch settings",

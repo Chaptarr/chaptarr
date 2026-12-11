@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using FluentValidation.Results;
@@ -370,6 +371,72 @@ namespace Chaptarr.Core.Test.Download
 
             Assert.That(downloadClient.PreserveAfterImportChecks, Is.EqualTo(0));
             Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+        }
+
+        private static TrackedDownload FailedSeedingDownload()
+        {
+            var tracked = TrackedDownload();
+            tracked.State = TrackedDownloadState.DownloadFailed;
+            tracked.PendingFailedRemoval = true;
+            tracked.DownloadItem.CanBeRemoved = false;
+            return tracked;
+        }
+
+        [Test]
+        public void should_remove_failed_seeding_download_once_client_allows_it()
+        {
+            var downloadClient = new StubDownloadClient();
+            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = false });
+            var tracked = FailedSeedingDownload();
+
+            subject.Handle(new DownloadFailedEvent { TrackedDownload = tracked });
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+            Assert.That(downloadClient.RemoveCalls, Is.Zero, "still seeding");
+            Assert.That(tracked.PendingFailedRemoval, Is.True);
+
+            tracked.DownloadItem.CanBeRemoved = true;
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+            Assert.That(tracked.DownloadItem.Removed, Is.True);
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        public void should_not_retry_removal_when_disabled_or_preserved(bool removeFailed, bool preserve)
+        {
+            var downloadClient = new StubDownloadClient();
+            ((DownloadClientDefinition)downloadClient.Definition).RemoveFailedDownloads = removeFailed;
+            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = preserve });
+            var tracked = FailedSeedingDownload();
+            tracked.DownloadItem.CanBeRemoved = true;
+
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.Zero);
+            Assert.That(tracked.PendingFailedRemoval, Is.False, "the decision is final; no further retries");
+        }
+
+        [Test]
+        public void processing_retries_only_pending_failed_removals_the_client_allows()
+        {
+            var ready = FailedSeedingDownload();
+            ready.DownloadItem.CanBeRemoved = true;
+            var seeding = FailedSeedingDownload();
+            var notPending = FailedSeedingDownload();
+            notPending.PendingFailedRemoval = false;
+            notPending.DownloadItem.CanBeRemoved = true;
+            var published = new List<object>();
+            var processor = new DownloadProcessingService(Proxy<IConfigService>((method, args) => false), null, null,
+                Proxy<ITrackedDownloadService>((method, args) => new List<TrackedDownload> { ready, seeding, notPending }),
+                Proxy<IEventAggregator>((method, args) => { published.Add(args[0]); return null; }),
+                LogManager.GetLogger("DownloadEventHubPreservationFixture"));
+
+            processor.Execute(new ProcessMonitoredDownloadsCommand());
+
+            var retries = published.OfType<DownloadFailedRemovalRetryEvent>().Select(e => e.TrackedDownload).ToList();
+            Assert.That(retries, Is.EqualTo(new[] { ready }));
         }
     }
 }

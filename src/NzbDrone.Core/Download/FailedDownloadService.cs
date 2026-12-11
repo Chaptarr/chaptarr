@@ -80,6 +80,9 @@ namespace NzbDrone.Core.Download
             }
 
             trackedDownload.State = TrackedDownloadState.DownloadFailed;
+
+            // A completed torrent may still be seeding; remember to remove it once the client allows it.
+            trackedDownload.PendingFailedRemoval = !trackedDownload.DownloadItem.Removed && !trackedDownload.DownloadItem.CanBeRemoved;
             PublishDownloadFailedEvent(grabbedItems, message, trackedDownload);
             return true;
         }
