@@ -68,8 +68,9 @@ namespace NzbDrone.Core.Download
             }
         }
 
-        // The pending marker is only cleared once the item is gone or the settings rule removal out;
-        // a client error keeps it, so the next processing pass tries again.
+        // The pending marker only means "removal outstanding": it is cleared once the item is gone.
+        // Remove Failed and the preservation rules are evaluated on every attempt (as for completed
+        // downloads), so a settings change applies the same way before and after a restart.
         private void RemoveFailedDownload(TrackedDownload trackedDownload)
         {
             var downloadClient = _downloadClientProvider.Get(trackedDownload.DownloadClient);
@@ -77,7 +78,6 @@ namespace NzbDrone.Core.Download
 
             if (!definition.RemoveFailedDownloads || ShouldPreserveDownloadClientItem(trackedDownload))
             {
-                trackedDownload.PendingFailedRemoval = false;
                 return;
             }
 

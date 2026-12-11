@@ -439,18 +439,27 @@ namespace Chaptarr.Core.Test.Download
 
         [TestCase(false, false)]
         [TestCase(true, true)]
-        public void should_not_retry_removal_when_disabled_or_preserved(bool removeFailed, bool preserve)
+        public void should_follow_current_settings_on_every_removal_attempt(bool removeFailed, bool preserve)
         {
             var downloadClient = new StubDownloadClient();
-            ((DownloadClientDefinition)downloadClient.Definition).RemoveFailedDownloads = removeFailed;
-            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = preserve });
+            var definition = (DownloadClientDefinition)downloadClient.Definition;
+            definition.RemoveFailedDownloads = removeFailed;
+            var resolver = new StubDownloadImportModeResolver { Preserve = preserve };
+            var subject = BuildSubject(downloadClient, resolver);
             var tracked = FailedSeedingDownload();
             tracked.DownloadItem.CanBeRemoved = true;
 
             subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
 
             Assert.That(downloadClient.RemoveCalls, Is.Zero);
-            Assert.That(tracked.PendingFailedRemoval, Is.False, "the decision is final; no further retries");
+            Assert.That(tracked.PendingFailedRemoval, Is.True, "same state as the persisted marker after a restart");
+
+            definition.RemoveFailedDownloads = true;
+            resolver.Preserve = false;
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1), "re-enabling removal applies without a restart");
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
         }
 
         [Test]

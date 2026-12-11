@@ -61,6 +61,13 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
         }
 
         [Test]
+        public void mobi_locale_does_not_classify_mixed_text()
+        {
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(Repeat(German + English, 20), 1, locale: 0x07)), Is.Null);
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(Repeat(English, 30), 1, locale: 0x07)), Is.EqualTo("eng"), "text wins over the locale");
+        }
+
+        [Test]
         public void malformed_mobi_is_not_classified()
         {
             Assert.That(ContentLanguageDetector.DetectMobi(new byte[20]), Is.Null);
