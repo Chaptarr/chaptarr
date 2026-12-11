@@ -57,8 +57,9 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
         {
             using var connection = _database.OpenConnection();
 
-            // A copy is only removed while another book of the same work, author and format remains,
-            // it has no files, no user-pinned edition and no wanted narrator.
+            // A copy is only removed while a book of the same work, author and format stays behind: one that is
+            // not a copy, or that holds a file. Two empty copies of each other are both kept. The copy itself
+            // has no files, no user-pinned edition and no wanted narrator.
             return connection.Query<int>(@"
                 SELECT b.""Id"" FROM ""Books"" b
                 WHERE b.""TitleSlug"" LIKE '%\_copy\_%' ESCAPE '\'
@@ -77,7 +78,12 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
                       WHERE o.""Id"" <> b.""Id""
                         AND o.""AuthorId"" = b.""AuthorId""
                         AND o.""MediaType"" = b.""MediaType""
-                        AND o.""BaseBookId"" = b.""BaseBookId"")
+                        AND o.""BaseBookId"" = b.""BaseBookId""
+                        AND (o.""TitleSlug"" NOT LIKE '%\_copy\_%' ESCAPE '\'
+                             OR EXISTS (
+                                 SELECT 1 FROM ""Editions"" oe
+                                 JOIN ""BookFiles"" obf ON obf.""EditionId"" = oe.""Id""
+                                 WHERE oe.""BookId"" = o.""Id"")))
                 ORDER BY b.""Id""",
                 new { cutoff = DateTime.UtcNow.Subtract(MinimumAge), manualAdd = true }).ToList();
         }

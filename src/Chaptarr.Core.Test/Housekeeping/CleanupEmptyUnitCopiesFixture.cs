@@ -17,7 +17,7 @@ namespace Chaptarr.Core.Test.Housekeeping
     {
         [TestCase(false)]
         [TestCase(true)]
-        public void should_remove_only_old_empty_copies_that_have_a_sibling(bool postgres)
+        public void should_remove_only_old_empty_copies_that_have_a_sibling_that_stays(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -54,6 +54,8 @@ namespace Chaptarr.Core.Test.Housekeeping
                 var pinnedCopy = AddBook("all-the-skills-5_copy_36398754", "hc:1720450", old, manualAdd: true);
                 var queuedCopy = AddBook("all-the-skills-5_copy_90575182", "hc:1720450", old);
                 var loneCopy = AddBook("all-the-skills-6_copy_11111111", "hc:9999999", old);
+                var copyOfCopy = AddBook("all-the-skills-7_copy_22222222", "hc:7777777", old);
+                var copyOfCopyTwin = AddBook("all-the-skills-7_copy_22222222_copy_33333333", "hc:7777777", old);
 
                 var deleted = new List<int>();
                 var bookService = InterfaceProxy.Proxy<IBookService>((method, args) =>
@@ -69,7 +71,7 @@ namespace Chaptarr.Core.Test.Housekeeping
                 new CleanupEmptyUnitCopies(database, bookService, queueService, LogManager.GetCurrentClassLogger()).Clean();
 
                 Assert.That(deleted, Is.EqualTo(new[] { emptyOldCopy }));
-                Assert.That(deleted, Has.None.AnyOf(original, emptyNewCopy, copyWithFile, pinnedCopy, queuedCopy, loneCopy));
+                Assert.That(deleted, Has.None.AnyOf(original, emptyNewCopy, copyWithFile, pinnedCopy, queuedCopy, loneCopy, copyOfCopy, copyOfCopyTwin));
             });
         }
     }
