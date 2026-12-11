@@ -61,6 +61,28 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
         }
 
         [Test]
+        public void mobi_alternate_decoding_does_not_classify_mixed_utf8_text()
+        {
+            var mixed = Repeat("the and was that his her with she you ", 10) + Repeat("för på och att det ", 10);
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(mixed, 1, locale: 0x09)), Is.Null);
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(mixed, 1, locale: 0x09, textEncoding: 65001)), Is.Null);
+        }
+
+        [Test]
+        public void mobi_declared_windows_1252_text_is_decoded()
+        {
+            var swedish = Repeat("Hon sa att det inte var för sent och han gick med henne till huset på kvällen. ", 30);
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(swedish, 1, locale: 0, textEncoding: 1252, writeAs: Encoding.Latin1)), Is.EqualTo("swe"));
+        }
+
+        [Test]
+        public void encrypted_mobi_is_not_classified()
+        {
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi("x", 1, locale: 0x07, encryption: 2)), Is.Null);
+            Assert.That(ContentLanguageDetector.DetectMobi(Mobi(Repeat(English, 30), 1, locale: 0x07, encryption: 2)), Is.Null);
+        }
+
+        [Test]
         public void mobi_locale_does_not_classify_mixed_text()
         {
             Assert.That(ContentLanguageDetector.DetectMobi(Mobi(Repeat(German + English, 20), 1, locale: 0x07)), Is.Null);
@@ -227,15 +249,17 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
             Write(zip, "OEBPS/content.opf", package);
         }
 
-        internal static byte[] Mobi(string text, int compression, int locale)
+        internal static byte[] Mobi(string text, int compression, int locale, uint textEncoding = 0, int encryption = 0, Encoding writeAs = null)
         {
             // Plain ASCII bytes are valid both uncompressed and as PalmDOC literals.
-            var record1 = Encoding.UTF8.GetBytes(text);
+            var record1 = (writeAs ?? Encoding.UTF8).GetBytes(text);
 
             var record0 = new byte[0x60];
             WriteUInt16(record0, 0, compression);
             WriteUInt16(record0, 8, 1);
+            WriteUInt16(record0, 12, encryption);
             Encoding.ASCII.GetBytes("MOBI").CopyTo(record0, 16);
+            WriteUInt32(record0, 28, textEncoding);
             WriteUInt32(record0, 0x5C, (uint)locale);
 
             const int headerLength = 78 + (8 * 2) + 2;
