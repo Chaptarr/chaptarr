@@ -31,28 +31,24 @@ namespace NzbDrone.Core.Download
         {
             var trackedDownload = message.TrackedDownload;
 
-            if (message.SkipDownloadClientRemoval ||
-                trackedDownload == null ||
-                message.TrackedDownload.DownloadItem.Removed ||
-                !trackedDownload.DownloadItem.CanBeRemoved)
+            if (trackedDownload == null)
             {
                 return;
             }
 
-            var downloadClient = _downloadClientProvider.Get(message.TrackedDownload.DownloadClient);
-            var definition = downloadClient.Definition as DownloadClientDefinition;
+            if (message.SkipDownloadClientRemoval || trackedDownload.DownloadItem.Removed)
+            {
+                trackedDownload.PendingFailedRemoval = false;
+                return;
+            }
 
-            if (!definition.RemoveFailedDownloads)
+            // Not removable yet (e.g. still seeding): a pending removal is retried by the processing pass.
+            if (!trackedDownload.DownloadItem.CanBeRemoved)
             {
                 return;
             }
 
-            if (ShouldPreserveDownloadClientItem(trackedDownload))
-            {
-                return;
-            }
-
-            RemoveFromDownloadClient(trackedDownload, downloadClient);
+            RemoveFailedDownload(trackedDownload);
         }
 
         // Completes the client removal of a failed download that was deferred because the client still
@@ -60,21 +56,36 @@ namespace NzbDrone.Core.Download
         public void Handle(DownloadFailedRemovalRetryEvent message)
         {
             var trackedDownload = message.TrackedDownload;
-            if (trackedDownload.DownloadItem.Removed || !trackedDownload.DownloadItem.CanBeRemoved)
+            if (trackedDownload.DownloadItem.Removed)
             {
+                trackedDownload.PendingFailedRemoval = false;
                 return;
             }
 
-            trackedDownload.PendingFailedRemoval = false;
+            if (trackedDownload.DownloadItem.CanBeRemoved)
+            {
+                RemoveFailedDownload(trackedDownload);
+            }
+        }
+
+        // The pending marker is only cleared once the item is gone or the settings rule removal out;
+        // a client error keeps it, so the next processing pass tries again.
+        private void RemoveFailedDownload(TrackedDownload trackedDownload)
+        {
             var downloadClient = _downloadClientProvider.Get(trackedDownload.DownloadClient);
             var definition = downloadClient.Definition as DownloadClientDefinition;
 
             if (!definition.RemoveFailedDownloads || ShouldPreserveDownloadClientItem(trackedDownload))
             {
+                trackedDownload.PendingFailedRemoval = false;
                 return;
             }
 
             RemoveFromDownloadClient(trackedDownload, downloadClient);
+            if (trackedDownload.DownloadItem.Removed)
+            {
+                trackedDownload.PendingFailedRemoval = false;
+            }
         }
 
         public void Handle(DownloadCompletedEvent message)
@@ -160,6 +171,7 @@ namespace NzbDrone.Core.Download
             }
             catch (NotSupportedException)
             {
+                trackedDownload.PendingFailedRemoval = false;
                 _logger.Warn("Removing item not supported by your download client ({0}).", downloadClient.Definition.Name);
             }
             catch (Exception e)
