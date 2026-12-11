@@ -438,7 +438,7 @@ namespace NzbDrone.Core.Books
             return AudiobookQualityProfileId.HasValue ? AudiobookQualityProfile?.Value : null;
         }
 
-        private static BookMediaType GetEffectiveMediaTypeForQuality(Quality quality)
+        internal static BookMediaType GetEffectiveMediaTypeForQuality(Quality quality)
         {
             if (quality == null || quality == Quality.Unknown)
             {
