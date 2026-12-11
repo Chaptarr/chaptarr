@@ -189,6 +189,15 @@ async function assertPagedBookViews(page) {
   await page.getByText('Paging Row 1', { exact: true }).first().waitFor();
   assert.equal(await page.locator('[class*=NarratorCell-searchIcon]').count(), 0);
   assert.equal(await page.getByText(strings.Narrator, { exact: true }).count(), 0);
+  // Ebooks have no narrator column, so a saved narrator sort pages them by title.
+  for (const [sortKey, expected] of [['releaseDate', 'releaseDate'], ['narrator', 'title']]) {
+    const [request] = await Promise.all([
+      page.waitForRequest((candidate) => candidate.url().includes('/book/paged?')),
+      page.evaluate((key) => window.changePagedSort(key), sortKey)
+    ]);
+    assert.equal(new URL(request.url()).searchParams.get('sortKey'), expected, `ebook ${sortKey} sort pages by ${expected}`);
+  }
+  await page.evaluate(() => window.changePagedSort('title'));
   await page.evaluate(() => window.renderPagedBooks('table', 'audiobook'));
   await page.getByText('Paging Row 1', { exact: true }).first().waitFor();
 
