@@ -29,7 +29,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(ex, Is.InstanceOf<ArgumentException>());
             Assert.That(ex.MediaType, Is.EqualTo(BookMediaType.Ebook));
-            Assert.That(ex.Reason, Does.Contain("Author 'David Archer' has no ebook root folder"));
+            Assert.That(ex.Reason, Is.EqualTo("Author 'David Archer' has no ebook root folder. Edit the author, set its ebook root folder, and import again."));
         }
 
         [Test]

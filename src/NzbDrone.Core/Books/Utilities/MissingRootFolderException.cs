@@ -32,7 +32,7 @@ namespace NzbDrone.Core.Books
             var type = mediaType == BookMediaType.Ebook ? "ebook" : "audiobook";
             var who = string.IsNullOrWhiteSpace(author?.Name) ? "The author" : $"Author '{author.Name}'";
 
-            return $"{who} has no {type} root folder. Set an {type} root folder for the author (or a default {type} root folder) and import again.";
+            return $"{who} has no {type} root folder. Edit the author, set its {type} root folder, and import again.";
         }
     }
 }
