@@ -65,8 +65,12 @@ namespace Chaptarr.Core.Test.Housekeeping
                     deleted.Add((int)args[0]);
                     return null;
                 });
+                // The release for queuedCopy is grabbed after the task first read the queue.
+                var queueReads = 0;
                 var queueService = InterfaceProxy.Proxy<IQueueService>((method, args) =>
-                    new List<NzbDrone.Core.Queue.Queue> { new NzbDrone.Core.Queue.Queue { Book = new Book { Id = queuedCopy } } });
+                    queueReads++ == 0
+                        ? new List<NzbDrone.Core.Queue.Queue>()
+                        : new List<NzbDrone.Core.Queue.Queue> { new NzbDrone.Core.Queue.Queue { Book = new Book { Id = queuedCopy } } });
 
                 new CleanupEmptyUnitCopies(database, bookService, queueService, LogManager.GetCurrentClassLogger()).Clean();
 

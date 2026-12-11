@@ -37,12 +37,15 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
                 return;
             }
 
-            var queued = new HashSet<int>((_queueService.GetQueue(false) ?? new List<Queue.Queue>())
-                .SelectMany(item => item.GetTargetBookIds() ?? new List<int>()));
-
             var removed = 0;
-            foreach (var bookId in candidates.Where(id => !queued.Contains(id)))
+            foreach (var bookId in candidates)
             {
+                // Read the queue again for each copy, so a release grabbed for it while this task runs keeps it.
+                if (IsQueued(bookId))
+                {
+                    continue;
+                }
+
                 _bookService.DeleteBook(bookId, deleteFiles: false);
                 removed++;
             }
@@ -51,6 +54,12 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
             {
                 _logger.Info("Removed {0} empty copy books left behind by refused imports", removed);
             }
+        }
+
+        private bool IsQueued(int bookId)
+        {
+            return (_queueService.GetQueue(false) ?? new List<Queue.Queue>())
+                .Any(item => (item.GetTargetBookIds() ?? new List<int>()).Contains(bookId));
         }
 
         private List<int> GetCandidateIds()
