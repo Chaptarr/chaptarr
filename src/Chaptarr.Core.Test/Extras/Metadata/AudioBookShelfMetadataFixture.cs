@@ -16,6 +16,47 @@ namespace Chaptarr.Core.Test.Extras.Metadata
     public class AudioBookShelfMetadataFixture
     {
         [Test]
+        public void metadata_series_should_put_only_a_verified_header_first_and_preserve_other_memberships(
+            [Values(BookMediaType.Audiobook, BookMediaType.Ebook)] BookMediaType side,
+            [Values(null, 1, 2, 999)] int? headerId)
+        {
+            var subject = CreateSubject(new List<RootFolder> { BuildRoot(audiobookMetadata: true, ebookMetadata: true) });
+            var media = side == BookMediaType.Ebook ? "ebook" : "audiobook";
+            var bookFile = BuildBookFile(media, "/library/Matt Dinniman/A Parade of Horribles/book." + (side == BookMediaType.Ebook ? "epub" : "m4b"));
+            var book = bookFile.Edition.Book;
+            book.SeriesId = headerId;
+            book.SeriesLinks = new List<SeriesBookLink>
+            {
+                new() { Position = "1", Series = new Series { Title = "Earlier", GoodreadsSeriesId = "gr:1", MediaType = side } },
+                new() { Position = "8", Series = new Series { Title = "Header", GoodreadsSeriesId = "2", MediaType = side } },
+                new() { Position = "0", Series = new Series { Title = "Other side", GoodreadsSeriesId = "gr:999",
+                    MediaType = side == BookMediaType.Audiobook ? BookMediaType.Ebook : BookMediaType.Audiobook } }
+            };
+            var metadata = JObject.Parse(subject.BookMetadata(BuildAuthor(), bookFile).Contents);
+            Assert.That(metadata["series"].Select(value => (string)value), Is.EqualTo(headerId == 2
+                ? new[] { "Header #8", "Earlier #1" } : new[] { "Earlier #1", "Header #8" }));
+        }
+
+        [Test]
+        public void sidecar_identifiers_use_the_cleaned_matched_edition_only()
+        {
+            var subject = CreateSubject(new List<RootFolder> { BuildRoot(audiobookMetadata: true) });
+            var file = BuildBookFile("audiobook", "/library/Matt Dinniman/A Parade of Horribles/book.m4b");
+            file.Edition.AudibleASIN = "System.Collections.Generic.List`1[System.String]";
+            file.Edition.Asin = "asin:b002v5ecmk";
+            file.Edition.Isbn13 = "System.Collections.Generic.List`1[System.String]";
+            file.Edition.Isbn10 = "isbn:0593135202";
+            var metadata = JObject.Parse(subject.BookMetadata(BuildAuthor(), file).Contents);
+            Assert.That((string)metadata["asin"], Is.EqualTo("B002V5ECMK"));
+            Assert.That((string)metadata["isbn"], Is.EqualTo("0593135202"));
+            file.Edition.Asin = null;
+            file.Edition.Isbn10 = null;
+            metadata = JObject.Parse(subject.BookMetadata(BuildAuthor(), file).Contents);
+            Assert.That((string)metadata["asin"], Is.Null.Or.Empty);
+            Assert.That((string)metadata["isbn"], Is.Null.Or.Empty);
+        }
+
+        [Test]
         public void should_not_write_sidecars_by_default()
         {
             var subject = CreateSubject(new List<RootFolder>
@@ -54,7 +95,7 @@ namespace Chaptarr.Core.Test.Extras.Metadata
                 Assert.That(result.RelativePath, Is.EqualTo("A Parade of Horribles/metadata.json"));
                 Assert.That((string)json["title"], Is.EqualTo("A Parade of Horribles"));
                 Assert.That(json["authors"].Select(a => (string)a), Is.EqualTo(new[] { "Matt Dinniman" }));
-                Assert.That((string)json["asin"], Is.EqualTo("B0TESTASIN"));
+                Assert.That((string)json["asin"], Is.Null, "The book-only ASIN cannot identify this matched edition");
                 Assert.That((string)json["language"], Is.EqualTo("eng"));
                 Assert.That(json["series"].Select(s => (string)s), Is.EqualTo(new[] { "Dungeon Crawler Carl #8" }));
                 Assert.That((string)json["publishedDate"], Is.EqualTo("2026-01-02"));
@@ -85,8 +126,10 @@ namespace Chaptarr.Core.Test.Extras.Metadata
             book.LanguageCode = "work-language";
             book.PublicationYear = 2019;
             book.ReleaseDate = new DateTime(2019, 1, 1);
-            book.SeriesName = "Work Series";
-            book.SeriesPosition = "2";
+            book.SeriesName = "Unbacked scalar series";
+            book.SeriesPosition = "99";
+            book.SeriesLinks = new List<SeriesBookLink> { new SeriesBookLink { Position = "2",
+                Series = new Series { Title = "Work Series", GoodreadsSeriesId = "gr:1", MediaType = book.MediaType } } };
 
             edition.Title = "Matched Edition Title";
             edition.Subtitle = "Matched Edition Subtitle";
@@ -288,6 +331,9 @@ namespace Chaptarr.Core.Test.Extras.Metadata
                 SeriesName = "Dungeon Crawler Carl",
                 SeriesPosition = "8"
             };
+            book.MediaType = mediaType == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
+            book.SeriesLinks = new List<SeriesBookLink> { new SeriesBookLink { Position = "8",
+                Series = new Series { Title = "Dungeon Crawler Carl", GoodreadsSeriesId = "gr:1", MediaType = book.MediaType } } };
 
             var edition = new Edition
             {

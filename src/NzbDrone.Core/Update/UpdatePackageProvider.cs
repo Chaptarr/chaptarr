@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using NLog;
 using NzbDrone.Common.Cloud;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Http;
-using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Datastore;
 
 namespace NzbDrone.Core.Update
@@ -26,86 +26,53 @@ namespace NzbDrone.Core.Update
         private readonly IHttpRequestBuilderFactory _requestBuilder;
         private readonly IPlatformInfo _platformInfo;
         private readonly IMainDatabase _mainDatabase;
-        private readonly IConfigService _configService;
-        private readonly IGitHubUpdatePackageProvider _gitHubUpdateProvider;
         private readonly Logger _logger;
 
-        public UpdatePackageProvider(IHttpClient httpClient, IChaptarrCloudRequestBuilder requestBuilder, IPlatformInfo platformInfo, IMainDatabase mainDatabase, IConfigService configService, IGitHubUpdatePackageProvider gitHubUpdateProvider, Logger logger)
+        public UpdatePackageProvider(IHttpClient httpClient, IChaptarrCloudRequestBuilder requestBuilder, IPlatformInfo platformInfo, IMainDatabase mainDatabase, Logger logger)
         {
             _platformInfo = platformInfo;
             _requestBuilder = requestBuilder.Services;
             _httpClient = httpClient;
             _mainDatabase = mainDatabase;
-            _configService = configService;
-            _gitHubUpdateProvider = gitHubUpdateProvider;
             _logger = logger;
         }
 
         public UpdatePackage GetLatestUpdate(string branch, Version currentVersion)
         {
-            // Use GitHub if configured
-            if (_configService.UseGitHubUpdates)
+            var request = _requestBuilder.Create()
+                                         .Resource("/update/{branch}")
+                                         .AddQueryParam("version", currentVersion)
+                                         .AddQueryParam("os", OsInfo.Os.ToString().ToLowerInvariant())
+                                         .AddQueryParam("arch", RuntimeInformation.OSArchitecture)
+                                         .AddQueryParam("runtime", "netcore")
+                                         .AddQueryParam("runtimeVer", _platformInfo.Version)
+                                         .AddQueryParam("dbType", _mainDatabase.DatabaseType)
+                                         .AddQueryParam("includeMajorVersion", true)
+                                         .SetSegment("branch", branch);
+
+            var update = _httpClient.Get<UpdatePackageAvailable>(request.Build()).Resource;
+
+            if (!update.Available)
             {
-                _logger.Debug("Using GitHub for update check");
-                var gitHubUpdate = _gitHubUpdateProvider.GetLatestUpdate(branch, currentVersion);
-
-                // Safety: never treat non-newer or incomplete packages as "available".
-                if (gitHubUpdate?.Version == null || gitHubUpdate.Version <= currentVersion)
-                {
-                    return null;
-                }
-
-                if (!IsVerifiedUpdatePackage(gitHubUpdate))
-                {
-                    _logger.Warn("GitHub update package {0} is missing required verification metadata. Skipping update.", gitHubUpdate.Version);
-                    return null;
-                }
-
-                return gitHubUpdate;
-            }
-
-            try
-            {
-                var request = _requestBuilder.Create()
-                                             .Resource("/update/{branch}")
-                                             .AddQueryParam("version", currentVersion)
-                                             .AddQueryParam("os", OsInfo.Os.ToString().ToLowerInvariant())
-                                             .AddQueryParam("arch", RuntimeInformation.OSArchitecture)
-                                             .AddQueryParam("runtime", "netcore")
-                                             .AddQueryParam("runtimeVer", _platformInfo.Version)
-                                             .AddQueryParam("dbType", _mainDatabase.DatabaseType)
-                                             .AddQueryParam("includeMajorVersion", true)
-                                             .SetSegment("branch", branch);
-
-                var update = _httpClient.Get<UpdatePackageAvailable>(request.Build()).Resource;
-
-                if (!update.Available)
-                {
-                    return null;
-                }
-
-                var available = update.UpdatePackage;
-
-                // Safety: the update server should only return newer versions, but guard anyway so health checks
-                // and the installer never treat the current version (or older) as an update.
-                if (available?.Version == null || available.Version <= currentVersion)
-                {
-                    return null;
-                }
-
-                if (!IsVerifiedUpdatePackage(available))
-                {
-                    _logger.Warn("Services update package {0} is missing required verification metadata. Skipping update.", available.Version);
-                    return null;
-                }
-
-                return available;
-            }
-            catch (Exception ex)
-            {
-                _logger.Warn(ex, "Services update check failed");
                 return null;
             }
+
+            var available = update.UpdatePackage;
+
+            // Safety: the update server should only return newer versions, but guard anyway so health checks
+            // and the installer never treat the current version (or older) as an update.
+            if (available?.Version == null || available.Version <= currentVersion)
+            {
+                return null;
+            }
+
+            if (!IsVerifiedUpdatePackage(available))
+            {
+                _logger.Warn("Services update package {0} is missing required verification metadata. Skipping update.", available.Version);
+                return null;
+            }
+
+            return available;
         }
 
         private static bool IsVerifiedUpdatePackage(UpdatePackage package)
@@ -135,46 +102,24 @@ namespace NzbDrone.Core.Update
 
         public List<UpdatePackage> GetRecentUpdates(string branch, Version currentVersion, Version previousVersion)
         {
-            // Use GitHub if configured
-            if (_configService.UseGitHubUpdates)
-            {
-                _logger.Debug("Using GitHub for recent updates check");
-                var gitHubUpdates = _gitHubUpdateProvider.GetRecentUpdates(branch, currentVersion, previousVersion);
-                if (gitHubUpdates != null && gitHubUpdates.Count > 0)
-                {
-                    return gitHubUpdates;
-                }
+            var request = _requestBuilder.Create()
+                                         .Resource("/update/{branch}/changes")
+                                         .AddQueryParam("version", currentVersion)
+                                         .AddQueryParam("os", OsInfo.Os.ToString().ToLowerInvariant())
+                                         .AddQueryParam("arch", RuntimeInformation.OSArchitecture)
+                                         .AddQueryParam("runtime", "netcore")
+                                         .AddQueryParam("runtimeVer", _platformInfo.Version)
+                                         .SetSegment("branch", branch);
 
-                _logger.Warn("GitHub recent updates check failed, falling back to local enhancements");
-                return GetChaptarrEnhancements(currentVersion, previousVersion);
+            if (previousVersion != null && previousVersion != currentVersion)
+            {
+                request.AddQueryParam("prevVersion", previousVersion);
             }
 
-            try
-            {
-                var request = _requestBuilder.Create()
-                                             .Resource("/update/{branch}/changes")
-                                             .AddQueryParam("version", currentVersion)
-                                             .AddQueryParam("os", OsInfo.Os.ToString().ToLowerInvariant())
-                                             .AddQueryParam("arch", RuntimeInformation.OSArchitecture)
-                                             .AddQueryParam("runtime", "netcore")
-                                             .AddQueryParam("runtimeVer", _platformInfo.Version)
-                                             .SetSegment("branch", branch);
+            var updates = _httpClient.Get<List<UpdatePackage>>(request.Build());
 
-                if (previousVersion != null && previousVersion != currentVersion)
-                {
-                    request.AddQueryParam("prevVersion", previousVersion);
-                }
-
-                var updates = _httpClient.Get<List<UpdatePackage>>(request.Build());
-
-                // Supplement with Chaptarr enhancements
-                return SupplementWithChaptarrEnhancements(updates.Resource, GetChaptarrEnhancements(currentVersion, null), currentVersion);
-            }
-            catch (Exception ex)
-            {
-                _logger.Warn(ex, "Services recent updates check failed");
-                return GetChaptarrEnhancements(currentVersion, previousVersion);
-            }
+            // Supplement with Chaptarr enhancements
+            return SupplementWithChaptarrEnhancements(updates.Resource, GetChaptarrEnhancements(currentVersion), currentVersion);
         }
 
         // internal static for direct testing (InternalsVisibleTo Chaptarr.Core.Test).
@@ -183,6 +128,10 @@ namespace NzbDrone.Core.Update
             if (originalUpdates == null || originalUpdates.Count == 0)
             {
                 return chaptarrEnhancements;
+            }
+            if (chaptarrEnhancements.Count == 0)
+            {
+                return originalUpdates;
             }
 
             // Server rows are the canonical changelog history. The in-binary enhancements only
@@ -229,8 +178,13 @@ namespace NzbDrone.Core.Update
                    Math.Max(left.Revision, 0) == Math.Max(right.Revision, 0);
         }
 
-        private List<UpdatePackage> GetChaptarrEnhancements(Version currentVersion, Version previousVersion)
+        internal static List<UpdatePackage> GetChaptarrEnhancements(Version currentVersion)
         {
+            if (currentVersion.Build < 0) return new List<UpdatePackage>();
+            var tag = "v" + currentVersion.ToString(3);
+            using var notes = typeof(UpdatePackageProvider).Assembly.GetManifestResourceStream($"ReleaseNotes.{tag}.json");
+            if (notes == null) return new List<UpdatePackage>();
+
             return new List<UpdatePackage>
             {
                 new UpdatePackage
@@ -238,15 +192,7 @@ namespace NzbDrone.Core.Update
                     Version = currentVersion,
                     ReleaseDate = DateTime.UtcNow,
                     Branch = "chaptarr",
-                    Changes = new UpdateChanges
-                    {
-                        Fixed = new List<string>
-                        {
-                            "The Updates page no longer says you are on the latest version when a newer release exists. Thanks chunni!",
-                            "System Status now warns when a newer release is available.",
-                            "The book list on an author page keeps its column widths steady."
-                        }
-                    }
+                    Changes = JsonSerializer.Deserialize<UpdateChanges>(notes, new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 }
             };
         }

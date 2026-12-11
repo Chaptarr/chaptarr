@@ -132,6 +132,7 @@ namespace Chaptarr.Core.Test.MetadataSource
             }
 
             public void DownloadFile(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
+            public void DownloadFile(HttpRequest request, string fileName) => throw new System.NotImplementedException();
             public HttpResponse Get(HttpRequest request) => throw new NotImplementedException();
             public HttpResponse<T> Get<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public HttpResponse Head(HttpRequest request) => throw new NotImplementedException();
@@ -232,6 +233,22 @@ namespace Chaptarr.Core.Test.MetadataSource
             var ex = Assert.Throws<NzbDroneClientException>(() => client.Search("matt dinniman"));
 
             Assert.That(ex.Message, Does.Contain("top_level_search_limit_exceeded"));
+            Assert.That(httpClient.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase(HttpStatusCode.OK)]
+        [TestCase(HttpStatusCode.Forbidden)]
+        public void should_surface_structured_errors_without_returning_the_response_body(HttpStatusCode status)
+        {
+            var httpClient = new RecordingHttpClient(request => JsonResponse(request,
+                @"{""errors"":[{""message"":""top_level_search_limit_exceeded"",""extensions"":{""token"":""synthetic-secret""}}],""data"":{""privateField"":""synthetic-body-value""}}",
+                status));
+
+            var ex = Assert.Throws<NzbDroneClientException>(() => CreateClient(httpClient).Search("test author"));
+
+            Assert.That(ex.Message, Does.Contain("top_level_search_limit_exceeded"));
+            Assert.That(ex.Message, Does.Not.Contain("synthetic-secret"));
+            Assert.That(ex.Message, Does.Not.Contain("synthetic-body-value"));
             Assert.That(httpClient.Requests, Has.Count.EqualTo(1));
         }
 

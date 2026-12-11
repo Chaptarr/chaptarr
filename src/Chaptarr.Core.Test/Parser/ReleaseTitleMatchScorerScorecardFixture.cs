@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Chaptarr.Core.Test.Common;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Parser;
@@ -80,22 +81,7 @@ namespace Chaptarr.Core.Test.Parser
             }
         }
 
-        private static string FindScorecardPath()
-        {
-            var directory = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
-            while (directory != null)
-            {
-                var candidate = Path.Combine(directory.FullName, ScorecardRelativePath);
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-
-                directory = directory.Parent;
-            }
-
-            throw new FileNotFoundException($"Could not find {ScorecardRelativePath} from {TestContext.CurrentContext.TestDirectory}");
-        }
+        private static string FindScorecardPath() => Path.Combine(RepositorySource.FindRoot(), ScorecardRelativePath);
 
         private static Book BuildBook(ReleaseTitleScorecardRow row, Author author)
         {
@@ -110,12 +96,14 @@ namespace Chaptarr.Core.Test.Parser
                 Author = author,
                 SeriesName = row.TargetSeriesName,
                 SeriesPosition = row.TargetSeriesPosition,
+                HardcoverBookId = row.TargetHardcoverBookId,
                 Editions = new List<Edition>
                 {
                     new Edition
                     {
                         Id = 1,
                         Title = editionTitle,
+                        Language = row.TargetEditionLanguage,
                         Monitored = true
                     }
                 }
@@ -133,6 +121,7 @@ namespace Chaptarr.Core.Test.Parser
                     Id = catalogBook.BookId,
                     Title = catalogBook.Title,
                     Author = author,
+                    HardcoverBookId = catalogBook.HardcoverBookId,
                     SeriesName = catalogBook.SeriesName,
                     SeriesPosition = catalogBook.SeriesPosition,
                     Editions = new List<Edition>
@@ -141,6 +130,7 @@ namespace Chaptarr.Core.Test.Parser
                         {
                             Id = catalogBook.BookId,
                             Title = string.IsNullOrWhiteSpace(catalogBook.EditionTitle) ? catalogBook.Title : catalogBook.EditionTitle,
+                            Language = catalogBook.EditionLanguage,
                             Monitored = true
                         }
                     }
@@ -175,6 +165,8 @@ namespace Chaptarr.Core.Test.Parser
             public int TargetBookId { get; set; }
             public string TargetBookTitle { get; set; }
             public string TargetEditionTitle { get; set; }
+            public string TargetEditionLanguage { get; set; }
+            public string TargetHardcoverBookId { get; set; }
             public string TargetSeriesName { get; set; }
             public string TargetSeriesPosition { get; set; }
             public bool ExpectedIsMatch { get; set; }
@@ -188,6 +180,8 @@ namespace Chaptarr.Core.Test.Parser
             public int BookId { get; set; }
             public string Title { get; set; }
             public string EditionTitle { get; set; }
+            public string EditionLanguage { get; set; }
+            public string HardcoverBookId { get; set; }
             public string SeriesName { get; set; }
             public string SeriesPosition { get; set; }
         }

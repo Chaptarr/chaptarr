@@ -15,6 +15,7 @@ import PageToolbarSection from 'Components/Page/Toolbar/PageToolbarSection';
 import PageToolbarSeparator from 'Components/Page/Toolbar/PageToolbarSeparator';
 import TableOptionsModalWrapper from 'Components/Table/TableOptions/TableOptionsModalWrapper';
 import { align, icons, kinds, sortDirections } from 'Helpers/Props';
+import { shouldConfirmSearch } from 'Utilities/Author/getAuthorStatisticsForMediaType';
 import getErrorMessage from 'Utilities/Object/getErrorMessage';
 import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import translate from 'Utilities/String/translate';
@@ -26,26 +27,24 @@ import BookIndexFilterMenu from './Menus/BookIndexFilterMenu';
 import BookIndexSortMenu from './Menus/BookIndexSortMenu';
 import BookIndexViewMenu from './Menus/BookIndexViewMenu';
 import BookIndexOverviewsConnector from './Overview/BookIndexOverviewsConnector';
-import BookIndexOverviewsInfiniteConnector from './Overview/BookIndexOverviewsInfiniteConnector';
 import BookIndexOverviewOptionsModal from './Overview/Options/BookIndexOverviewOptionsModal';
 import BookIndexPostersConnector from './Posters/BookIndexPostersConnector';
 import BookIndexPostersInfiniteConnector from './Posters/BookIndexPostersInfiniteConnector';
 import BookIndexPosterOptionsModal from './Posters/Options/BookIndexPosterOptionsModal';
 import BookIndexTableConnector from './Table/BookIndexTableConnector';
-import BookIndexTableInfiniteConnector from './Table/BookIndexTableInfiniteConnector';
 import BookIndexTableOptionsConnector from './Table/BookIndexTableOptionsConnector';
 import styles from './BookIndex.css';
 
-function getViewComponent(view, useClientSideBooks) {
+function getViewComponent(view, useClientSidePosters) {
   if (view === 'posters') {
-    return useClientSideBooks ? BookIndexPostersConnector : BookIndexPostersInfiniteConnector;
+    return useClientSidePosters ? BookIndexPostersConnector : BookIndexPostersInfiniteConnector;
   }
 
   if (view === 'overview') {
-    return useClientSideBooks ? BookIndexOverviewsConnector : BookIndexOverviewsInfiniteConnector;
+    return BookIndexOverviewsConnector;
   }
 
-  return useClientSideBooks ? BookIndexTableConnector : BookIndexTableInfiniteConnector;
+  return BookIndexTableConnector;
 }
 
 class BookIndex extends Component {
@@ -85,12 +84,11 @@ class BookIndex extends Component {
       view,
       selectedFilterKey,
       selectedMediaType,
-      bookBuckets,
-      useClientSideBooks
+      posterBuckets
     } = this.props;
 
     const itemsChanged = hasDifferentItemsOrOrder(prevProps.items, items);
-    const bucketsChanged = prevProps.bookBuckets !== bookBuckets;
+    const bucketsChanged = prevProps.posterBuckets !== posterBuckets;
 
     const sortChanged = sortKey !== prevProps.sortKey || sortDirection !== prevProps.sortDirection;
     const viewChanged = view !== prevProps.view;
@@ -98,11 +96,11 @@ class BookIndex extends Component {
       selectedFilterKey !== prevProps.selectedFilterKey ||
       selectedMediaType !== prevProps.selectedMediaType;
 
-    // Jump bar in server-paged views is driven by server-provided buckets.
-    // Avoid re-building it on every page load (itemsChanged).
+    // Jump bar in infinite posters view is driven by server-provided buckets.
+    // Avoid re-building it on every infinite scroll page load (itemsChanged).
     if (sortChanged ||
         viewChanged ||
-        (useClientSideBooks ? itemsChanged : bucketsChanged)) {
+        (view === 'posters' ? bucketsChanged : itemsChanged)) {
       this.setJumpBarItems();
     }
 
@@ -135,7 +133,7 @@ class BookIndex extends Component {
   setSelectedState(reset = false) {
     const {
       items,
-      useClientSideBooks
+      view
     } = this.props;
 
     const {
@@ -143,8 +141,7 @@ class BookIndex extends Component {
       allSelected
     } = this.state;
 
-    // Paged views only list the pages loaded so far, so keep selections from earlier loads.
-    const newSelectedState = !useClientSideBooks && !reset ? { ...selectedState } : {};
+    const newSelectedState = view === 'posters' && !reset ? { ...selectedState } : {};
 
     items.forEach((book) => {
       const isItemSelected = reset ? undefined : selectedState[book.id];
@@ -176,8 +173,9 @@ class BookIndex extends Component {
       sortKey,
       sortDirection,
       isPopulated,
-      bookBuckets,
-      useClientSideBooks
+      view,
+      posterBuckets,
+      useClientSidePosters
     } = this.props;
 
     const isSortableForJumpBar = sortKey === 'title' || sortKey === 'authorTitle' || sortKey === 'cleanTitle';
@@ -188,20 +186,20 @@ class BookIndex extends Component {
       return;
     }
 
-    // Server-paged views: use bucket counts from the server so the jump bar covers the full dataset.
-    if (!useClientSideBooks) {
-      if (!bookBuckets || bookBuckets.status !== 'succeeded' || !bookBuckets.order?.length) {
+    // Infinite scroll posters view: use bucket counts from the server so jump bar covers the full dataset.
+    if (view === 'posters' && !useClientSidePosters) {
+      if (!posterBuckets || posterBuckets.status !== 'succeeded' || !posterBuckets.order?.length) {
         this.setState({ jumpBarItems: { order: [] } });
         return;
       }
 
       const order = sortDirection === sortDirections.DESCENDING ?
-        [...bookBuckets.order].reverse() :
-        bookBuckets.order;
+        [...posterBuckets.order].reverse() :
+        posterBuckets.order;
 
       this.setState({
         jumpBarItems: {
-          characters: bookBuckets.counts,
+          characters: posterBuckets.counts,
           order
         }
       });
@@ -293,16 +291,17 @@ class BookIndex extends Component {
     }
 
     const {
-      bookQueryKey,
-      bookQueryParams,
+      view,
+      posterQueryKey,
+      posterQueryParams,
       onFetchBookIds,
-      useClientSideBooks
+      useClientSidePosters
     } = this.props;
 
-    if (!useClientSideBooks) {
+    if (view === 'posters' && !useClientSidePosters) {
       this.setState({ isSelectingAll: true });
 
-      Promise.resolve(onFetchBookIds(bookQueryKey, bookQueryParams))
+      Promise.resolve(onFetchBookIds(posterQueryKey, posterQueryParams))
         .then((response) => {
           const ids = Array.isArray(response) ? response : (response?.ids || []);
           const nextSelectedState = {};
@@ -358,8 +357,17 @@ class BookIndex extends Component {
     });
   };
 
+  getSearchIds = () => {
+    const selectedBookIds = this.getSelectedIds();
+    return this.state.isEditorActive && selectedBookIds.length > 0 ? selectedBookIds : this.props.items.filter((book) => book.isSearchEligible).map((book) => book.id);
+  };
+
   onSearchPress = () => {
-    this.setState({ isConfirmSearchModalOpen: true });
+    if (shouldConfirmSearch(this.getSearchIds().length)) {
+      this.setState({ isConfirmSearchModalOpen: true });
+      return;
+    }
+    this.onSearchConfirmed();
   };
 
   onRefreshBookPress = () => {
@@ -370,37 +378,8 @@ class BookIndex extends Component {
   };
 
   onSearchConfirmed = () => {
-    const {
-      items,
-      useClientSideBooks,
-      bookQueryKey,
-      bookQueryParams,
-      onFetchBookIds,
-      onSearchPress
-    } = this.props;
-
-    const selectedBookIds = this.getSelectedIds();
+    this.props.onSearchPress(this.getSearchIds(), !(this.state.isEditorActive && this.getSelectedIds().length > 0));
     this.setState({ isConfirmSearchModalOpen: false });
-
-    if (this.state.isEditorActive && selectedBookIds.length > 0) {
-      onSearchPress(selectedBookIds);
-      return;
-    }
-
-    // Paged views only hold the loaded pages, so ask the server for every book in the list.
-    if (!useClientSideBooks) {
-      Promise.resolve(onFetchBookIds(bookQueryKey, bookQueryParams)).then((response) => {
-        const ids = Array.isArray(response) ? response : (response?.ids || []);
-
-        if (ids.length) {
-          onSearchPress(ids);
-        }
-      });
-
-      return;
-    }
-
-    onSearchPress(items.map((m) => m.id));
   };
 
   onConfirmSearchModalClose = () => {
@@ -438,9 +417,9 @@ class BookIndex extends Component {
       onRssSyncPress,
       selectedMediaType,
       onMediaTypeChange,
-      useClientSideBooks,
-      bookBuckets,
-      bookTotalCount,
+      useClientSidePosters,
+      posterBuckets,
+      posterTotalCount,
       ...otherProps
     } = this.props;
 
@@ -460,36 +439,37 @@ class BookIndex extends Component {
 
     const selectedBookIds = this.getSelectedIds();
 
-    const ViewComponent = getViewComponent(view, useClientSideBooks);
-    const isPagedView = !useClientSideBooks;
-    const isPagedViewEmpty = isPagedView &&
-      bookTotalCount === 0 &&
-      bookBuckets?.status !== 'failed';
-    const isLoaded = !!(!error && (isPagedView || (isPopulated && items.length)) && scroller);
-    const hasNoAuthor = useClientSideBooks && !totalItems;
+    const ViewComponent = getViewComponent(view, useClientSidePosters);
+    const isInfinitePostersView = view === 'posters' && !useClientSidePosters;
+    const isInfinitePostersEmpty = isInfinitePostersView &&
+      posterTotalCount === 0 &&
+      posterBuckets?.status !== 'failed';
+    const isLoaded = !!(!error && (isInfinitePostersView || (isPopulated && items.length)) && scroller);
+    const hasNoAuthor = (view !== 'posters' || useClientSidePosters) && !totalItems;
     const showNoBooks = !error && (
-      isPagedViewEmpty ||
-      (isPopulated && !items.length && useClientSideBooks)
+      isInfinitePostersEmpty ||
+      (isPopulated && !items.length && (view !== 'posters' || useClientSidePosters))
     );
     const isFiltered = selectedFilterKey !== 'all';
-    const showFilteredEmptyState = isFiltered && (totalItems > 0 || isPagedViewEmpty);
-    const noBooksTotalItems = isPagedViewEmpty ? 0 : totalItems;
+    const showFilteredEmptyState = isFiltered && (totalItems > 0 || isInfinitePostersEmpty);
+    const noBooksTotalItems = isInfinitePostersEmpty ? 0 : totalItems;
 
     const refreshLabel = isEditorActive && selectedBookIds.length > 0 ? translate('UpdateSelected') : translate('UpdateAll');
     const searchIndexLabel = selectedFilterKey === 'all' ? translate('SearchAll') : translate('SearchFiltered');
     const searchEditorLabel = selectedBookIds.length > 0 ? translate('SearchSelected') : translate('SearchAll');
-    const listedBookCount = isPagedView ? (bookTotalCount || 0) : items.length;
-    const searchWarningCount = isEditorActive && selectedBookIds.length > 0 ? selectedBookIds.length : listedBookCount;
+    const searchWarningCount = this.getSearchIds().length;
 
     return (
       <PageContent>
-        <PageToolbar>
-          <PageToolbarSection>
+        <PageToolbar
+          controls={
             <MediaTypeToggle
               selectedMediaType={selectedMediaType}
               onMediaTypeChange={onMediaTypeChange}
             />
-
+          }
+        >
+          <PageToolbarSection>
             <PageToolbarButton
               label={refreshLabel}
               iconName={icons.REFRESH}
@@ -511,7 +491,7 @@ class BookIndex extends Component {
             <PageToolbarButton
               label={isEditorActive ? searchEditorLabel : searchIndexLabel}
               iconName={icons.SEARCH}
-              isDisabled={isSearching || !listedBookCount}
+              isDisabled={isSearching || !items.length}
               onPress={this.onSearchPress}
             />
 
@@ -549,7 +529,7 @@ class BookIndex extends Component {
 
           <PageToolbarSection
             alignContent={align.RIGHT}
-            collapseButtons={true}
+            collapseButtons={false}
           >
             {
               view === 'table' ?
@@ -708,7 +688,7 @@ class BookIndex extends Component {
           message={
             <div>
               <div>
-                {translate('MassBookSearchWarning', [searchWarningCount])}
+                {translate('SearchAuthorBooksConfirm', { count: searchWarningCount })}
               </div>
               <div>
                 {translate('ThisCannotBeCancelled')}
@@ -755,15 +735,15 @@ BookIndex.propTypes = {
   onSaveSelected: PropTypes.func.isRequired,
   onFetchBookIds: PropTypes.func.isRequired,
   selectedMediaType: PropTypes.oneOf(['audiobook', 'ebook']).isRequired,
-  bookQueryKey: PropTypes.string.isRequired,
-  bookQueryParams: PropTypes.object.isRequired,
-  bookBuckets: PropTypes.shape({
+  posterQueryKey: PropTypes.string.isRequired,
+  posterQueryParams: PropTypes.object.isRequired,
+  posterBuckets: PropTypes.shape({
     counts: PropTypes.object,
     order: PropTypes.arrayOf(PropTypes.string),
     status: PropTypes.string
   }),
-  bookTotalCount: PropTypes.number,
-  useClientSideBooks: PropTypes.bool.isRequired,
+  posterTotalCount: PropTypes.number,
+  useClientSidePosters: PropTypes.bool.isRequired,
   onMediaTypeChange: PropTypes.func.isRequired
 };
 
