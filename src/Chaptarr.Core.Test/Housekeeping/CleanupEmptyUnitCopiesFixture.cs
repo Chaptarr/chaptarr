@@ -7,6 +7,7 @@ using NLog;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Download.Pending;
 using NzbDrone.Core.Housekeeping.Housekeepers;
 using NzbDrone.Core.Queue;
 
@@ -56,6 +57,9 @@ namespace Chaptarr.Core.Test.Housekeeping
                 var loneCopy = AddBook("all-the-skills-6_copy_11111111", "hc:9999999", old);
                 var copyOfCopy = AddBook("all-the-skills-7_copy_22222222", "hc:7777777", old);
                 var copyOfCopyTwin = AddBook("all-the-skills-7_copy_22222222_copy_33333333", "hc:7777777", old);
+                var pendingCopy = AddBook("all-the-skills-5_copy_44444444", "hc:1720450", old);
+                var lateFileCopy = AddBook("all-the-skills-5_copy_55555555", "hc:1720450", old);
+                var lateFileEditionId = connection.ExecuteScalar<int>(@"SELECT ""Id"" FROM ""Editions"" WHERE ""BookId"" = @lateFileCopy", new { lateFileCopy });
 
                 var deleted = new List<int>();
                 var bookService = InterfaceProxy.Proxy<IBookService>((method, args) =>
@@ -63,6 +67,11 @@ namespace Chaptarr.Core.Test.Housekeeping
                     Assert.That(method.Name, Is.EqualTo(nameof(IBookService.DeleteBook)));
                     Assert.That(args[1], Is.EqualTo(false), "copies must be removed without deleting files");
                     deleted.Add((int)args[0]);
+
+                    // A manual import gives lateFileCopy a file while the task is running.
+                    connection.Execute(@"INSERT INTO ""BookFiles"" (""Path"", ""Size"", ""Modified"", ""DateAdded"", ""Quality"", ""MediaInfo"", ""EditionId"", ""CalibreId"", ""Part"")
+                        VALUES ('/audiobooks/late.m4b', 1, @now, @now, '{}', '{}', @lateFileEditionId, 0, 1);",
+                        new { now, lateFileEditionId });
                     return null;
                 });
                 // The release for queuedCopy is grabbed after the task first read the queue.
@@ -72,10 +81,13 @@ namespace Chaptarr.Core.Test.Housekeeping
                         ? new List<NzbDrone.Core.Queue.Queue>()
                         : new List<NzbDrone.Core.Queue.Queue> { new NzbDrone.Core.Queue.Queue { Book = new Book { Id = queuedCopy } } });
 
-                new CleanupEmptyUnitCopies(database, bookService, queueService, LogManager.GetCurrentClassLogger()).Clean();
+                var pendingReleases = InterfaceProxy.Proxy<IPendingReleaseRepository>((method, args) =>
+                    new List<PendingRelease> { new PendingRelease { AdditionalInfo = new PendingReleaseAdditionalInfo { BookIds = new List<int> { pendingCopy } } } });
+
+                new CleanupEmptyUnitCopies(database, bookService, queueService, pendingReleases, LogManager.GetCurrentClassLogger()).Clean();
 
                 Assert.That(deleted, Is.EqualTo(new[] { emptyOldCopy }));
-                Assert.That(deleted, Has.None.AnyOf(original, emptyNewCopy, copyWithFile, pinnedCopy, queuedCopy, loneCopy, copyOfCopy, copyOfCopyTwin));
+                Assert.That(deleted, Has.None.AnyOf(original, emptyNewCopy, copyWithFile, pinnedCopy, queuedCopy, loneCopy, copyOfCopy, copyOfCopyTwin, pendingCopy, lateFileCopy));
             });
         }
     }

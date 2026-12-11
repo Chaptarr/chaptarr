@@ -5,6 +5,7 @@ using Dapper;
 using NLog;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Download.Pending;
 using NzbDrone.Core.Queue;
 
 namespace NzbDrone.Core.Housekeeping.Housekeepers
@@ -19,13 +20,15 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
         private readonly IMainDatabase _database;
         private readonly IBookService _bookService;
         private readonly IQueueService _queueService;
+        private readonly IPendingReleaseRepository _pendingReleaseRepository;
         private readonly Logger _logger;
 
-        public CleanupEmptyUnitCopies(IMainDatabase database, IBookService bookService, IQueueService queueService, Logger logger)
+        public CleanupEmptyUnitCopies(IMainDatabase database, IBookService bookService, IQueueService queueService, IPendingReleaseRepository pendingReleaseRepository, Logger logger)
         {
             _database = database;
             _bookService = bookService;
             _queueService = queueService;
+            _pendingReleaseRepository = pendingReleaseRepository;
             _logger = logger;
         }
 
@@ -40,8 +43,9 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
             var removed = 0;
             foreach (var bookId in candidates)
             {
-                // Read the queue again for each copy, so a release grabbed for it while this task runs keeps it.
-                if (IsQueued(bookId))
+                // Check each copy again right before removing it: an import may have given it a file, or a
+                // release may have been grabbed or delayed for it, since the candidates were read.
+                if (IsQueued(bookId) || !GetCandidateIds(bookId).Contains(bookId))
                 {
                     continue;
                 }
@@ -58,11 +62,15 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
 
         private bool IsQueued(int bookId)
         {
-            return (_queueService.GetQueue(false) ?? new List<Queue.Queue>())
+            var downloading = (_queueService.GetQueue(false) ?? new List<Queue.Queue>())
                 .Any(item => (item.GetTargetBookIds() ?? new List<int>()).Contains(bookId));
+
+            // A delayed release keeps its target books in AdditionalInfo. Deleting the book would discard it.
+            return downloading || (_pendingReleaseRepository.All() ?? new List<PendingRelease>())
+                .Any(release => release.AdditionalInfo?.BookIds?.Contains(bookId) == true);
         }
 
-        private List<int> GetCandidateIds()
+        private List<int> GetCandidateIds(int? onlyBookId = null)
         {
             using var connection = _database.OpenConnection();
 
@@ -93,8 +101,9 @@ namespace NzbDrone.Core.Housekeeping.Housekeepers
                                  SELECT 1 FROM ""Editions"" oe
                                  JOIN ""BookFiles"" obf ON obf.""EditionId"" = oe.""Id""
                                  WHERE oe.""BookId"" = o.""Id"")))
+                " + (onlyBookId.HasValue ? @"AND b.""Id"" = @onlyBookId" : string.Empty) + @"
                 ORDER BY b.""Id""",
-                new { cutoff = DateTime.UtcNow.Subtract(MinimumAge), manualAdd = true }).ToList();
+                new { cutoff = DateTime.UtcNow.Subtract(MinimumAge), manualAdd = true, onlyBookId }).ToList();
         }
     }
 }
