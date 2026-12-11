@@ -398,6 +398,7 @@ class SignalRConnector extends Component {
       }
 
       this.props.dispatchUpdateItem({ section, ...body.resource });
+      repopulatePage('authorUpdated');
     } else if (action === 'deleted') {
       // Deleted broadcasts may be sent without a resource (informational only)
       if (!body.resource || !body.resource.id) {

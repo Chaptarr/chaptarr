@@ -4,7 +4,7 @@ import BookIndexItemConnector from 'Book/Index/BookIndexItemConnector';
 import VirtualTable from 'Components/Table/VirtualTable';
 import VirtualTableRow from 'Components/Table/VirtualTableRow';
 import { sortDirections } from 'Helpers/Props';
-import getIndexOfFirstCharacter from 'Utilities/Array/getIndexOfFirstCharacter';
+import { getBookFilingIndex } from 'Utilities/Book/getBookFilingKey';
 import BookIndexHeaderConnector from './BookIndexHeaderConnector';
 import BookIndexRow from './BookIndexRow';
 import styles from './BookIndexTable.css';
@@ -33,9 +33,9 @@ class BookIndexTable extends Component {
     // Paged lists resolve jump bar letters on the server and pass the row index in.
     if (scrollToIndex !== prevProps.scrollToIndex) {
       this.setState({ scrollIndex: scrollToIndex });
-    } else if (jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
+    } else if (!this.props.getBookAtIndex && jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
 
-      const scrollIndex = getIndexOfFirstCharacter(items, sortKey, jumpToCharacter);
+      const scrollIndex = getBookFilingIndex(items, sortKey, jumpToCharacter);
 
       if (scrollIndex != null) {
         this.setState({ scrollIndex });
@@ -180,7 +180,7 @@ BookIndexTable.propTypes = {
   isEditorActive: PropTypes.bool.isRequired,
   rowCount: PropTypes.number,
   getBookAtIndex: PropTypes.func,
-  dataVersion: PropTypes.number,
+  dataVersion: PropTypes.object,
   scrollToIndex: PropTypes.number,
   onRowsRendered: PropTypes.func
 };

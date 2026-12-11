@@ -1,5 +1,5 @@
 import { createAction } from 'redux-actions';
-import bookInfiniteScrollReducer, { initialState, MARK_BOOKS_QUERY_STALE } from 'Store/Reducers/bookInfiniteScrollReducer';
+import bookInfiniteScrollReducer, { initialState, RETAIN_BOOK_PAGES } from 'Store/Reducers/bookInfiniteScrollReducer';
 import { createThunk, handleThunks } from 'Store/thunks';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
 
@@ -11,7 +11,8 @@ export const section = 'bookInfiniteScroll';
 
 // In-flight request tracking to prevent duplicate requests
 const inflightRequests = new Map();
-const abortControllers = new Map();
+let nextRequestId = 0;
+const pendingRefreshes = new Map();
 
 //
 // Helpers
@@ -19,7 +20,6 @@ const abortControllers = new Map();
 
 export function buildQueryParams(query, extraParams = {}) {
   const params = { ...extraParams };
-  params.include = 'author';
 
   // Map frontend monitored filter to backend includeUnmonitored parameter
   if (query?.filters?.monitored === undefined) {
@@ -80,7 +80,6 @@ export const SET_BOOKS_ACTIVE_QUERY = 'books/setActiveQuery';
 export const INVALIDATE_BOOKS_QUERY = 'books/invalidateQuery';
 export const CLEAR_BOOKS_QUERIES = 'books/clearQueries';
 export const FETCH_BOOKS_INDEX_RANGE = 'books/fetchIndexRange';
-export const JUMP_TO_LETTER = 'books/jumpToLetter';
 export const ABORT_ALL_BOOK_REQUESTS = 'books/abortAllRequests';
 export const REFRESH_BOOKS_QUERY = 'books/refreshQuery';
 
@@ -100,8 +99,6 @@ export const fetchBookIds = createThunk(FETCH_BOOK_IDS_REQUEST);
 
 export const fetchBooksForIndexRange = createThunk(FETCH_BOOKS_INDEX_RANGE);
 
-export const jumpToLetter = createThunk(JUMP_TO_LETTER);
-
 export const abortAllRequests = createThunk(ABORT_ALL_BOOK_REQUESTS);
 
 export const refreshBooksQuery = createThunk(REFRESH_BOOKS_QUERY);
@@ -117,13 +114,10 @@ export const actionHandlers = handleThunks({
 
     // Check if already in flight
     if (inflightRequests.has(requestKey)) {
-      return inflightRequests.get(requestKey);
+      return inflightRequests.get(requestKey).promise;
     }
 
-    // Abort any previous request for this key
-    if (abortControllers.has(requestKey)) {
-      abortControllers.get(requestKey).abort();
-    }
+    const requestId = ++nextRequestId;
 
     const state = getState().bookInfiniteScroll;
     const query = state.queries[queryKey];
@@ -133,25 +127,21 @@ export const actionHandlers = handleThunks({
       type: FETCH_BOOK_BUCKETS_REQUEST,
       payload: {
         queryKey,
-        requestId: requestKey
+        requestId
       }
     });
 
-    const controller = new AbortController();
-    abortControllers.set(requestKey, controller);
-
-    const promise = createAjaxRequest({
+    const { request: promise, abortRequest } = createAjaxRequest({
       url: '/book/buckets',
-      data: params,
-      signal: controller.signal
-    }).request;
+      data: params
+    });
 
     promise.done((response) => {
       dispatch({
         type: FETCH_BOOK_BUCKETS_SUCCESS,
         payload: {
           queryKey,
-          requestId: requestKey,
+          requestId,
           buckets: response.buckets,
           totalCount: response.totalCount,
           cumulativeIndexes: response.cumulativeIndexes,
@@ -161,36 +151,37 @@ export const actionHandlers = handleThunks({
     });
 
     promise.fail((xhr) => {
-      if (xhr.statusText !== 'abort') {
+      if (!xhr.aborted && xhr.statusText !== 'abort') {
         dispatch({
           type: FETCH_BOOK_BUCKETS_FAILURE,
           payload: {
             queryKey,
-            requestId: requestKey,
+            requestId,
             error: xhr.responseText || 'Failed to fetch buckets'
           }
         });
       }
     });
 
+    inflightRequests.set(requestKey, { promise, abortRequest, type: 'buckets', queryKey, requestId });
     promise.always(() => {
-      inflightRequests.delete(requestKey);
-      abortControllers.delete(requestKey);
+      if (inflightRequests.get(requestKey)?.requestId === requestId) {
+        inflightRequests.delete(requestKey);
+      }
     });
-
-    inflightRequests.set(requestKey, promise);
     return promise;
   },
 
   [FETCH_BOOKS_PAGE_REQUEST]: function(getState, payload, dispatch) {
-    const { queryKey, pageIndex } = payload;
+    const { queryKey, pageIndex, retry = false } = payload;
     const state = getState().bookInfiniteScroll;
     const query = state.queries[queryKey];
     const pageSize = state.pageSize || 200;
 
     // Check if page is already loaded or loading
     const page = query?.pages?.[pageIndex];
-    if (page?.status === 'loading' || page?.status === 'succeeded') {
+    if (!query || pageIndex < 0 || (query.totalCount != null && pageIndex * pageSize >= query.totalCount) ||
+        page?.status === 'loading' || page?.status === 'succeeded' || (page?.status === 'failed' && !retry)) {
       return Promise.resolve();
     }
 
@@ -203,31 +194,24 @@ export const actionHandlers = handleThunks({
 
     // Check if already in flight
     if (inflightRequests.has(requestKey)) {
-      return inflightRequests.get(requestKey);
+      return inflightRequests.get(requestKey).promise;
     }
 
-    // Abort any previous request for this key
-    if (abortControllers.has(requestKey)) {
-      abortControllers.get(requestKey).abort();
-    }
+    const requestId = ++nextRequestId;
 
     dispatch({
       type: FETCH_BOOKS_PAGE_REQUEST,
       payload: {
         queryKey,
         pageIndex,
-        requestId: requestKey
+        requestId
       }
     });
 
-    const controller = new AbortController();
-    abortControllers.set(requestKey, controller);
-
-    const promise = createAjaxRequest({
+    const { request: promise, abortRequest } = createAjaxRequest({
       url: '/book/paged',
-      data: params,
-      signal: controller.signal
-    }).request;
+      data: params
+    });
 
     promise.done((response) => {
       // Normalize books into entities
@@ -244,7 +228,7 @@ export const actionHandlers = handleThunks({
         payload: {
           queryKey,
           pageIndex,
-          requestId: requestKey,
+          requestId,
           ids,
           entities,
           totalCount: response.totalCount,
@@ -254,132 +238,129 @@ export const actionHandlers = handleThunks({
     });
 
     promise.fail((xhr) => {
-      if (xhr.statusText !== 'abort') {
+      if (!xhr.aborted && xhr.statusText !== 'abort') {
         dispatch({
           type: FETCH_BOOKS_PAGE_FAILURE,
           payload: {
             queryKey,
             pageIndex,
-            requestId: requestKey,
+            requestId,
             error: xhr.responseText || 'Failed to fetch page'
           }
         });
       }
     });
 
+    inflightRequests.set(requestKey, { promise, abortRequest, type: 'page', queryKey, requestId, pageIndex });
     promise.always(() => {
-      inflightRequests.delete(requestKey);
-      abortControllers.delete(requestKey);
+      if (inflightRequests.get(requestKey)?.requestId === requestId) {
+        inflightRequests.delete(requestKey);
+      }
     });
-
-    inflightRequests.set(requestKey, promise);
     return promise;
   },
 
   [FETCH_BOOK_IDS_REQUEST]: function(getState, payload, dispatch) {
-    const { queryKey, queryParams } = payload;
+    const { queryKey, queryParams, extraParams = {} } = payload;
     const state = getState().bookInfiniteScroll;
     const query = state.queries[queryKey] || queryParams;
-    const params = buildQueryParams(query);
-
-    return createAjaxRequest({
-      url: '/book/ids',
-      data: params
-    }).request.then((response) => response);
+    const params = buildQueryParams(query, extraParams);
+    const requestId = ++nextRequestId;
+    const requestKey = `ids:${queryKey}:${requestId}`;
+    const { request: promise, abortRequest } = createAjaxRequest({ url: '/book/ids', data: params });
+    inflightRequests.set(requestKey, { promise, abortRequest, type: 'ids', queryKey, requestId });
+    promise.always(() => inflightRequests.delete(requestKey));
+    return promise;
   },
 
   [FETCH_BOOKS_INDEX_RANGE]: function(getState, payload, dispatch) {
-    const { queryKey, startIndex, stopIndex } = payload;
+    const { queryKey, startIndex, stopIndex, retry = false } = payload;
     const state = getState().bookInfiniteScroll;
     const pageSize = state.pageSize || 200;
 
     const startPage = Math.floor(startIndex / pageSize);
     const endPage = Math.floor(stopIndex / pageSize);
 
+    const query = state.queries[queryKey];
+    if (!query || startIndex < 0 || stopIndex < startIndex) {
+      return Promise.resolve();
+    }
+    // Retain the viewport and one previously loaded page on either side for reverse scrolling.
+    const firstPage = startPage - 1;
+    const lastPage = endPage + 1;
+    if (Object.keys(query.pages).some((index) => index < firstPage || index > lastPage)) {
+      for (const [key, entry] of inflightRequests) {
+        if (entry.type === 'page' && entry.queryKey === queryKey && (entry.pageIndex < firstPage || entry.pageIndex > lastPage)) {
+          inflightRequests.delete(key);
+          entry.abortRequest();
+        }
+      }
+      dispatch({ type: RETAIN_BOOK_PAGES, payload: { queryKey, firstPage, lastPage } });
+    }
+
+    const pendingRefresh = pendingRefreshes.get(queryKey);
+    if (pendingRefresh && startIndex >= 0 && stopIndex >= startIndex) {
+      Object.assign(pendingRefresh, { startIndex, stopIndex });
+    }
     const promises = [];
 
     for (let pageIndex = startPage; pageIndex <= endPage; pageIndex++) {
-      promises.push(dispatch(fetchBooksPage({ queryKey, pageIndex })));
+      promises.push(dispatch(fetchBooksPage({ queryKey, pageIndex, retry })));
     }
 
-    return Promise.all(promises);
+    return Promise.allSettled(promises);
   },
 
-  [JUMP_TO_LETTER]: function(getState, payload, dispatch) {
-    const { queryKey, letter } = payload;
-    const state = getState().bookInfiniteScroll;
-    const query = state.queries[queryKey];
-
-    if (!query?.buckets || query.buckets.status !== 'succeeded') {
-      // Need to fetch buckets first
-      return dispatch(fetchBookBuckets({ queryKey }))
-        .then(() => {
-          const updatedQuery = getState().bookInfiniteScroll.queries[queryKey];
-          const targetIndex = updatedQuery?.buckets?.cumulativeIndexes?.[letter] || 0;
-
-          // Prefetch pages around the target index
-          const pageSize = state.pageSize || 200;
-          const targetPage = Math.floor(targetIndex / pageSize);
-
-          return dispatch(fetchBooksPage({ queryKey, pageIndex: targetPage }))
-            .then(() => ({ targetIndex }));
-        });
+  [REFRESH_BOOKS_QUERY]: function(getState, { queryKey, startIndex, stopIndex }, dispatch) {
+    const previous = pendingRefreshes.get(queryKey);
+    if (previous) {
+      previous.startIndex = startIndex;
+      previous.stopIndex = stopIndex;
+      return;
     }
 
-    const targetIndex = query.buckets.cumulativeIndexes[letter] || 0;
-    const pageSize = state.pageSize || 200;
-    const targetPage = Math.floor(targetIndex / pageSize);
+    // A burst of imports must let the current viewport finish. A scope change
+    // invalidates this refresh even when the user returns to the same query.
+    const range = { startIndex, stopIndex };
+    pendingRefreshes.set(queryKey, range);
+    const underway = Array.from(inflightRequests.values())
+      .filter((entry) => entry.queryKey === queryKey && entry.type !== 'ids')
+      .map((entry) => entry.promise);
 
-    // Prefetch the target page if not already loaded
-    return dispatch(fetchBooksPage({ queryKey, pageIndex: targetPage }))
-      .then(() => ({ targetIndex }));
-  },
-
-  // Re-fetch the visible range and the bucket counts after books changed elsewhere.
-  [REFRESH_BOOKS_QUERY]: function(getState, payload, dispatch) {
-    const { queryKey, startIndex, stopIndex } = payload;
-    const pageSize = getState().bookInfiniteScroll.pageSize || 200;
-    const keepPageIndexes = [];
-
-    for (let pageIndex = Math.floor(startIndex / pageSize); pageIndex <= Math.floor(stopIndex / pageSize); pageIndex++) {
-      keepPageIndexes.push(pageIndex);
-    }
-
-    dispatch({
-      type: MARK_BOOKS_QUERY_STALE,
-      payload: { queryKey, keepPageIndexes }
+    Promise.allSettled(underway).then(() => {
+      if (pendingRefreshes.get(queryKey) !== range) {
+        return;
+      }
+      pendingRefreshes.delete(queryKey);
+      const { pageSize } = getState().bookInfiniteScroll;
+      dispatch(abortAllRequests({ queryKey, keepIds: true }));
+      dispatch({ type: RETAIN_BOOK_PAGES, payload: {
+        queryKey,
+        firstPage: Math.floor(range.startIndex / pageSize),
+        lastPage: Math.floor(range.stopIndex / pageSize),
+        refresh: true
+      } });
+      dispatch(fetchBookBuckets({ queryKey }));
+      dispatch(fetchBooksForIndexRange({ queryKey, ...range }));
     });
-
-    dispatch(fetchBookBuckets({ queryKey }));
-
-    return dispatch(fetchBooksForIndexRange({ queryKey, startIndex, stopIndex }));
   },
 
   [ABORT_ALL_BOOK_REQUESTS]: function(getState, payload, dispatch) {
-    // Collect affected request keys before aborting
-    const affectedRequests = [];
-    inflightRequests.forEach((promise, requestKey) => {
-      const [type, queryKey, pageIndex] = requestKey.split(':');
-      affectedRequests.push({
-        type: type === 'buckets' ? 'buckets' : 'page',
-        queryKey,
-        pageIndex: pageIndex ? parseInt(pageIndex) : null,
-        requestId: requestKey
-      });
-    });
-
-    // Abort all controllers and clear tracking
-    abortControllers.forEach((controller) => controller.abort());
-    abortControllers.clear();
-    inflightRequests.clear();
-
-    // Single dispatch to reset all affected loading states
-    if (affectedRequests.length > 0) {
-      dispatch({
-        type: ABORT_ALL_BOOK_REQUESTS,
-        payload: { affectedRequests }
-      });
+    if (payload?.queryKey) {
+      pendingRefreshes.delete(payload.queryKey);
+    } else {
+      pendingRefreshes.clear();
     }
+    const affectedRequests = [];
+    for (const [requestKey, entry] of inflightRequests) {
+      const keep = payload?.keepIds && entry.type === 'ids';
+      if (!keep && (!payload?.queryKey || entry.queryKey === payload.queryKey)) {
+        inflightRequests.delete(requestKey);
+        affectedRequests.push(entry);
+      }
+    }
+    dispatch({ type: ABORT_ALL_BOOK_REQUESTS, payload: { affectedRequests } });
+    affectedRequests.forEach(({ abortRequest }) => abortRequest());
   }
 });
 

@@ -970,7 +970,7 @@ namespace NzbDrone.Core.Datastore
             }
         }
 
-        protected List<TModel> GetPagedRecords(SqlBuilder builder, PagingSpec<TModel> pagingSpec, Func<SqlBuilder, IEnumerable<TModel>> queryFunc)
+        protected List<TModel> GetPagedRecords(SqlBuilder builder, PagingSpec<TModel> pagingSpec, Func<SqlBuilder, IEnumerable<TModel>> queryFunc, string sortExpression = null, bool tieBreakById = false)
         {
             AddFilters(builder, pagingSpec);
 
@@ -998,7 +998,10 @@ namespace NzbDrone.Core.Datastore
 
             var sortDirection = pagingSpec.SortDirection == SortDirection.Descending ? "DESC" : "ASC";
             var pagingOffset = Math.Max(pagingSpec.Page - 1, 0) * pagingSpec.PageSize;
-            builder.OrderBy($"\"{sortKey.Table ?? _table}\".\"{sortKey.Column}\" {sortDirection} LIMIT {pagingSpec.PageSize} OFFSET {pagingOffset}");
+            var sortColumn = sortExpression ?? $"\"{sortKey.Table ?? _table}\".\"{sortKey.Column}\"";
+            var idColumn = $"\"{_table}\".\"{_keyProperty.Name}\"";
+            var tieBreak = (tieBreakById || sortExpression != null) && sortColumn != idColumn ? $", {idColumn} ASC" : string.Empty;
+            builder.OrderBy($"{sortColumn} {sortDirection}{tieBreak} LIMIT {pagingSpec.PageSize} OFFSET {pagingOffset}");
 
             return queryFunc(builder).ToList();
         }

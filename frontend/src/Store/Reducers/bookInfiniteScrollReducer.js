@@ -17,7 +17,7 @@ export const SET_BOOKS_ACTIVE_QUERY = 'books/setActiveQuery';
 export const INVALIDATE_BOOKS_QUERY = 'books/invalidateQuery';
 export const CLEAR_BOOKS_QUERIES = 'books/clearQueries';
 export const ABORT_ALL_BOOK_REQUESTS = 'books/abortAllRequests';
-export const MARK_BOOKS_QUERY_STALE = 'books/markQueryStale';
+export const RETAIN_BOOK_PAGES = 'books/retainPages';
 
 //
 // Initial State
@@ -40,7 +40,7 @@ export const initialState = {
 function createEmptyQuery(pageSize, queryParams = {}) {
   return {
     version: 0,
-    lastAccessedAt: Date.now(),
+    membershipRevision: 0,
     totalCount: null,
     footerStatistics: null,
     pageSize,
@@ -86,48 +86,14 @@ function shouldProcessResponse(state, queryKey, requestId, pageIndex = null) {
   return query.buckets.requestId === requestId;
 }
 
-function cleanupOldQueries(state, maxQueries = 5, maxAge = 30 * 60 * 1000) {
-  const now = Date.now();
-  const queries = Object.entries(state.queries);
-  
-  // First, remove queries older than maxAge
-  const activeQueries = queries.filter(([key, query]) => {
-    return (now - query.lastAccessedAt) < maxAge;
-  });
-  
-  // If still too many, keep only the most recent
-  if (activeQueries.length > maxQueries) {
-    activeQueries.sort((a, b) => b[1].lastAccessedAt - a[1].lastAccessedAt);
-    const keepQueries = activeQueries.slice(0, maxQueries);
-    
-    const newQueries = {};
-    keepQueries.forEach(([key, query]) => {
-      newQueries[key] = query;
-    });
-    
-    return {
-      ...state,
-      queries: newQueries,
-      // Clear activeQueryKey if its query was removed
-      activeQueryKey: newQueries[state.activeQueryKey] ? state.activeQueryKey : null
-    };
-  }
-  
-  // Convert back to object if we only did age filtering
-  if (activeQueries.length !== queries.length) {
-    const newQueries = {};
-    activeQueries.forEach(([key, query]) => {
-      newQueries[key] = query;
-    });
-    
-    return {
-      ...state,
-      queries: newQueries,
-      activeQueryKey: newQueries[state.activeQueryKey] ? state.activeQueryKey : null
-    };
-  }
-  
-  return state;
+function entitiesForPages(pages, entities) {
+  const retained = {};
+  Object.values(pages).forEach(({ ids }) => ids.forEach((id) => {
+    if (entities[id]) {
+      retained[id] = entities[id];
+    }
+  }));
+  return retained;
 }
 
 //
@@ -148,7 +114,6 @@ const actionHandlers = {
         ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           buckets: {
             ...query.buckets,
             status: 'loading',
@@ -168,22 +133,14 @@ const actionHandlers = {
     }
     
     const query = state.queries[queryKey];
-    const bucketOrder = Object.keys(buckets).sort((a, b) => {
-      // Special ordering: #, 0-9, A-Z
-      if (a === '#') return -1;
-      if (b === '#') return 1;
-      if (a === '0-9' && b !== '#') return -1;
-      if (b === '0-9' && a !== '#') return 1;
-      return a.localeCompare(b);
-    });
-    
+    const bucketOrder = Object.keys(buckets).sort((a, b) => cumulativeIndexes[a] - cumulativeIndexes[b]);
+
     return {
       ...state,
       queries: {
         ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           totalCount: totalCount === undefined ? query.totalCount : totalCount,
           footerStatistics: footerStatistics === undefined ? query.footerStatistics : footerStatistics,
           buckets: {
@@ -215,7 +172,6 @@ const actionHandlers = {
         ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           buckets: {
             ...query.buckets,
             status: 'failed',
@@ -244,7 +200,6 @@ const actionHandlers = {
         ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           pages: {
             ...query.pages,
             [pageIndex]: {
@@ -265,7 +220,7 @@ const actionHandlers = {
   },
   
   [FETCH_BOOKS_PAGE_SUCCESS]: (state, { payload }) => {
-    const { queryKey, pageIndex, requestId, ids, entities, totalCount, offset } = payload;
+    const { queryKey, pageIndex, requestId, ids, entities, totalCount } = payload;
     
     if (!shouldProcessResponse(state, queryKey, requestId, pageIndex)) {
       return state;
@@ -292,29 +247,25 @@ const actionHandlers = {
     // Remove duplicates within the page
     const uniqueIds = [...new Set(ids)];
     
-    // Clean up old queries before updating
-    const cleanedState = cleanupOldQueries(state);
+    const pages = {
+      ...query.pages,
+      [pageIndex]: {
+        status: 'succeeded',
+        ids: uniqueIds,
+        error: null,
+        requestId
+      }
+    };
     
     return {
-      ...cleanedState,
-      entities: newEntities,
+      ...state,
+      entities: query.pages[pageIndex]?.ids.length ? entitiesForPages(pages, newEntities) : newEntities,
       queries: {
-        ...cleanedState.queries,
+        ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           totalCount: totalCount === undefined ? query.totalCount : totalCount,
-          pages: {
-            ...query.pages,
-            [pageIndex]: {
-              status: 'succeeded',
-              ids: uniqueIds,
-              error: null,
-              requestId,
-              requestedAt: query.pages[pageIndex]?.requestedAt,
-              receivedAt: Date.now()
-            }
-          }
+          pages
         }
       }
     };
@@ -336,7 +287,6 @@ const actionHandlers = {
         ...state.queries,
         [queryKey]: {
           ...query,
-          lastAccessedAt: Date.now(),
           pages: {
             ...query.pages,
             [pageIndex]: {
@@ -367,7 +317,7 @@ const actionHandlers = {
       };
     }
     
-    // Update existing query with new parameters and lastAccessedAt
+    // Update existing query with new parameters
     const existingQuery = state.queries[queryKey];
     return {
       ...state,
@@ -375,7 +325,6 @@ const actionHandlers = {
         ...state.queries,
         [queryKey]: {
           ...existingQuery,
-          lastAccessedAt: Date.now(),
           sortKey: queryParams?.sortKey || existingQuery.sortKey,
           sortDirection: queryParams?.sortDirection || existingQuery.sortDirection,
           filters: queryParams?.filters || existingQuery.filters
@@ -427,7 +376,7 @@ const actionHandlers = {
   // section. Mirror edits into loaded entities so rows update now, and record the change so
   // paged views re-fetch for filter, sort and delete changes.
   [UPDATE_ITEM]: (state, { payload }) => {
-    if (payload.section !== 'books') {
+    if (!state.activeQueryKey || payload.section !== 'books') {
       return state;
     }
 
@@ -450,7 +399,7 @@ const actionHandlers = {
   },
 
   [REMOVE_ITEM]: (state, { payload }) => {
-    if (payload.section !== 'books') {
+    if (!state.activeQueryKey || payload.section !== 'books') {
       return state;
     }
 
@@ -460,42 +409,33 @@ const actionHandlers = {
     };
   },
 
-  // Keep the pages on screen, marked stale so they reload in place, and drop the rest so they
-  // reload when scrolled to.
-  [MARK_BOOKS_QUERY_STALE]: (state, { payload }) => {
-    const { queryKey, keepPageIndexes } = payload;
+  [RETAIN_BOOK_PAGES]: (state, { payload }) => {
+    const { queryKey, firstPage, lastPage, refresh } = payload;
     const query = state.queries[queryKey];
-
     if (!query) {
       return state;
     }
 
     const pages = {};
     const latestRequests = {};
-
-    keepPageIndexes.forEach((pageIndex) => {
-      const page = query.pages[pageIndex];
-
-      if (!page) {
-        return;
+    Object.entries(query.pages).forEach(([index, page]) => {
+      if (index >= firstPage && index <= lastPage) {
+        pages[index] = refresh ? { ...page, status: 'stale' } : page;
+        latestRequests[index] = query.latestRequests[index];
       }
-
-      pages[pageIndex] = page.status === 'loading' ? page : { ...page, status: 'stale' };
-      latestRequests[pageIndex] = query.latestRequests[pageIndex];
     });
 
     return {
       ...state,
+      entities: entitiesForPages(pages, state.entities),
       queries: {
         ...state.queries,
         [queryKey]: {
           ...query,
           pages,
           latestRequests,
-          buckets: {
-            ...query.buckets,
-            status: 'idle'
-          }
+          membershipRevision: (query.membershipRevision || 0) + (refresh ? 1 : 0),
+          buckets: refresh ? { ...query.buckets, status: 'idle' } : query.buckets
         }
       }
     };
@@ -565,66 +505,3 @@ const actionHandlers = {
 //
 
 export default handleActions(actionHandlers, initialState);
-
-//
-// Selectors
-//
-
-export const selectBookEntities = (state) => state.bookInfiniteScroll.entities;
-
-export const selectActiveQuery = (state) => {
-  const { activeQueryKey, queries } = state.bookInfiniteScroll;
-  return activeQueryKey ? queries[activeQueryKey] : null;
-};
-
-export const selectQueryBooks = (state, queryKey) => {
-  const query = state.bookInfiniteScroll.queries[queryKey];
-  if (!query) {
-    return [];
-  }
-  
-  const allIds = [];
-  const seenIds = new Set();
-  
-  // Get page indexes in order
-  const pageIndexes = Object.keys(query.pages)
-    .map(Number)
-    .sort((a, b) => a - b);
-  
-  // Flatten IDs, deduplicating across pages
-  pageIndexes.forEach(index => {
-    const page = query.pages[index];
-    if (page.status === 'succeeded' && page.ids) {
-      page.ids.forEach(id => {
-        if (!seenIds.has(id)) {
-          seenIds.add(id);
-          allIds.push(id);
-        }
-      });
-    }
-  });
-  
-  // Map to actual book entities
-  return allIds.map(id => state.bookInfiniteScroll.entities[id]).filter(Boolean);
-};
-
-export const selectQueryBuckets = (state, queryKey) => {
-  const query = state.bookInfiniteScroll.queries[queryKey];
-  return query?.buckets || null;
-};
-
-export const selectQueryHasMore = (state, queryKey) => {
-  const query = state.bookInfiniteScroll.queries[queryKey];
-  if (!query || query.totalCount === null) {
-    return true; // Assume more until we know
-  }
-  
-  const loadedCount = selectQueryBooks(state, queryKey).length;
-  return loadedCount < query.totalCount;
-};
-
-export const selectPageStatus = (state, queryKey, pageIndex) => {
-  const query = state.bookInfiniteScroll.queries[queryKey];
-  const page = query?.pages?.[pageIndex];
-  return page?.status || 'idle';
-};

@@ -102,27 +102,11 @@ namespace Chaptarr.Core.Test.Datastore
             });
         }
 
-        // Historical migration fixtures use the historical columns, not today's INSERT shape.
-        private static T InsertLegacy<T>(IMainDatabase db, T model) where T : ModelBase
-        {
-            using var connection = db.OpenConnection();
-            var table = TableMapping.Mapper.TableNameMapping(typeof(T));
-            var excluded = TableMapping.Mapper.ExcludeProperties(typeof(T)).Select(property => property.Name).ToHashSet();
-            string[] columns;
-            using (var reader = connection.ExecuteReader($"SELECT * FROM \"{table}\" WHERE 1 = 0"))
-                columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName)
-                    .Where(name => name != "Id" && !excluded.Contains(name) && typeof(T).GetProperty(name) != null).ToArray();
-            var parameters = new DynamicParameters();
-            foreach (var name in columns) parameters.Add(name, typeof(T).GetProperty(name).GetValue(model));
-            model.Id = connection.ExecuteScalar<int>($"INSERT INTO \"{table}\" ({string.Join(",", columns.Select(name => $"\"{name}\""))}) VALUES ({string.Join(",", columns.Select(name => $"@{name}"))}) RETURNING \"Id\"", parameters);
-            return model;
-        }
-
         private static Book AddLegacyBook(IMainDatabase db, BookMediaType mediaType = BookMediaType.Audiobook, bool anyEditionOk = true)
         {
-            var author = InsertLegacy(db, new Author { Name = "Test Author", CleanName = "testauthor", SortName = "testauthor",
+            var author = DualDatabaseFixture.InsertLegacy(db, new Author { Name = "Test Author", CleanName = "testauthor", SortName = "testauthor",
                 TitleSlug = Guid.NewGuid().ToString(), Path = "/fixture/author", Added = DateTime.UtcNow });
-            return InsertLegacy(db, new Book { Title = "Test Book", CleanTitle = "testbook", TitleSlug = Guid.NewGuid().ToString(),
+            return DualDatabaseFixture.InsertLegacy(db, new Book { Title = "Test Book", CleanTitle = "testbook", TitleSlug = Guid.NewGuid().ToString(),
                 AuthorId = author.Id, MediaType = mediaType, AnyEditionOk = anyEditionOk, Added = DateTime.UtcNow });
         }
 
@@ -130,7 +114,7 @@ namespace Chaptarr.Core.Test.Datastore
         {
             private readonly IMainDatabase _legacyDatabase;
             public LegacyEditions(IMainDatabase db) : base(db, Events) { _legacyDatabase = db; }
-            public override Edition Insert(Edition edition) => InsertLegacy(_legacyDatabase, edition);
+            public override Edition Insert(Edition edition) => DualDatabaseFixture.InsertLegacy(_legacyDatabase, edition);
             public override Edition Update(Edition edition)
             {
                 using var connection = _database.OpenConnection();
@@ -317,7 +301,7 @@ namespace Chaptarr.Core.Test.Datastore
                     var second = editions.Insert(NewEdition(book, scenario != 6, format: scenario == 4 ? 3 : 2, votes: scenario is 6 or 7 ? 100000 : 10, manual: scenario == 1));
                     if (scenario is 0 or 6)
                     {
-                        InsertLegacy(db, new BookFile
+                        DualDatabaseFixture.InsertLegacy(db, new BookFile
                         {
                             EditionId = second.Id, Path = $"/fixture/{book.Id}/book.m4b", Size = 1,
                             DateAdded = DateTime.UtcNow, Modified = DateTime.UtcNow,

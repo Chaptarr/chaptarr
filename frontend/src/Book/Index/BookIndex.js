@@ -1,4 +1,3 @@
-import _ from 'lodash';
 import PropTypes from 'prop-types';
 import React, { Component } from 'react';
 import MediaTypeToggle from 'Author/Details/MediaTypeToggle';
@@ -16,11 +15,11 @@ import PageToolbarSeparator from 'Components/Page/Toolbar/PageToolbarSeparator';
 import TableOptionsModalWrapper from 'Components/Table/TableOptions/TableOptionsModalWrapper';
 import { align, icons, kinds, sortDirections } from 'Helpers/Props';
 import { shouldConfirmSearch } from 'Utilities/Author/getAuthorStatisticsForMediaType';
+import { getBookFilingBucket } from 'Utilities/Book/getBookFilingKey';
 import getErrorMessage from 'Utilities/Object/getErrorMessage';
 import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import translate from 'Utilities/String/translate';
 import getSelectedIds from 'Utilities/Table/getSelectedIds';
-import selectAll from 'Utilities/Table/selectAll';
 import toggleSelected from 'Utilities/Table/toggleSelected';
 import BookIndexFooterConnector from './BookIndexFooterConnector';
 import BookIndexFilterMenu from './Menus/BookIndexFilterMenu';
@@ -29,22 +28,26 @@ import BookIndexViewMenu from './Menus/BookIndexViewMenu';
 import BookIndexOverviewsConnector from './Overview/BookIndexOverviewsConnector';
 import BookIndexOverviewOptionsModal from './Overview/Options/BookIndexOverviewOptionsModal';
 import BookIndexPostersConnector from './Posters/BookIndexPostersConnector';
-import BookIndexPostersInfiniteConnector from './Posters/BookIndexPostersInfiniteConnector';
 import BookIndexPosterOptionsModal from './Posters/Options/BookIndexPosterOptionsModal';
 import BookIndexTableConnector from './Table/BookIndexTableConnector';
 import BookIndexTableOptionsConnector from './Table/BookIndexTableOptionsConnector';
+import withInfiniteBooks from './withInfiniteBooks';
 import styles from './BookIndex.css';
 
-function getViewComponent(view, useClientSidePosters) {
+const PagedTable = withInfiniteBooks(BookIndexTableConnector);
+const PagedOverviews = withInfiniteBooks(BookIndexOverviewsConnector);
+const PagedPosters = withInfiniteBooks(BookIndexPostersConnector);
+
+function getViewComponent(view, useClientSideBooks) {
   if (view === 'posters') {
-    return useClientSidePosters ? BookIndexPostersConnector : BookIndexPostersInfiniteConnector;
+    return useClientSideBooks ? BookIndexPostersConnector : PagedPosters;
   }
 
   if (view === 'overview') {
-    return BookIndexOverviewsConnector;
+    return useClientSideBooks ? BookIndexOverviewsConnector : PagedOverviews;
   }
 
-  return BookIndexTableConnector;
+  return useClientSideBooks ? BookIndexTableConnector : PagedTable;
 }
 
 class BookIndex extends Component {
@@ -55,6 +58,10 @@ class BookIndex extends Component {
   constructor(props, context) {
     super(props, context);
 
+    this.searchRequest = 0;
+    this.selectionRequest = 0;
+    this.pendingSelectionChanges = [];
+
     this.state = {
       scroller: null,
       jumpBarItems: { order: [] },
@@ -62,6 +69,9 @@ class BookIndex extends Component {
       isPosterOptionsModalOpen: false,
       isOverviewOptionsModalOpen: false,
       isConfirmSearchModalOpen: false,
+      pendingSearch: null,
+      isFetchingSearchIds: false,
+      searchError: null,
       isEditorActive: false,
       isSelectingAll: false,
       allSelected: false,
@@ -84,11 +94,11 @@ class BookIndex extends Component {
       view,
       selectedFilterKey,
       selectedMediaType,
-      posterBuckets
+      bookBuckets
     } = this.props;
 
     const itemsChanged = hasDifferentItemsOrOrder(prevProps.items, items);
-    const bucketsChanged = prevProps.posterBuckets !== posterBuckets;
+    const bucketsChanged = prevProps.bookBuckets !== bookBuckets;
 
     const sortChanged = sortKey !== prevProps.sortKey || sortDirection !== prevProps.sortDirection;
     const viewChanged = view !== prevProps.view;
@@ -96,24 +106,39 @@ class BookIndex extends Component {
       selectedFilterKey !== prevProps.selectedFilterKey ||
       selectedMediaType !== prevProps.selectedMediaType;
 
-    // Jump bar in infinite posters view is driven by server-provided buckets.
+    // Paged views use the server buckets for the entire filtered collection.
     // Avoid re-building it on every infinite scroll page load (itemsChanged).
     if (sortChanged ||
         viewChanged ||
-        (view === 'posters' ? bucketsChanged : itemsChanged)) {
+        (this.props.useClientSideBooks ? itemsChanged : bucketsChanged)) {
       this.setJumpBarItems();
+    }
+
+    if (selectionScopeChanged || sortChanged) {
+      this.searchRequest++;
+      this.selectionRequest++;
+      this.pendingSelectionChanges = [];
+      this.setState({ pendingSearch: null, isConfirmSearchModalOpen: false, isFetchingSearchIds: false, isSelectingAll: false, searchError: null });
     }
 
     // Selection state must reflect the loaded items, especially during infinite scroll.
     if (selectionScopeChanged) {
       this.setSelectedState(true);
-    } else if (sortChanged || itemsChanged) {
+    } else if (!sortChanged && this.state.isEditorActive && !this.props.useClientSideBooks &&
+               this.props.bookMembershipRevision > (prevProps.bookMembershipRevision || 0)) {
+      this.revalidateSelection();
+    } else if ((this.props.useClientSideBooks && (sortChanged || itemsChanged)) || prevProps.bookTotalCount !== this.props.bookTotalCount) {
       this.setSelectedState();
     }
 
     if (this.state.jumpToCharacter != null) {
       this.setState({ jumpToCharacter: null });
     }
+  }
+
+  componentWillUnmount() {
+    this.searchRequest++;
+    this.selectionRequest++;
   }
 
   //
@@ -127,55 +152,112 @@ class BookIndex extends Component {
     if (this.state.allUnselected) {
       return [];
     }
-    return getSelectedIds(this.state.selectedState);
+    if (this.selectedMap !== this.state.selectedState) {
+      this.selectedMap = this.state.selectedState;
+      this.selectedIds = getSelectedIds(this.selectedMap);
+    }
+    return this.selectedIds;
   };
 
   setSelectedState(reset = false) {
-    const {
-      items,
-      view
-    } = this.props;
-
-    const {
-      selectedState,
-      allSelected
-    } = this.state;
-
-    const newSelectedState = view === 'posters' && !reset ? { ...selectedState } : {};
-
-    items.forEach((book) => {
-      const isItemSelected = reset ? undefined : selectedState[book.id];
-
-      if (isItemSelected == null) {
-        newSelectedState[book.id] = !reset && allSelected;
-      } else {
-        newSelectedState[book.id] = isItemSelected;
+    const { items, useClientSideBooks, bookTotalCount } = this.props;
+    this.setState((state) => {
+      const next = reset ? {} : { ...state.selectedState };
+      if (useClientSideBooks) {
+        const visible = new Set(items.map((book) => book.id));
+        Object.keys(next).forEach((id) => {
+          if (!visible.has(Number(id))) {
+            delete next[id];
+          }
+        });
       }
+      const count = getSelectedIds(next).length;
+      const total = useClientSideBooks ? items.length : bookTotalCount;
+      return {
+        selectedState: next,
+        allSelected: count > 0 && count === total,
+        allUnselected: !count,
+        lastToggled: reset ? null : state.lastToggled
+      };
     });
+  }
 
-    const selectedCount = getSelectedIds(newSelectedState).length;
-    const newStateCount = Object.keys(newSelectedState).length;
-    let isAllSelected = false;
-    let isAllUnselected = false;
-
-    if (selectedCount === 0) {
-      isAllUnselected = true;
-    } else if (selectedCount === newStateCount) {
-      isAllSelected = true;
+  async revalidateSelection() {
+    if (this.validatingSelection === this.selectionRequest) {
+      // Imports can deliver another revision while an ID request is in flight. Keep one
+      // reconciliation at a time and preserve clicks while refreshing its membership.
+      this.selectionNeedsRevalidation = true;
+      return;
     }
 
-    this.setState({ selectedState: newSelectedState, allSelected: isAllSelected, allUnselected: isAllUnselected });
+    const request = ++this.selectionRequest;
+    if (!this.getSelectedIds().length && !this.pendingSelectionChanges.length) {
+      this.setState({ isSelectingAll: false });
+      return;
+    }
+
+    const { bookQueryKey, bookQueryParams, onFetchBookIds } = this.props;
+    this.validatingSelection = request;
+    this.setState({ isSelectingAll: true });
+    try {
+      let ids = [];
+      do {
+        this.selectionNeedsRevalidation = false;
+        const needsOrder = this.pendingSelectionChanges.some((change) => change.shiftKey);
+        ids = await onFetchBookIds(bookQueryKey, bookQueryParams, needsOrder ? { ordered: true } : undefined);
+        if (request !== this.selectionRequest) {
+          return;
+        }
+
+        // Ordinary membership reconciliation does not need a catalog sort. Only an actual
+        // queued Shift-click needs the complete ordered ID list.
+        if (!needsOrder && !this.selectionNeedsRevalidation && this.pendingSelectionChanges.some((change) => change.shiftKey)) {
+          ids = await onFetchBookIds(bookQueryKey, bookQueryParams, { ordered: true });
+          if (request !== this.selectionRequest) {
+            return;
+          }
+        }
+      } while (this.selectionNeedsRevalidation);
+
+      this.validatingSelection = null;
+      const changes = this.pendingSelectionChanges;
+      this.pendingSelectionChanges = [];
+      const membership = new Set(ids);
+      const range = changes.some((change) => change.shiftKey) ? ids.map((id) => ({ id })) : [];
+      this.setState((state) => {
+        let next = {
+          selectedState: Object.fromEntries(ids.filter((id) => state.selectedState[id]).map((id) => [id, true])),
+          lastToggled: membership.has(state.lastToggled) ? state.lastToggled : null
+        };
+        for (const change of changes) {
+          if (change.all) {
+            const select = getSelectedIds(next.selectedState).length !== ids.length;
+            next = { selectedState: select ? Object.fromEntries(ids.map((id) => [id, true])) : {}, lastToggled: null };
+          } else if (membership.has(change.id)) {
+            // Queued controls still display the old selection. Replay click intent rather
+            // than stale checkbox values so two clicks really toggle twice.
+            next = toggleSelected(next, range, change.id, !next.selectedState[change.id], change.shiftKey);
+          }
+        }
+        const count = getSelectedIds(next.selectedState).length;
+        return { ...next, allSelected: count > 0 && count === ids.length, allUnselected: !count, isSelectingAll: false };
+      });
+    } catch (error) {
+      if (request === this.selectionRequest) {
+        this.validatingSelection = null;
+        this.pendingSelectionChanges = [];
+        this.setState({ selectedState: {}, allSelected: false, allUnselected: true, lastToggled: null, isSelectingAll: false, searchError: error });
+      }
+    }
   }
 
   setJumpBarItems() {
     const {
       items,
       sortKey,
-      sortDirection,
       isPopulated,
-      view,
-      posterBuckets,
-      useClientSidePosters
+      bookBuckets,
+      useClientSideBooks
     } = this.props;
 
     const isSortableForJumpBar = sortKey === 'title' || sortKey === 'authorTitle' || sortKey === 'cleanTitle';
@@ -186,20 +268,18 @@ class BookIndex extends Component {
       return;
     }
 
-    // Infinite scroll posters view: use bucket counts from the server so jump bar covers the full dataset.
-    if (view === 'posters' && !useClientSidePosters) {
-      if (!posterBuckets || posterBuckets.status !== 'succeeded' || !posterBuckets.order?.length) {
+    // Count all filtered books, including pages outside the current viewport.
+    if (!useClientSideBooks) {
+      if (!bookBuckets || bookBuckets.status !== 'succeeded' || !bookBuckets.order?.length) {
         this.setState({ jumpBarItems: { order: [] } });
         return;
       }
 
-      const order = sortDirection === sortDirections.DESCENDING ?
-        [...posterBuckets.order].reverse() :
-        posterBuckets.order;
+      const order = bookBuckets.order;
 
       this.setState({
         jumpBarItems: {
-          characters: posterBuckets.counts,
+          characters: bookBuckets.counts,
           order
         }
       });
@@ -211,31 +291,15 @@ class BookIndex extends Component {
       return;
     }
 
-    const characters = _.reduce(items, (acc, item) => {
-      const value = typeof item[sortKey] === 'string' ? item[sortKey] : '';
-      if (!value) {
-        return acc;
+    const characters = {};
+    const order = [];
+    for (const item of items) {
+      const bucket = getBookFilingBucket(item, sortKey);
+      if (!Object.hasOwn(characters, bucket)) {
+        order.push(bucket);
+        characters[bucket] = 0;
       }
-      let char = value.charAt(0).toUpperCase();
-
-      if (!isNaN(char)) {
-        char = '#';
-      }
-
-      if (char in acc) {
-        acc[char] = acc[char] + 1;
-      } else {
-        acc[char] = 1;
-      }
-
-      return acc;
-    }, {});
-
-    const order = Object.keys(characters).sort();
-
-    // Reverse if sorting descending
-    if (sortDirection === sortDirections.DESCENDING) {
-      order.reverse();
+      characters[bucket]++;
     }
 
     const jumpBarItems = {
@@ -266,12 +330,14 @@ class BookIndex extends Component {
   };
 
   onEditorTogglePress = () => {
+    this.selectionRequest++;
+    this.pendingSelectionChanges = [];
+    this.searchRequest++;
+    const resetRequests = { isSelectingAll: false, isFetchingSearchIds: false, pendingSearch: null, isConfirmSearchModalOpen: false, searchError: null };
     if (this.state.isEditorActive) {
-      this.setState({ isEditorActive: false });
+      this.setState({ ...resetRequests, isEditorActive: false });
     } else {
-      const newState = selectAll(this.state.selectedState, false);
-      newState.isEditorActive = true;
-      this.setState(newState);
+      this.setState({ ...resetRequests, selectedState: {}, allSelected: false, allUnselected: true, lastToggled: null, isEditorActive: true });
     }
   };
 
@@ -280,48 +346,25 @@ class BookIndex extends Component {
   };
 
   onSelectAllChange = ({ value }) => {
+    if (this.validatingSelection === this.selectionRequest) {
+      this.pendingSelectionChanges.push({ all: true });
+      return;
+    }
+    this.selectionRequest++;
     if (!value) {
       this.setState({
         allSelected: false,
         allUnselected: true,
+        isSelectingAll: false,
         lastToggled: null,
         selectedState: {}
       });
       return;
     }
 
-    const {
-      view,
-      posterQueryKey,
-      posterQueryParams,
-      onFetchBookIds,
-      useClientSidePosters
-    } = this.props;
-
-    if (view === 'posters' && !useClientSidePosters) {
-      this.setState({ isSelectingAll: true });
-
-      Promise.resolve(onFetchBookIds(posterQueryKey, posterQueryParams))
-        .then((response) => {
-          const ids = Array.isArray(response) ? response : (response?.ids || []);
-          const nextSelectedState = {};
-
-          ids.forEach((id) => {
-            nextSelectedState[id] = true;
-          });
-
-          this.setState({
-            allSelected: ids.length > 0,
-            allUnselected: ids.length === 0,
-            isSelectingAll: false,
-            lastToggled: null,
-            selectedState: nextSelectedState
-          });
-        })
-        .catch(() => {
-          this.setState({ isSelectingAll: false });
-        });
-
+    if (!this.props.useClientSideBooks) {
+      this.pendingSelectionChanges.push({ all: true });
+      this.revalidateSelection();
       return;
     }
 
@@ -344,9 +387,40 @@ class BookIndex extends Component {
   };
 
   onSelectedChange = ({ id, value, shiftKey = false }) => {
-    this.setState((state) => {
-      return toggleSelected(state, this.props.items, id, value, shiftKey);
-    });
+    if (this.validatingSelection === this.selectionRequest) {
+      this.pendingSelectionChanges.push({ id, shiftKey });
+      return;
+    }
+    const request = ++this.selectionRequest;
+    const { items, useClientSideBooks, bookTotalCount } = this.props;
+    const anchor = this.state.lastToggled;
+    const updateSelection = (range) => {
+      if (request !== this.selectionRequest) {
+        return;
+      }
+      this.setState((state) => {
+        const next = toggleSelected(state, range, id, value, shiftKey);
+        const total = useClientSideBooks ? items.length : bookTotalCount;
+        next.allSelected = total > 0 && getSelectedIds(next.selectedState).length === total;
+        return { ...next, isSelectingAll: false };
+      });
+    };
+
+    if (useClientSideBooks || !shiftKey || !anchor) {
+      updateSelection(items);
+      return;
+    }
+
+    // A local range is valid only when every intervening absolute index is loaded.
+    const first = items.findIndex((item) => item.id === anchor);
+    const last = items.findIndex((item) => item.id === id);
+    if (first >= 0 && last >= 0 && Math.abs(items[first].index - items[last].index) === Math.abs(first - last)) {
+      updateSelection(items);
+      return;
+    }
+
+    this.pendingSelectionChanges.push({ id, shiftKey });
+    this.revalidateSelection();
   };
 
   onSaveSelected = (changes) => {
@@ -357,17 +431,45 @@ class BookIndex extends Component {
     });
   };
 
-  getSearchIds = () => {
-    const selectedBookIds = this.getSelectedIds();
-    return this.state.isEditorActive && selectedBookIds.length > 0 ? selectedBookIds : this.props.items.filter((book) => book.isSearchEligible).map((book) => book.id);
+  beginSearch = (ids, monitoredOnly) => {
+    if (!ids.length) {
+      return;
+    }
+    if (shouldConfirmSearch(ids.length)) {
+      this.setState({ pendingSearch: { ids, monitoredOnly }, isConfirmSearchModalOpen: true });
+    } else {
+      this.props.onSearchPress(ids, monitoredOnly);
+    }
   };
 
   onSearchPress = () => {
-    if (shouldConfirmSearch(this.getSearchIds().length)) {
-      this.setState({ isConfirmSearchModalOpen: true });
+    const request = ++this.searchRequest;
+    const selected = this.getSelectedIds();
+    this.setState({ searchError: null });
+    if (this.state.isEditorActive && selected.length) {
+      this.beginSearch(selected, false);
       return;
     }
-    this.onSearchConfirmed();
+
+    const { useClientSideBooks, items, bookQueryKey, bookQueryParams, onFetchBookIds } = this.props;
+    if (useClientSideBooks) {
+      this.beginSearch(items.filter((book) => book.isSearchEligible).map((book) => book.id), true);
+      return;
+    }
+
+    this.setState({ isFetchingSearchIds: true });
+    Promise.resolve(onFetchBookIds(bookQueryKey, bookQueryParams, { searchEligibleOnly: true }))
+      .then((ids) => {
+        if (request === this.searchRequest) {
+          this.setState({ isFetchingSearchIds: false });
+          this.beginSearch(ids, true);
+        }
+      })
+      .catch((error) => {
+        if (request === this.searchRequest) {
+          this.setState({ isFetchingSearchIds: false, searchError: error });
+        }
+      });
   };
 
   onRefreshBookPress = () => {
@@ -378,12 +480,15 @@ class BookIndex extends Component {
   };
 
   onSearchConfirmed = () => {
-    this.props.onSearchPress(this.getSearchIds(), !(this.state.isEditorActive && this.getSelectedIds().length > 0));
-    this.setState({ isConfirmSearchModalOpen: false });
+    const { pendingSearch } = this.state;
+    if (pendingSearch) {
+      this.props.onSearchPress(pendingSearch.ids, pendingSearch.monitoredOnly);
+    }
+    this.setState({ isConfirmSearchModalOpen: false, pendingSearch: null });
   };
 
   onConfirmSearchModalClose = () => {
-    this.setState({ isConfirmSearchModalOpen: false });
+    this.setState({ isConfirmSearchModalOpen: false, pendingSearch: null });
   };
 
   //
@@ -417,9 +522,9 @@ class BookIndex extends Component {
       onRssSyncPress,
       selectedMediaType,
       onMediaTypeChange,
-      useClientSidePosters,
-      posterBuckets,
-      posterTotalCount,
+      useClientSideBooks,
+      bookBuckets,
+      bookTotalCount,
       ...otherProps
     } = this.props;
 
@@ -439,25 +544,26 @@ class BookIndex extends Component {
 
     const selectedBookIds = this.getSelectedIds();
 
-    const ViewComponent = getViewComponent(view, useClientSidePosters);
-    const isInfinitePostersView = view === 'posters' && !useClientSidePosters;
-    const isInfinitePostersEmpty = isInfinitePostersView &&
-      posterTotalCount === 0 &&
-      posterBuckets?.status !== 'failed';
-    const isLoaded = !!(!error && (isInfinitePostersView || (isPopulated && items.length)) && scroller);
-    const hasNoAuthor = (view !== 'posters' || useClientSidePosters) && !totalItems;
-    const showNoBooks = !error && (
-      isInfinitePostersEmpty ||
-      (isPopulated && !items.length && (view !== 'posters' || useClientSidePosters))
+    const ViewComponent = getViewComponent(view, useClientSideBooks);
+    const isPagedView = !useClientSideBooks;
+    const isPagedViewEmpty = isPagedView &&
+      bookTotalCount === 0 &&
+      bookBuckets?.status !== 'failed';
+    const isLoaded = !!(scroller && (isPagedView || (!error && isPopulated && items.length)));
+    const hasNoAuthor = useClientSideBooks && !totalItems;
+    const showNoBooks = (isPagedView || !error) && (
+      isPagedViewEmpty ||
+      (isPopulated && !items.length && useClientSideBooks)
     );
     const isFiltered = selectedFilterKey !== 'all';
-    const showFilteredEmptyState = isFiltered && (totalItems > 0 || isInfinitePostersEmpty);
-    const noBooksTotalItems = isInfinitePostersEmpty ? 0 : totalItems;
+    const showFilteredEmptyState = isFiltered && (totalItems > 0 || isPagedViewEmpty);
+    const noBooksTotalItems = isPagedViewEmpty ? 0 : totalItems;
 
     const refreshLabel = isEditorActive && selectedBookIds.length > 0 ? translate('UpdateSelected') : translate('UpdateAll');
     const searchIndexLabel = selectedFilterKey === 'all' ? translate('SearchAll') : translate('SearchFiltered');
     const searchEditorLabel = selectedBookIds.length > 0 ? translate('SearchSelected') : translate('SearchAll');
-    const searchWarningCount = this.getSearchIds().length;
+    const searchWarningCount = this.state.pendingSearch?.ids.length ?? 0;
+    const listedBookCount = isPagedView ? bookTotalCount : items.length;
 
     return (
       <PageContent>
@@ -475,6 +581,7 @@ class BookIndex extends Component {
               iconName={icons.REFRESH}
               spinningName={icons.REFRESH}
               isSpinning={isRefreshingBook}
+              isDisabled={isSelectingAll}
               onPress={this.onRefreshBookPress}
             />
 
@@ -491,7 +598,7 @@ class BookIndex extends Component {
             <PageToolbarButton
               label={isEditorActive ? searchEditorLabel : searchIndexLabel}
               iconName={icons.SEARCH}
-              isDisabled={isSearching || !items.length}
+              isDisabled={isSearching || isSelectingAll || this.state.isFetchingSearchIds || !listedBookCount}
               onPress={this.onSearchPress}
             />
 
@@ -601,12 +708,19 @@ class BookIndex extends Component {
             onScroll={onScroll}
           >
             {
-              isFetching && !isPopulated &&
+              useClientSideBooks && isFetching && !isPopulated &&
                 <LoadingIndicator />
             }
 
             {
-              !isFetching && !!error &&
+              this.state.searchError &&
+                <div className={styles.errorMessage}>
+                  {getErrorMessage(this.state.searchError, 'Failed to load books from API')}
+                </div>
+            }
+
+            {
+              useClientSideBooks && !isFetching && !!error &&
                 <div className={styles.errorMessage}>
                   {getErrorMessage(error, 'Failed to load books from API')}
                 </div>
@@ -617,6 +731,7 @@ class BookIndex extends Component {
                 <div className={styles.contentBodyContainer}>
                   <ViewComponent
                     scroller={scroller}
+                    selectedMediaType={selectedMediaType}
                     items={items}
                     filters={filters}
                     sortKey={sortKey}
@@ -660,8 +775,8 @@ class BookIndex extends Component {
         {
           isLoaded && isEditorActive &&
             <BookEditorFooter
-              bookIds={selectedBookIds}
-              selectedCount={selectedBookIds.length}
+              bookIds={isSelectingAll ? [] : selectedBookIds}
+              selectedCount={isSelectingAll ? 0 : selectedBookIds.length}
               isSaving={isSaving}
               saveError={saveError}
               isDeleting={isDeleting}
@@ -735,15 +850,16 @@ BookIndex.propTypes = {
   onSaveSelected: PropTypes.func.isRequired,
   onFetchBookIds: PropTypes.func.isRequired,
   selectedMediaType: PropTypes.oneOf(['audiobook', 'ebook']).isRequired,
-  posterQueryKey: PropTypes.string.isRequired,
-  posterQueryParams: PropTypes.object.isRequired,
-  posterBuckets: PropTypes.shape({
+  bookMembershipRevision: PropTypes.number,
+  bookQueryKey: PropTypes.string.isRequired,
+  bookQueryParams: PropTypes.object.isRequired,
+  bookBuckets: PropTypes.shape({
     counts: PropTypes.object,
     order: PropTypes.arrayOf(PropTypes.string),
     status: PropTypes.string
   }),
-  posterTotalCount: PropTypes.number,
-  useClientSidePosters: PropTypes.bool.isRequired,
+  bookTotalCount: PropTypes.number,
+  useClientSideBooks: PropTypes.bool.isRequired,
   onMediaTypeChange: PropTypes.func.isRequired
 };
 

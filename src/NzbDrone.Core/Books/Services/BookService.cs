@@ -150,7 +150,7 @@ namespace NzbDrone.Core.Books
             BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
             PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null);
             PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
-            List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null) => throw new NotImplementedException();
+            List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null, bool searchEligibleOnly = false, bool ordered = false, string sortKey = null, string sortDirection = null) => throw new NotImplementedException();
             List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null) => throw new NotImplementedException();
         }
 
@@ -2297,10 +2297,9 @@ namespace NzbDrone.Core.Books
             if (allBooks.Any())
             {
                 var bookIds = allBooks.Select(b => b.Id).Distinct().ToList();
-                var allEditions = authorId.HasValue
-                    ? _editionService.GetEditionsByBook(bookIds)
-                    : _editionService.GetMonitoredEditionsForBookList(bookIds);
-                var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
+                var editionsByBook = authorId.HasValue
+                    ? allBooks.ToDictionary(book => book.Id, book => book.Editions)
+                    : _editionService.GetMonitoredEditionsForBookList(bookIds).GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
 
                 var filesByEdition = new Dictionary<int, List<BookFile>>();
                 if (authorId.HasValue)
@@ -2314,7 +2313,6 @@ namespace NzbDrone.Core.Books
                 foreach (var book in allBooks)
                 {
                     book.BookFiles = new List<BookFile>();
-
                     if (editionsByBook.TryGetValue(book.Id, out var bookEditions))
                     {
                         book.Editions = bookEditions;
@@ -2989,9 +2987,9 @@ namespace NzbDrone.Core.Books
                 return GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, null, null, null);
             }
 
-            public List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null)
+            public List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null, bool searchEligibleOnly = false, bool ordered = false, string sortKey = null, string sortDirection = null)
             {
-                return _bookRepository.GetBookIds(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
+                return _bookRepository.GetBookIds(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library, searchEligibleOnly, ordered, sortKey, sortDirection);
             }
 
             public List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null)

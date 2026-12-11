@@ -56,13 +56,15 @@ namespace Chaptarr.Api.V1.Books
                 ?.BookStatistics
                 ?.FirstOrDefault(x => x.BookId == book.Id);
 
+            var facadeContext = HttpContext?.GetReadarrFacadeContext();
             var resource = book.ToResource(new BookResourceMappingOptions
             {
                 IncludeAuthor = includeAuthor,
+                IncludeIndexMetadata = facadeContext == null,
                 IncludeOverview = true,
                 IncludeLinks = true,
                 Statistics = stats,
-                FacadeContext = HttpContext?.GetReadarrFacadeContext()
+                FacadeContext = facadeContext
             });
 
             MapCoversToLocal(resource);
@@ -70,7 +72,7 @@ namespace Chaptarr.Api.V1.Books
             return resource;
         }
 
-        protected List<BookResource> MapToResource(List<Book> books, bool includeAuthor)
+        protected List<BookResource> MapToResource(List<Book> books, bool includeAuthor, bool includeIndexMetadata = false)
         {
             IReadOnlyDictionary<int, BookStatistics> statsByBookId = null;
 
@@ -82,7 +84,7 @@ namespace Chaptarr.Api.V1.Books
                 });
             }
 
-            return MapToResource(books, includeAuthor, statsByBookId, includeOverview: true, includeLinks: true);
+            return MapToResource(books, includeAuthor, statsByBookId, includeOverview: true, includeLinks: true, includeIndexMetadata: includeIndexMetadata);
         }
 
         protected List<BookResource> MapToResource(List<Book> books,
@@ -90,7 +92,8 @@ namespace Chaptarr.Api.V1.Books
                                                    IReadOnlyDictionary<int, BookStatistics> statsByBookId,
                                                    bool includeOverview,
                                                    bool includeLinks,
-                                                   Func<AuthorModel, AuthorResource> resolveAuthor = null)
+                                                   Func<AuthorModel, AuthorResource> resolveAuthor = null,
+                                                   bool includeIndexMetadata = false)
         {
             if (books.Count == 0)
             {
@@ -124,6 +127,7 @@ namespace Chaptarr.Api.V1.Books
                 return b.ToResource(new BookResourceMappingOptions
                 {
                     IncludeAuthor = includeAuthor,
+                    IncludeIndexMetadata = includeIndexMetadata,
                     IncludeOverview = includeOverview,
                     IncludeLinks = includeLinks,
                     Statistics = stats,

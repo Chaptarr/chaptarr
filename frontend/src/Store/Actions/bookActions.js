@@ -8,6 +8,7 @@ import Icon from 'Components/Icon';
 import { filterTypePredicates, filterTypes, icons, sortDirections } from 'Helpers/Props';
 import { createThunk, handleThunks } from 'Store/thunks';
 import getBookAuthorPath from 'Utilities/Book/getBookAuthorPath';
+import getBookFilingKey from 'Utilities/Book/getBookFilingKey';
 import isLibraryBook from 'Utilities/Book/isLibraryBook';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
 import dateFilterPredicate from 'Utilities/Date/dateFilterPredicate';
@@ -179,8 +180,7 @@ export const filterPredicates = {
 
 export const sortPredicates = {
   title: function(item) {
-    const title = item.title || '';
-    return title.toLowerCase();
+    return getBookFilingKey(item, 'title');
   },
 
   monitored: function(item, _direction, selectedMediaType) {
@@ -642,7 +642,8 @@ export const actionHandlers = handleThunks({
 
     const { request, abortRequest } = createAjaxRequest({
       url: '/book',
-      data: query,
+      // The store's title sorts read the server's filing key, so every fetch asks for it.
+      data: { ...query, include: 'index' },
       traditional: true
     });
 

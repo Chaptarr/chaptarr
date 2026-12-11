@@ -26,6 +26,14 @@ namespace Chaptarr.Api.V1.Books
     {
         public string Title { get; set; }
         public string AuthorTitle { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingTitle { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingAuthorName { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingBucket { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingAuthorBucket { get; set; }
         public string SeriesTitle { get; set; }
         [SwaggerSchema("Ordered labels for all same-media Goodreads series memberships; submitted changes are ignored.", ReadOnly = true)]
         public List<string> SeriesLabels { get; set; }
@@ -163,6 +171,7 @@ namespace Chaptarr.Api.V1.Books
     public sealed class BookResourceMappingOptions
     {
         public bool IncludeAuthor { get; set; } = true;
+        public bool IncludeIndexMetadata { get; set; }
         public bool IncludeOverview { get; set; } = true;
         public bool IncludeLinks { get; set; } = true;
         public BookStatistics Statistics { get; set; }
@@ -241,6 +250,8 @@ namespace Chaptarr.Api.V1.Books
             // Refresh can mutate the catalog author in place. Keep both fields on the same snapshot.
             var authorSortName = sharedAuthor != null ? sharedAuthor.SortNameLastFirst : author?.SortNameLastFirst;
             var authorTitle = $"{authorSortName} {title}";
+            var filingTitle = options.IncludeIndexMetadata ? BookTitleDisplay.GetFilingTitle(selectedEdition?.Title ?? model.Title) : null;
+            var filingAuthor = options.IncludeIndexMetadata ? BookTitleDisplay.GetFilingTitle(authorSortName) : null;
             var hasFiles = options.Statistics != null
                 ? options.Statistics.BookFileCount > 0
                 : model.HasFiles;
@@ -298,6 +309,10 @@ namespace Chaptarr.Api.V1.Books
                 Genres = (model.Genres ?? new List<string>()).ToList(),
                 Title = title,
                 AuthorTitle = authorTitle,
+                FilingTitle = filingTitle,
+                FilingAuthorName = filingAuthor,
+                FilingBucket = filingTitle != null ? BookTitleDisplay.GetFilingBucket(filingTitle) : null,
+                FilingAuthorBucket = filingAuthor != null ? BookTitleDisplay.GetFilingBucket(filingAuthor) : null,
                 SeriesTitle = seriesTitle,
                 SeriesLabels = seriesLabels,
                 Disambiguation = selectedEdition?.Disambiguation,

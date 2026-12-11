@@ -13,6 +13,7 @@ import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
 import createUISettingsSelector from 'Store/Selectors/createUISettingsSelector';
 import getAuthorMediaTypeRootFolderStatus from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
 import createBookSearchFilter from 'Utilities/Book/createBookSearchFilter';
+import getBookColumnsForMediaType, { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
 import isLibraryBook from 'Utilities/Book/isLibraryBook';
 import AuthorDetailsSeason from './AuthorDetailsSeason';
 
@@ -57,29 +58,16 @@ function createMapStateToProps() {
       }
 
       // Apply sorting to the filtered books using the sort predicates
-      const predicateFn = (books.sortPredicates && books.sortPredicates[books.sortKey])
-        || (globalBookSortPredicates && globalBookSortPredicates[books.sortKey]);
+      const sortKey = getBookSortKeyForMediaType(books.sortKey, effectiveMediaType);
+      const predicateFn = (books.sortPredicates && books.sortPredicates[sortKey])
+        || (globalBookSortPredicates && globalBookSortPredicates[sortKey]);
 
-      // Improve stability for Status sorting: use a deterministic tie-breaker (title)
-      let sortedBooks;
-      if (books.sortKey === 'status') {
-        const statusClause = predicateFn ?
-          (item) => predicateFn(item, books.sortDirection, effectiveMediaType) :
-          (item) => '';
-        const titleClause = (item) => ((globalBookSortPredicates && globalBookSortPredicates.title) ?
-          globalBookSortPredicates.title(item) :
-          (item.title || '').toLowerCase());
-
-        const primaryOrder = books.sortDirection === 'ascending' ? 'asc' : 'desc';
-        // Always sort title ascending for readability as a tie-breaker
-        sortedBooks = _.orderBy(booksInGroup, [statusClause, titleClause], [primaryOrder, 'asc']);
-      } else {
-        const sortClause = predicateFn
-          ? (item) => predicateFn(item, books.sortDirection, effectiveMediaType)
-          : (item) => (item && item[books.sortKey] !== undefined ? item[books.sortKey] : '');
-        const primaryOrder = books.sortDirection === 'ascending' ? 'asc' : 'desc';
-        sortedBooks = _.orderBy(booksInGroup, [sortClause], [primaryOrder]);
-      }
+      const sortClause = predicateFn
+        ? (item) => predicateFn(item, books.sortDirection, effectiveMediaType)
+        : (item) => item[sortKey] ?? '';
+      const primaryOrder = books.sortDirection === 'ascending' ? 'asc' : 'desc';
+      const sortedBooks = _.orderBy(booksInGroup,
+        [sortClause, globalBookSortPredicates.title, 'id'], [primaryOrder, 'asc', 'asc']);
 
       // Select appropriate columns based on media type
       let columns;
@@ -94,8 +82,8 @@ function createMapStateToProps() {
 
       return {
         items: sortedBooks,
-        columns,
-        sortKey: books.sortKey,
+        columns: getBookColumnsForMediaType(columns, effectiveMediaType),
+        sortKey,
         sortDirection: books.sortDirection,
         isSmallScreen: dimensions.isSmallScreen,
         uiSettings,

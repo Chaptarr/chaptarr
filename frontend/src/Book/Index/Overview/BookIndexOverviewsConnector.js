@@ -4,9 +4,9 @@ import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
 import createUISettingsSelector from 'Store/Selectors/createUISettingsSelector';
 import BookIndexOverviews from './BookIndexOverviews';
 
-export function createMapStateToProps() {
+function createMapStateToProps() {
   return createSelector(
-    (state) => state.authorIndex.overviewOptions,
+    (state) => state.bookIndex.overviewOptions,
     createUISettingsSelector(),
     createDimensionsSelector(),
     (overviewOptions, uiSettings, dimensions) => {

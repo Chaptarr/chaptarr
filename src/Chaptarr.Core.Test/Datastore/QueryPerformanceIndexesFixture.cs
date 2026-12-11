@@ -10,6 +10,7 @@ using NUnit.Framework;
 using NzbDrone.Core.AuthorStats;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Datastore.Migration;
 using NzbDrone.Core.Datastore.Migration.Framework;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Events;
@@ -76,6 +77,8 @@ namespace Chaptarr.Core.Test.Datastore
                        (2, '/library/Author One/Book Ten Other/book.m4b', 20, '2026-01-01 00:00:00Z', '2026-01-01 00:00:00Z', '{""quality"": 12}', '{}', 101, 0, 1),
                        (3, '/library/Author Two/Book Twenty/book.m4b', 30, '2026-01-01 00:00:00Z', '2026-01-01 00:00:00Z', '{""quality"": 12}', '{}', 200, 0, 1),
                        (4, '/library/Author One/unmapped.m4b', 40, '2026-01-01 00:00:00Z', '2026-01-01 00:00:00Z', '{""quality"": 12}', '{}', 0, 0, 1);");
+            book_filing_sort_keys.Backfill(connection, null, false);
+            connection.Execute(@"ANALYZE ""IX_Editions_BookId_SelectedFilingTitle""");
         }
 
         [OneTimeTearDown]
@@ -100,8 +103,9 @@ namespace Chaptarr.Core.Test.Datastore
                 Assert.That(IndexColumns(connection, "IX_Books_AuthorId_ReleaseDate_Id"), Is.EqualTo(new[] { "AuthorId", "ReleaseDate", "Id" }));
                 Assert.That(IndexColumns(connection, "IX_Editions_Monitored_BookId"), Is.EqualTo(new[] { "Monitored", "BookId" }));
 
-                // The title sort index's middle key is an expression, which pragma_index_info reports without a name.
-                Assert.That(IndexColumns(connection, "IX_Books_MediaType_TitleSort"), Is.EqualTo(new[] { "MediaType", null, "Id", "CleanTitle", "Title" }));
+                Assert.That(IndexColumns(connection, "IX_Books_MediaType_FilingTitle_Id"), Is.EqualTo(new[] { "MediaType", "SortTitle", "Id" }));
+                Assert.That(IndexColumns(connection, "IX_Editions_SelectedFilingTitle_BookId"), Is.EqualTo(new[] { "Monitored", "SortTitle", "BookId" }));
+                Assert.That(IndexColumns(connection, "IX_Editions_BookId_SelectedFilingTitle"), Is.EqualTo(new[] { "BookId", "SortTitle" }));
 
                 Assert.That(IndexColumns(connection, "IX_BookFiles_EditionId"), Is.Empty, "covered by IX_BookFiles_EditionId_Size");
                 Assert.That(IndexColumns(connection, "IX_Editions_Monitored"), Is.Empty, "covered by IX_Editions_Monitored_BookId");
@@ -149,31 +153,59 @@ namespace Chaptarr.Core.Test.Datastore
         }
 
         [Test]
-        public void should_read_a_title_sorted_book_page_from_the_index_instead_of_sorting()
+        public void should_sort_narrow_selected_edition_ids_before_hydrating_the_book_page()
         {
             var captured = new CapturedStatements();
             var repository = new BookRepository(new MainDatabase(CreateDatabase(captured)), new StubEventAggregator());
 
-            repository.GetBooksPaged(0, 200, "title", "ASC", true, "audiobook", null, null);
-            var plan = PlanFor(captured.Sql.Last(sql => sql.Contains("LIMIT 200")));
+            var page = repository.GetBooksPaged(0, 1, "title", "ASC", true, "audiobook", null, null);
+            var ordered = captured.Sql.Single(sql => sql.Contains("UNION ALL") && sql.Contains("fallback"));
+            var hydration = captured.Sql.Single(sql => sql.Contains("SELECT \"Books\".*"));
+            var ascendingPlan = PlanFor(ordered, ("@mediaType", 0), ("@pageSize", 1), ("@offset", 0));
+            captured.Sql.Clear();
 
+            var ids = repository.GetBookIds(true, "audiobook", ordered: true, sortKey: "title", sortDirection: "ASC");
+            var idsPlan = PlanFor(captured.Sql.Single(sql => sql.Contains("UNION ALL")), ("@mediaType", 0));
+            captured.Sql.Clear();
+
+            repository.GetBooksPaged(0, 1, "title", "DESC", true, "audiobook", null, null);
+            var descendingPlan = PlanFor(captured.Sql.Single(sql => sql.Contains("UNION ALL")), ("@mediaType", 0), ("@pageSize", 1), ("@offset", 0));
             Assert.Multiple(() =>
             {
-                Assert.That(plan, Has.Some.Contains("IX_Books_MediaType_TitleSort"), string.Join(" | ", plan));
-                Assert.That(plan, Has.None.Contains("TEMP B-TREE"), string.Join(" | ", plan));
+                Assert.That(ordered, Does.Contain("SELECT \"Books\".\"Id\""));
+                Assert.That(ordered, Does.Contain("e.\"SortTitle\""));
+                Assert.That(ordered, Does.Not.Contain("\"Books\".*"));
+                Assert.That(hydration, Does.Not.Contain("ORDER BY"));
+                Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(new[] { 10 }));
+                Assert.That(page.TotalCount, Is.EqualTo(2));
+                Assert.That(ids, Is.EqualTo(new[] { 10, 20 }));
+                foreach (var plan in new[] { ascendingPlan, idsPlan, descendingPlan })
+                {
+                    var detail = string.Join(" | ", plan);
+                    Assert.That(plan, Has.Some.Contains("IX_Editions_SelectedFilingTitle_BookId"), detail);
+                    Assert.That(plan, Has.Some.Contains("IX_Books_MediaType_FilingTitle_Id"), detail);
+                    Assert.That(plan, Has.None.EqualTo("USE TEMP B-TREE FOR ORDER BY"), detail);
+                }
+                Assert.That(ascendingPlan, Has.None.Contains("TEMP B-TREE"), string.Join(" | ", ascendingPlan));
+                Assert.That(idsPlan, Has.None.Contains("TEMP B-TREE"), string.Join(" | ", idsPlan));
             });
         }
 
         [Test]
-        public void should_count_the_title_jump_bar_from_the_index_alone()
+        public void should_count_title_jump_bar_with_the_same_selected_edition_order_without_hydrating_books()
         {
             var captured = new CapturedStatements();
             var repository = new BookRepository(new MainDatabase(CreateDatabase(captured)), new StubEventAggregator());
 
-            repository.GetBookBuckets("title", "ASC", true, "audiobook", null, null);
-            var plan = PlanFor(captured.Sql.Last(sql => sql.Contains("Bucket")));
-
-            Assert.That(plan, Has.Some.Contains("COVERING INDEX IX_Books_MediaType_TitleSort"), string.Join(" | ", plan));
+            var buckets = repository.GetBookBuckets("title", "ASC", true, "audiobook", null, null);
+            var query = captured.Sql.Single(sql => sql.Contains("AS \"Prefix\"") && sql.Contains("GROUP BY"));
+            var plan = PlanFor(query, ("@mediaType", 0));
+            Assert.That(query, Does.Contain("SortTitle"));
+            Assert.That(query, Does.Not.Contain("\"Books\".*"));
+            Assert.That(plan, Has.Some.Contains("COVERING INDEX IX_Books_MediaType_FilingTitle_Id"), string.Join(" | ", plan));
+            Assert.That(plan, Has.Some.Contains("COVERING INDEX IX_Editions_BookId_SelectedFilingTitle"), string.Join(" | ", plan));
+            Assert.That(buckets.Buckets["B"], Is.EqualTo(2));
+            Assert.That(buckets.CumulativeIndexes["B"], Is.Zero);
         }
 
         [Test]
@@ -244,13 +276,17 @@ namespace Chaptarr.Core.Test.Datastore
             });
         }
 
-        private string[] PlanFor(string sql)
+        private string[] PlanFor(string sql, params (string Name, object Value)[] parameters)
         {
             using var connection = Open();
             using var command = connection.CreateCommand();
             command.CommandText = "EXPLAIN QUERY PLAN " + sql;
 
-            // Unbound parameters plan as NULL, which is enough to see which indexes are used.
+            foreach (var (name, value) in parameters)
+            {
+                command.Parameters.AddWithValue(name, value);
+            }
+
             var plan = new List<string>();
             using var reader = command.ExecuteReader();
             while (reader.Read())

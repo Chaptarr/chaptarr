@@ -56,6 +56,59 @@ namespace Chaptarr.Core.Test.Api
     {
         [TestCase(false)]
         [TestCase(true)]
+        public void edition_filing_order_agrees_across_pages_ids_and_buckets(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var library = new Library(database);
+                var dune = library.AddBook(BookMediaType.Audiobook, "dune", "Zulu work");
+                var donde = library.AddBook(BookMediaType.Audiobook, "donde", "Alpha work");
+                var punctuation = library.AddBook(BookMediaType.Audiobook, "punctuation", "Another work");
+                var fallback = library.AddBook(BookMediaType.Audiobook, "fallback", "{Dagger}");
+                var ebook = library.AddBook(BookMediaType.Ebook, "ebook", "Ebook");
+                library.AddEdition(dune, "{dune}");
+                library.AddEdition(dune, "Other Dune", monitored: false);
+                library.AddEdition(donde, "¿Dónde Está Max?");
+                library.AddEdition(punctuation, "!?");
+                library.AddEdition(ebook, "Ebook");
+
+                var repository = library.Repository;
+                var ascending = new[] { punctuation.Id, fallback.Id, donde.Id, dune.Id };
+                foreach (var direction in new[] { "ASC", "DESC" })
+                {
+                    var expected = direction == "ASC" ? ascending : ascending.Reverse().ToArray();
+                    var ids = repository.GetBookIds(true, "audiobook", ordered: true, sortKey: "title", sortDirection: direction);
+                    Assert.That(ids, Is.EqualTo(expected));
+                    var buckets = repository.GetBookBuckets("title", direction, true, "audiobook");
+                    Assert.That(buckets.Buckets["D"], Is.EqualTo(3));
+                    Assert.That(buckets.CumulativeIndexes["D"], Is.EqualTo(direction == "ASC" ? 1 : 0));
+                    Assert.That(buckets.Buckets["#"], Is.EqualTo(1));
+                    var page = repository.GetBooksPaged(0, 4, "title", direction, true, "audiobook");
+                    Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(expected));
+                    Assert.That(repository.GetBooksPaged(1, 2, "title", direction, true, "audiobook").Records.Select(book => book.Id), Is.EqualTo(expected.Skip(1).Take(2)));
+                    var beyond = repository.GetBooksPaged(int.MaxValue, 2, "title", direction, true, "audiobook");
+                    Assert.That(beyond.TotalCount, Is.EqualTo(expected.Length));
+                    Assert.That(beyond.Records, Is.Empty);
+                }
+                var duplicate = library.AddBook(BookMediaType.Audiobook, "dune-copy");
+                library.AddEdition(duplicate, "DUNE");
+                var authorOrder = ascending.Append(duplicate.Id).ToArray();
+                Assert.That(repository.GetBookIds(true, "audiobook", ordered: true, sortKey: "authorTitle", sortDirection: "DESC"), Is.EqualTo(authorOrder));
+                Assert.That(repository.GetBooksPaged(1, 2, "authorTitle", "DESC", true, "audiobook").Records.Select(book => book.Id), Is.EqualTo(authorOrder.Skip(1).Take(2)));
+                Assert.That(repository.GetBookBuckets("authorTitle", "DESC", true, "audiobook").TotalCount, Is.EqualTo(authorOrder.Length));
+                foreach (var direction in new[] { "ASC", "DESC" })
+                {
+                    var complete = repository.GetBookIds(true, "audiobook", ordered: true, sortKey: "title", sortDirection: direction);
+                    Assert.That(complete.Where(id => id == dune.Id || id == duplicate.Id), Is.EqualTo(new[] { dune.Id, duplicate.Id }));
+                    var start = complete.IndexOf(dune.Id);
+                    Assert.That(repository.GetBooksPaged(start, 1, "title", direction, true, "audiobook").Records.Single().Id, Is.EqualTo(dune.Id));
+                    Assert.That(repository.GetBooksPaged(start + 1, 1, "title", direction, true, "audiobook").Records.Single().Id, Is.EqualTo(duplicate.Id));
+                }
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void list_sql_should_skip_chapters_but_leave_edition_detail_intact(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, database =>
@@ -739,6 +792,8 @@ namespace Chaptarr.Core.Test.Api
                 MediaType = media, Added = DateTime.UtcNow, ReleaseDate = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                 Overview = "Book overview", AnyEditionOk = true, AudiobookMonitored = media == BookMediaType.Audiobook && monitored
             });
+
+            public BookRepository Repository => _books;
 
             public int[] CatalogIds(BookMediaType mediaType) => _books.All().Where(book => book.MediaType == mediaType).Select(book => book.Id).ToArray();
 

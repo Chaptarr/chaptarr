@@ -10,6 +10,7 @@ using NUnit.Framework;
 using NzbDrone.Common.Messaging;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Datastore.Migration;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Profiles.Qualities;
 using NzbDrone.Core.Qualities;
@@ -33,6 +34,172 @@ namespace Chaptarr.Core.Test.Books
             if (TableMapping.Mapper.TableMap.Count == 0)
             {
                 TableMapping.Map();
+            }
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void search_eligible_ids_require_book_and_author_monitoring_and_a_profile_for_the_same_format(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                Assert.That(repository.GetBookIds(includeUnmonitored: true, mediaType: "ebook"), Is.EquivalentTo(new[] { 1, 2, 3, 4, 5, 8 }));
+                Assert.That(repository.GetBookIds(includeUnmonitored: true, mediaType: "ebook", searchEligibleOnly: true), Is.EquivalentTo(new[] { 1, 3, 4, 5 }));
+                Assert.That(repository.GetBookIds(includeUnmonitored: true, mediaType: "audiobook", searchEligibleOnly: true), Is.EquivalentTo(new[] { 7 }));
+                Assert.That(repository.GetBookIds(includeUnmonitored: true, searchEligibleOnly: true), Is.EquivalentTo(new[] { 1, 3, 4, 5, 7 }));
+                Assert.That(repository.GetBookIds(includeUnmonitored: true, mediaType: "ebook", missing: true, searchEligibleOnly: true), Is.EquivalentTo(new[] { 1, 5 }));
+            }, seed: connection => connection.Execute("UPDATE \"Authors\" SET \"EbookQualityProfileId\" = NULL WHERE \"Id\" = 30"));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void paged_index_sorts_selected_edition_values_and_uses_the_same_order_for_ids_and_pages(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                void AssertOrder(string key, string media, string direction, params int[] expected)
+                {
+                    var ordered = repository.GetBookIds(includeUnmonitored: true, mediaType: media, ordered: true, sortKey: key, sortDirection: direction);
+                    Assert.That(ordered, Is.EqualTo(expected), $"{media} {key} {direction}");
+                    var records = Enumerable.Range(0, (expected.Length + 1) / 2 + 1)
+                        .Select(offset => repository.GetBooksPaged(offset * 2, 2, key, direction, true, media, null, null))
+                        .ToList();
+                    Assert.That(records.Select(page => page.TotalCount), Is.All.EqualTo(expected.Length));
+                    Assert.That(records.SelectMany(page => page.Records).Select(book => book.Id), Is.EqualTo(expected));
+                    Assert.That(records.Last().Records, Is.Empty);
+                }
+
+                AssertOrder("title", "ebook", "ASC", 3, 5, 2, 4, 8, 1);
+                AssertOrder("cleanTitle", "ebook", "DESC", 1, 8, 4, 2, 5, 3);
+                AssertOrder("authorTitle", "ebook", "ASC", 8, 3, 5, 2, 4, 1);
+                AssertOrder("authorName", "ebook", "ASC", 3, 5, 2, 4, 1, 8);
+                AssertOrder("releaseDate", "ebook", "ASC", 1, 3, 2, 4, 5, 8);
+                AssertOrder("releaseDate", "ebook", "DESC", 5, 4, 3, 2, 1, 8);
+                AssertOrder("added", "ebook", "ASC", 1, 3, 2, 4, 5, 8);
+                AssertOrder("added", "ebook", "DESC", 8, 5, 4, 3, 2, 1);
+                AssertOrder("ratings", "ebook", "ASC", 8, 3, 5, 4, 2, 1);
+                AssertOrder("rating", "ebook", "DESC", 1, 2, 4, 5, 3, 8);
+                AssertOrder("qualityProfileId", "ebook", "ASC", 8, 3, 5, 2, 4, 1);
+                AssertOrder("path", "ebook", "DESC", 3, 5, 2, 4, 1, 8);
+                AssertOrder("status", "ebook", "ASC", 2, 5, 1, 8, 3, 4);
+                AssertOrder("sizeOnDisk", "ebook", "DESC", 8, 4, 3, 5, 2, 1);
+                AssertOrder("bookFileCount", "ebook", "ASC", 5, 2, 1, 3, 4, 8);
+                AssertOrder("narrator", "ebook", "ASC", 3, 5, 2, 4, 8, 1);
+                AssertOrder("narrator", "audiobook", "ASC", 7, 6, 9);
+                AssertOrder("narrator", "audiobook", "DESC", 6, 7, 9);
+                AssertOrder("duration", "audiobook", "ASC", 7, 6, 9);
+                AssertOrder("duration", "audiobook", "DESC", 6, 7, 9);
+                AssertOrder("id", "audiobook", "DESC", 9, 7, 6);
+
+                var buckets = repository.GetBookBuckets("authorTitle", "ASC", true, "ebook", null, null);
+                Assert.That(buckets.CumulativeIndexes["B"], Is.Zero);
+                Assert.That(buckets.CumulativeIndexes["Z"], Is.EqualTo(1));
+                Assert.That(buckets.FooterStatistics.TotalBooks, Is.EqualTo(6));
+
+                // Each sort is already checked above. Use the author join for the filter/ID/page
+                // contract here: it catches ambiguous predicates and membership drift without
+                // repeating the whole sort-by-filter cross-product on every CI run.
+                var filters = new (bool? Downloaded, bool? Monitored, bool? Missing, bool? Wanted, bool? Library)[]
+                {
+                    (null, null, null, null, null), (null, true, null, null, null), (null, false, null, null, null),
+                    (true, null, null, null, null), (null, null, true, null, null), (null, null, null, true, null), (null, null, null, null, true)
+                };
+                foreach (var media in new[] { "ebook", "audiobook", null })
+                foreach (var filter in filters)
+                {
+                    var ids = repository.GetBookIds(true, media, filter.Downloaded, filter.Monitored, filter.Missing, filter.Wanted, filter.Library);
+                    var footer = repository.GetBookBuckets("title", "ASC", true, media, filter.Downloaded, filter.Monitored, filter.Missing, filter.Wanted, filter.Library);
+                    Assert.That(footer.FooterStatistics.TotalBooks, Is.EqualTo(ids.Count));
+                    const string key = "authorTitle";
+                    foreach (var direction in new[] { "ASC", "DESC" })
+                    {
+                        var ordered = repository.GetBookIds(true, media, filter.Downloaded, filter.Monitored, filter.Missing, filter.Wanted, filter.Library,
+                            ordered: true, sortKey: key, sortDirection: direction);
+                        var first = repository.GetBooksPaged(0, 2, key, direction, true, media, filter.Downloaded, filter.Monitored, filter.Missing, filter.Wanted, filter.Library);
+                        var next = repository.GetBooksPaged(2, 2, key, direction, true, media, filter.Downloaded, filter.Monitored, filter.Missing, filter.Wanted, filter.Library);
+                        Assert.That(ordered, Is.EquivalentTo(ids), $"{media} {key} {filter}");
+                        Assert.That(first.TotalCount, Is.EqualTo(ids.Count));
+                        Assert.That(first.Records.Concat(next.Records).Select(book => book.Id), Is.EqualTo(ordered.Take(4)));
+                    }
+                }
+            }, seed: connection => SeedIndexSortValues(connection, databaseType));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void paged_sort_uses_edition_title_then_id_for_equal_primary_values(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                foreach (var direction in new[] { "ASC", "DESC" })
+                {
+                    var expected = direction == "ASC" ? new[] { 2, 3, 1, 4, 5, 8 } : new[] { 5, 4, 2, 3, 1, 8 };
+                    var ids = repository.GetBookIds(true, "ebook", ordered: true, sortKey: "releaseDate", sortDirection: direction);
+                    Assert.That(ids, Is.EqualTo(expected));
+                    var pages = Enumerable.Range(0, expected.Length)
+                        .Select(page => repository.GetBooksPaged(page, 1, "releaseDate", direction, true, "ebook", null, null))
+                        .ToList();
+                    Assert.That(pages.Select(page => page.TotalCount), Is.All.EqualTo(expected.Length));
+                    Assert.That(pages.SelectMany(page => page.Records).Select(book => book.Id), Is.EqualTo(expected));
+                }
+            }, seed: connection => connection.Execute(@"
+                UPDATE ""Editions"" SET ""Title"" = CASE WHEN ""BookId"" = 1 THEN 'Zulu' ELSE 'Alpha' END,
+                    ""ReleaseDate"" = @first WHERE ""BookId"" IN (1, 2, 3);
+                UPDATE ""Editions"" SET ""ReleaseDate"" = @second WHERE ""BookId"" = 4;
+                UPDATE ""Editions"" SET ""ReleaseDate"" = @third WHERE ""BookId"" = 5;
+                UPDATE ""Books"" SET ""ReleaseDate"" = NULL WHERE ""Id"" = 8;",
+                new
+                {
+                    first = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    second = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    third = new DateTime(2002, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                }));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void rating_sort_does_not_read_invalid_json_from_other_formats(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                var page = repository.GetBooksPaged(0, 2, "ratings", "DESC", true, "ebook", null);
+                Assert.That(page.TotalCount, Is.EqualTo(6));
+                Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(new[] { 3, 4 }));
+            }, seed: connection => connection.Execute(@"
+                UPDATE ""Editions"" SET ""Ratings"" = 'not-json' WHERE ""Id"" = 60;
+                UPDATE ""Editions"" SET ""Ratings"" = '{""value"": 1}' WHERE ""Id"" = 30;
+                UPDATE ""Editions"" SET ""Ratings"" = '{""value"": 0.5}' WHERE ""Id"" = 40;"));
+        }
+
+        private static void SeedIndexSortValues(IDbConnection connection, DatabaseType databaseType)
+        {
+            var disabled = databaseType == DatabaseType.PostgreSQL ? "FALSE" : "0";
+            var enabled = databaseType == DatabaseType.PostgreSQL ? "TRUE" : "1";
+            connection.Execute($@"
+                UPDATE ""Authors"" SET ""SortNameLastFirst"" = CASE ""Id"" WHEN 10 THEN 'Zora' WHEN 20 THEN 'Ava' ELSE 'Bea' END,
+                    ""SortName"" = CASE ""Id"" WHEN 10 THEN 'Aaa' WHEN 20 THEN 'Mmm' ELSE 'Zzz' END,
+                    ""EbookPath"" = CASE ""Id"" WHEN 10 THEN '/z' ELSE '/a' END;
+                INSERT INTO ""QualityProfiles"" VALUES (501, 'Zulu'), (502, 'Alpha'), (601, 'Beta'), (602, 'Gamma');
+                UPDATE ""Books"" SET ""Ratings"" = '{{""value"": 1.0}}';
+                UPDATE ""Books"" SET ""ReleaseDate"" = NULL WHERE ""Id"" = 8;
+                UPDATE ""Books"" SET ""AnyEditionOk"" = {disabled}, ""DurationMinutes"" = CASE ""Id"" WHEN 6 THEN 120 ELSE 60 END WHERE ""Id"" IN (6, 7);
+                INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""CleanTitle"", ""MediaType"", ""AudiobookMonitored"", ""EbookMonitored"", ""AnyEditionOk"", ""DurationMinutes"")
+                    VALUES (9, 20, 'Hidden narrator', 'hidden narrator', 0, {disabled}, {disabled}, {enabled}, 30);
+                INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Monitored"", ""Title"", ""NarratorNames"") VALUES (90, 9, {enabled}, 'Echo', '[""Alpha""]');
+                UPDATE ""Editions"" SET ""Title"" = CASE ""BookId"" WHEN 1 THEN 'Zeta' WHEN 2 THEN 'Delta' WHEN 3 THEN 'Alpha' WHEN 4 THEN 'Gamma' WHEN 5 THEN 'Beta' WHEN 6 THEN 'Charlie' WHEN 7 THEN 'Bravo' WHEN 8 THEN 'Omega' ELSE ""Title"" END;
+                UPDATE ""Editions"" SET ""Narrator"" = 'Ada', ""NarratorNames"" = '["" Zoe "", ""Ada"", ""zoe""]' WHERE ""Id"" = 60;
+                UPDATE ""Editions"" SET ""Narrator"" = 'Zulu', ""NarratorNames"" = '[""Beta""]' WHERE ""Id"" = 70;
+                UPDATE ""Editions"" SET ""NarratorNames"" = '[""Narrator""]' WHERE ""Id"" = 30;
+                UPDATE ""Editions"" SET ""Ratings"" = CASE ""BookId"" WHEN 1 THEN '{{""value"":1}}' WHEN 2 THEN '{{""value"":0.9}}' WHEN 3 THEN '{{""value"":0.1}}' WHEN 4 THEN '{{""value"":0.5}}' WHEN 5 THEN '{{""value"":0.3}}' ELSE NULL END;");
+            foreach (var id in Enumerable.Range(1, 8))
+            {
+                // IDs 2 and 3 tie across a two-row page boundary, but their titles sort in reverse ID order.
+                var date = new DateTime(2000 + (id == 3 ? 2 : id), 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                connection.Execute(@"UPDATE ""Books"" SET ""Added"" = @date WHERE ""Id"" = @id", new { date, id });
+                if (id <= 5)
+                {
+                    connection.Execute(@"UPDATE ""Editions"" SET ""ReleaseDate"" = @date WHERE ""BookId"" = @id", new { date, id });
+                }
             }
         }
 
@@ -194,7 +361,7 @@ namespace Chaptarr.Core.Test.Books
 
                 // Every file attached through an edition contributes to its owning book's size.
                 Assert.That(descending.Records.Select(book => book.Id),
-                    Is.EqualTo(new[] { 8, 4, 3, 7, 6, 5, 2, 1 }));
+                    Is.EqualTo(new[] { 8, 4, 3, 5, 7, 1, 6, 2 }));
 
                 var ascending = sut.GetBooksPaged(
                     offset: 0,
@@ -204,7 +371,7 @@ namespace Chaptarr.Core.Test.Books
                     includeUnmonitored: true);
 
                 Assert.That(ascending.Records.Select(book => book.Id),
-                    Is.EqualTo(new[] { 1, 2, 5, 6, 7, 3, 4, 8 }));
+                    Is.EqualTo(new[] { 5, 7, 1, 6, 2, 3, 4, 8 }));
             });
         }
 
@@ -223,7 +390,7 @@ namespace Chaptarr.Core.Test.Books
                     downloaded: null);
 
                 Assert.That(ebooks.Records.Select(book => book.Id),
-                    Is.EqualTo(new[] { 8, 4, 3, 5, 2, 1 }));
+                    Is.EqualTo(new[] { 8, 4, 3, 5, 1, 2 }));
 
                 var audiobooks = sut.GetBooksPaged(
                     offset: 0,
@@ -437,6 +604,34 @@ namespace Chaptarr.Core.Test.Books
 
         [TestCase(DatabaseType.SQLite)]
         [TestCase(DatabaseType.PostgreSQL)]
+        public void wanted_title_sort_files_by_the_selected_edition_title(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                var qualities = new List<QualitiesBelowCutoff> { new(501, ProfileType.Ebook, new[] { 1, 2 }) };
+                foreach (var direction in new[] { SortDirection.Ascending, SortDirection.Descending })
+                {
+                    // The Wanted pages send books.title. "Mango" files under M after Kiwi, although its quote
+                    // sorts first by raw edition title and its book title sorts first.
+                    var ascending = direction == SortDirection.Ascending;
+                    var cutoff = repository.BooksWhereCutoffUnmet(new PagingSpec<Book>
+                    {
+                        Page = 1, PageSize = 5, SortKey = "books.title", SortDirection = direction
+                    }, qualities);
+                    Assert.That(cutoff.Records.Select(book => book.Id), Is.EqualTo(ascending ? new[] { 4, 3 } : new[] { 3, 4 }), $"cutoff {direction}");
+                    var missing = repository.BooksWithoutFiles(new PagingSpec<Book>
+                    {
+                        Page = 1, PageSize = 100, SortKey = "books.title", SortDirection = direction
+                    });
+                    Assert.That(missing.Records.Select(book => book.Id).Where(id => id is 1 or 2), Is.EqualTo(ascending ? new[] { 2, 1 } : new[] { 1, 2 }), $"missing {direction}");
+                }
+            }, seed: connection => connection.Execute(@"
+                UPDATE ""Books"" SET ""Title"" = CASE WHEN ""Id"" IN (1, 3) THEN 'Able' ELSE 'Zeta' END WHERE ""Id"" IN (1, 2, 3, 4);
+                UPDATE ""Editions"" SET ""Title"" = CASE WHEN ""BookId"" IN (1, 3) THEN '""Mango""' ELSE 'Kiwi' END WHERE ""BookId"" IN (1, 2, 3, 4);"));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
         public void paged_author_sort_uses_book_monitoring_and_preserves_order_and_totals(DatabaseType databaseType)
         {
             WithRepository(databaseType, repository =>
@@ -471,7 +666,7 @@ namespace Chaptarr.Core.Test.Books
                 // Paused authors still contribute monitored books. A monitored author does not
                 // make their unmonitored books monitored. IDs 6 and 11 tie across the first page.
                 AssertPages("audiobook", true, new[] { 7, 6, 11 });
-                AssertPages("audiobook", true, new[] { 11, 6, 7 }, direction: "DESC");
+                AssertPages("audiobook", true, new[] { 6, 11, 7 }, direction: "DESC");
                 AssertPages("audiobook", false, new[] { 9 });
                 AssertPages("ebook", true, new[] { 8, 10, 4, 3, 5, 1 });
                 AssertPages("ebook", false, new[] { 2 });
@@ -510,6 +705,7 @@ namespace Chaptarr.Core.Test.Books
             var disabled = databaseType == DatabaseType.PostgreSQL ? "FALSE" : "0";
             connection.Execute($@"
                 UPDATE ""Authors"" SET ""Name"" = CASE ""Id"" WHEN 10 THEN 'Zulu' WHEN 20 THEN 'Alpha' ELSE 'ALPHA' END;
+                UPDATE ""Authors"" SET ""SortName"" = ""Name"", ""SortNameLastFirst"" = ""Name"";
 
                 INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""CleanTitle"", ""MediaType"", ""AudiobookMonitored"", ""EbookMonitored"", ""ReleaseDate"")
                 VALUES
@@ -559,6 +755,7 @@ namespace Chaptarr.Core.Test.Books
                     {
                         SeedLibraryFilterBooks(connection, databaseType);
                     }
+                    book_filing_sort_keys.Backfill(connection, null, false);
                 }
 
                 var database = new Database("main", () =>
@@ -612,6 +809,7 @@ namespace Chaptarr.Core.Test.Books
                     {
                         SeedLibraryFilterBooks(connection, DatabaseType.PostgreSQL);
                     }
+                    book_filing_sort_keys.Backfill(connection, null, true);
                 }
 
                 var database = new Database("book_index_filter_postgres", () =>
@@ -638,6 +836,11 @@ namespace Chaptarr.Core.Test.Books
                 CREATE TABLE ""Authors"" (
                     ""Id"" INTEGER PRIMARY KEY,
                     ""Name"" TEXT NULL,
+                    ""SortName"" TEXT NULL,
+                    ""SortNameLastFirst"" TEXT NULL,
+                    ""FilingSortName"" TEXT NULL,
+                    ""AudiobookPath"" TEXT NULL,
+                    ""EbookPath"" TEXT NULL,
                     ""AudiobookMonitored"" {booleanType} NULL,
                     ""AudiobookMonitorNewItems"" INTEGER NULL,
                     ""EbookMonitored"" {booleanType} NULL,
@@ -652,21 +855,34 @@ namespace Chaptarr.Core.Test.Books
                     ""Id"" INTEGER PRIMARY KEY,
                     ""AuthorId"" INTEGER NOT NULL,
                     ""Title"" TEXT NULL,
+                    ""SortTitle"" TEXT NULL,
                     ""CleanTitle"" TEXT NULL,
                     ""MediaType"" INTEGER NOT NULL,
                     ""AudiobookMonitored"" {booleanType} NOT NULL,
                     ""EbookMonitored"" {booleanType} NOT NULL,
-                    ""ReleaseDate"" {dateTimeType} NULL
+                    ""ReleaseDate"" {dateTimeType} NULL,
+                    ""Added"" {dateTimeType} NULL,
+                    ""AnyEditionOk"" {booleanType} NOT NULL DEFAULT TRUE,
+                    ""DurationMinutes"" INTEGER NULL,
+                    ""Ratings"" TEXT NULL
                 );
+                CREATE TABLE ""QualityProfiles"" (""Id"" INTEGER PRIMARY KEY, ""Name"" TEXT NULL);
             ");
 
             connection.Execute($@"
                 CREATE TABLE ""Editions"" (
                     ""Title"" TEXT NULL,
+                    ""SortTitle"" TEXT NULL,
                     ""Id"" INTEGER PRIMARY KEY,
                     ""BookId"" INTEGER NOT NULL,
-                    ""Monitored"" {booleanType} NOT NULL
+                    ""Monitored"" {booleanType} NOT NULL,
+                    ""ReleaseDate"" {dateTimeType} NULL,
+                    ""Ratings"" TEXT NULL,
+                    ""ReadingFormatId"" INTEGER NULL,
+                    ""Narrator"" TEXT NULL,
+                    ""NarratorNames"" TEXT NULL
                 );
+                CREATE UNIQUE INDEX ""IX_Editions_OneMonitoredPerBook"" ON ""Editions"" (""BookId"") WHERE ""Monitored"" = TRUE;
             ");
 
             connection.Execute(@"
@@ -720,7 +936,7 @@ namespace Chaptarr.Core.Test.Books
                 INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Monitored"")
                 VALUES
                     (10, 1, {trueValue}),
-                    (11, 1, {trueValue}),
+                    (11, 1, {falseValue}),
                     (20, 2, {trueValue}),
                     (30, 3, {trueValue}),
                     (40, 4, {trueValue}),
@@ -728,7 +944,7 @@ namespace Chaptarr.Core.Test.Books
                     (60, 6, {trueValue}),
                     (70, 7, {trueValue}),
                     (80, 8, {trueValue}),
-                    (81, 8, {trueValue});
+                    (81, 8, {falseValue});
             ");
 
             connection.Execute(@"

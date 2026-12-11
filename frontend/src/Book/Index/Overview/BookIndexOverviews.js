@@ -4,7 +4,7 @@ import { Grid, WindowScroller } from 'react-virtualized';
 import BookIndexItemConnector from 'Book/Index/BookIndexItemConnector';
 import Measure from 'Components/Measure';
 import dimensions from 'Styles/Variables/dimensions';
-import getIndexOfFirstCharacter from 'Utilities/Array/getIndexOfFirstCharacter';
+import { getBookFilingIndex } from 'Utilities/Book/getBookFilingKey';
 import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import BookIndexOverview from './BookIndexOverview';
 import styles from './BookIndexOverviews.css';
@@ -112,8 +112,8 @@ class BookIndexOverviews extends Component {
         rowIndex: scrollToIndex,
         columnIndex: 0
       });
-    } else if (jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
-      const index = getIndexOfFirstCharacter(items, sortKey, jumpToCharacter);
+    } else if (!this.props.getBookAtIndex && jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
+      const index = getBookFilingIndex(items, sortKey, jumpToCharacter);
 
       if (this._grid && index != null) {
 
@@ -306,7 +306,7 @@ BookIndexOverviews.propTypes = {
   isEditorActive: PropTypes.bool.isRequired,
   rowCount: PropTypes.number,
   getBookAtIndex: PropTypes.func,
-  dataVersion: PropTypes.number,
+  dataVersion: PropTypes.object,
   scrollToIndex: PropTypes.number,
   onRowsRendered: PropTypes.func
 };

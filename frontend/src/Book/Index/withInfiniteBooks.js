@@ -3,7 +3,12 @@ import PropTypes from 'prop-types';
 import React, { Component } from 'react';
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
+import Alert from 'Components/Alert';
+import Button from 'Components/Link/Button';
+import { kinds } from 'Helpers/Props';
 import * as bookInfiniteScrollActions from 'Store/Actions/bookInfiniteScrollActions';
+import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
+import translate from 'Utilities/String/translate';
 import getBookIndexQuery from './getBookIndexQuery';
 
 // Wait for a burst of book changes (a bulk edit, an author refresh) to settle before re-fetching.
@@ -26,8 +31,10 @@ function createMapStateToProps() {
         queryParams,
         totalCount: query.totalCount,
         pages: query.pages || {},
+        buckets: query.buckets,
         entities: bookInfiniteScroll.entities || {},
         pageSize: bookInfiniteScroll.pageSize,
+        queryVersion: query.version,
         changeVersion: bookInfiniteScroll.changeVersion
       };
     }
@@ -36,11 +43,11 @@ function createMapStateToProps() {
 
 const mapDispatchToProps = {
   dispatchSetActiveQuery: bookInfiniteScrollActions.setActiveQuery,
-  dispatchInvalidateQuery: bookInfiniteScrollActions.invalidateQuery,
+  dispatchClearQueries: bookInfiniteScrollActions.clearQueries,
   dispatchFetchBuckets: bookInfiniteScrollActions.fetchBookBuckets,
   dispatchFetchBooksForIndexRange: bookInfiniteScrollActions.fetchBooksForIndexRange,
   dispatchRefreshBooksQuery: bookInfiniteScrollActions.refreshBooksQuery,
-  dispatchJumpToLetter: bookInfiniteScrollActions.jumpToLetter,
+  dispatchFetchBooksPage: bookInfiniteScrollActions.fetchBooksPage,
   dispatchAbortAllRequests: bookInfiniteScrollActions.abortAllRequests
 };
 
@@ -54,15 +61,15 @@ function withInfiniteBooks(WrappedComponent) {
       super(props, context);
 
       this.state = {
-        scrollToIndex: null,
-        dataVersion: 0
+        scrollToIndex: null
       };
 
       this._renderedRange = null;
-      this._refreshAfterChanges = _.debounce(this.refreshRenderedRange, REFRESH_DELAY_MS);
+      this._refreshAfterChanges = _.debounce(this.refreshRenderedRange, REFRESH_DELAY_MS, { maxWait: 2000 });
     }
 
     componentDidMount() {
+      registerPagePopulator(this._refreshAfterChanges, ['bookChanged', 'bookSync', 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync', 'authorUpdated']);
       this.startQuery();
     }
 
@@ -70,24 +77,18 @@ function withInfiniteBooks(WrappedComponent) {
       const {
         queryKey,
         jumpToCharacter,
-        pages,
-        entities,
+        queryVersion,
         changeVersion
       } = this.props;
 
       if (prevProps.queryKey !== queryKey) {
         this._refreshAfterChanges.cancel();
         this._renderedRange = null;
-        this.props.dispatchInvalidateQuery(prevProps.queryKey);
+        this.props.dispatchAbortAllRequests({ queryKey: prevProps.queryKey });
+        this.props.dispatchClearQueries({ clearEntities: true });
         this.startQuery();
-      } else if (changeVersion !== prevProps.changeVersion) {
+      } else if (changeVersion !== prevProps.changeVersion || (prevProps.queryVersion != null && queryVersion !== prevProps.queryVersion)) {
         this._refreshAfterChanges();
-      }
-
-      // Virtualized grids only redraw when their props change, so give the view a value that
-      // changes whenever loaded books do.
-      if (pages !== prevProps.pages || entities !== prevProps.entities) {
-        this.setState((state) => ({ dataVersion: state.dataVersion + 1 }));
       }
 
       if (jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
@@ -96,8 +97,10 @@ function withInfiniteBooks(WrappedComponent) {
     }
 
     componentWillUnmount() {
+      unregisterPagePopulator(this._refreshAfterChanges);
       this._refreshAfterChanges.cancel();
       this.props.dispatchAbortAllRequests();
+      this.props.dispatchClearQueries({ clearEntities: true });
     }
 
     //
@@ -115,7 +118,7 @@ function withInfiniteBooks(WrappedComponent) {
       this.props.dispatchFetchBooksForIndexRange({
         queryKey,
         startIndex: 0,
-        stopIndex: pageSize * 2 - 1
+        stopIndex: pageSize - 1
       });
     }
 
@@ -135,17 +138,10 @@ function withInfiniteBooks(WrappedComponent) {
     };
 
     jumpToCharacter(letter) {
-      const { queryKey } = this.props;
-
-      this.props.dispatchJumpToLetter({ queryKey, letter }).then(({ targetIndex }) => {
-        // Ignore the result if the query changed while the jump was loading.
-        if (queryKey === this.props.queryKey) {
-          // Clear first so jumping to the same letter again still scrolls.
-          this.setState({ scrollToIndex: null }, () => {
-            this.setState({ scrollToIndex: targetIndex });
-          });
-        }
-      });
+      const target = this.props.buckets?.cumulativeIndexes[letter];
+      if (target != null) {
+        this.setState({ scrollToIndex: null }, () => this.setState({ scrollToIndex: target }));
+      }
     }
 
     getBookAtIndex = (index) => {
@@ -171,6 +167,18 @@ function withInfiniteBooks(WrappedComponent) {
       this.props.dispatchFetchBooksForIndexRange({ queryKey, startIndex, stopIndex });
     };
 
+    onRetry = () => {
+      const { queryKey, buckets, pages } = this.props;
+      if (buckets?.status === 'failed') {
+        this.props.dispatchFetchBuckets({ queryKey });
+      }
+      Object.entries(pages).forEach(([index, page]) => {
+        if (page.status === 'failed') {
+          this.props.dispatchFetchBooksPage({ queryKey, pageIndex: Number(index), retry: true });
+        }
+      });
+    };
+
     //
     // Render
 
@@ -181,28 +189,38 @@ function withInfiniteBooks(WrappedComponent) {
         queryKey,
         queryParams,
         pages,
+        buckets,
         entities,
         pageSize,
         changeVersion,
+        queryVersion,
         dispatchSetActiveQuery,
-        dispatchInvalidateQuery,
+        dispatchClearQueries,
         dispatchFetchBuckets,
         dispatchFetchBooksForIndexRange,
         dispatchRefreshBooksQuery,
-        dispatchJumpToLetter,
+        dispatchFetchBooksPage,
         dispatchAbortAllRequests,
         ...otherProps
       } = this.props;
 
+      const hasError = buckets?.status === 'failed' || Object.values(pages).some((page) => page.status === 'failed');
       return (
-        <WrappedComponent
-          {...otherProps}
-          rowCount={totalCount ?? 0}
-          getBookAtIndex={this.getBookAtIndex}
-          dataVersion={this.state.dataVersion}
-          scrollToIndex={this.state.scrollToIndex}
-          onRowsRendered={this.onRowsRendered}
-        />
+        <>
+          {hasError &&
+            <Alert kind={kinds.DANGER} role="alert">
+              {translate('NarratorDetailsUnableToLoadBooks')} <Button onPress={this.onRetry}>{translate('Retry')}</Button>
+            </Alert>
+          }
+          <WrappedComponent
+            {...otherProps}
+            rowCount={totalCount ?? 0}
+            getBookAtIndex={this.getBookAtIndex}
+            dataVersion={entities}
+            scrollToIndex={this.state.scrollToIndex}
+            onRowsRendered={this.onRowsRendered}
+          />
+        </>
       );
     }
   }
@@ -213,15 +231,17 @@ function withInfiniteBooks(WrappedComponent) {
     queryParams: PropTypes.object.isRequired,
     totalCount: PropTypes.number,
     pages: PropTypes.object.isRequired,
+    buckets: PropTypes.object,
     entities: PropTypes.object.isRequired,
     pageSize: PropTypes.number.isRequired,
     changeVersion: PropTypes.number.isRequired,
+    queryVersion: PropTypes.number,
     dispatchSetActiveQuery: PropTypes.func.isRequired,
-    dispatchInvalidateQuery: PropTypes.func.isRequired,
+    dispatchClearQueries: PropTypes.func.isRequired,
     dispatchFetchBuckets: PropTypes.func.isRequired,
     dispatchFetchBooksForIndexRange: PropTypes.func.isRequired,
     dispatchRefreshBooksQuery: PropTypes.func.isRequired,
-    dispatchJumpToLetter: PropTypes.func.isRequired,
+    dispatchFetchBooksPage: PropTypes.func.isRequired,
     dispatchAbortAllRequests: PropTypes.func.isRequired
   };
 
