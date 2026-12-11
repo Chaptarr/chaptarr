@@ -1037,8 +1037,14 @@ namespace Chaptarr.Api.V1.Books
             [FromQuery] string sortKey = null,
             [FromQuery] string sortDirection = null)
         {
+            var started = Stopwatch.GetTimestamp();
             var normalizedMediaType = MediaTypeParameterParser.NormalizeOptional(mediaType);
-            return Ok(_bookService.GetBookIds(includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library, searchEligibleOnly, ordered, sortKey, sortDirection));
+            var ids = _bookService.GetBookIds(includeUnmonitored, normalizedMediaType, downloaded, monitored, missing, wanted, library, searchEligibleOnly, ordered, sortKey, sortDirection);
+
+            _logger.Debug("[API-INFINITE-SCROLL] Book IDs returned: {0} ids, mediaType={1}, ordered={2}, sortKey={3}, searchEligibleOnly={4}, preparationMs={5:F0}",
+                ids.Count, normalizedMediaType, ordered, sortKey, searchEligibleOnly, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+
+            return Ok(ids);
         }
 
         [HttpGet("paged")]
