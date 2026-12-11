@@ -362,13 +362,13 @@ namespace NzbDrone.Core.Books
                             return !otherRoot.IsNotNullOrWhiteSpace() && !booksByAuthor[author.Id].Any(book => book.MediaType != mediaType.Value);
                         }
 
-                        var finalSideAuthorIds = authors.Where(IsFinalSide).Select(author => author.Id).ToHashSet();
-                        var sideBooks = booksByAuthor.Values.SelectMany(books => books)
+                        var finalSideAuthors = authors.Where(IsFinalSide).ToList();
+                        var finalSideBooks = finalSideAuthors.SelectMany(author => booksByAuthor[author.Id])
                             .Where(book => book.MediaType == mediaType.Value).ToList();
-                        bookService.DeleteManyForAuthorDelete(sideBooks.Where(book => finalSideAuthorIds.Contains(book.AuthorId)).ToList(),
-                            filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
-                        bookService.DeleteMany(sideBooks.Where(book => !finalSideAuthorIds.Contains(book.AuthorId)).ToList(),
-                            filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
+                        var survivingBooks = authors.Except(finalSideAuthors).SelectMany(author => booksByAuthor[author.Id])
+                            .Where(book => book.MediaType == mediaType.Value).ToList();
+                        bookService.DeleteManyForAuthorDelete(finalSideBooks, filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
+                        bookService.DeleteMany(survivingBooks, filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
                         var removedAuthors = new List<Author>();
                         foreach (var author in authors)
                         {

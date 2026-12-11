@@ -626,6 +626,26 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void mixed_scoped_delete_notifies_per_book_only_for_the_surviving_author()
+        {
+            using var s = new Sandbox(publishBookNotifications: true);
+            s.Root("audio");
+            s.Root("ebook");
+            var finalSide = s.Author("audio/Gone", "audio/Gone");
+            var survivor = s.Author("audio/Kept", "audio/Kept", "ebook/Kept");
+            s.Track(finalSide, "audio/Gone/Book.m4b");
+            s.Track(survivor, "audio/Kept/Book.m4b");
+            s.Track(survivor, "ebook/Kept/Book.epub");
+
+            s.Service.DeleteAuthors(new List<int> { finalSide.Id, survivor.Id }, true, mediaType: BookMediaType.Audiobook);
+
+            Assert.That(s.Authors, Does.Not.Contain(finalSide));
+            Assert.That(s.Authors, Does.Contain(survivor));
+            Assert.That(s.AuthorNotifications.Select(n => n.Author.Id), Is.EqualTo(new[] { finalSide.Id }));
+            Assert.That(s.BookNotifications.Select(n => n.Book.Author.Id), Is.EqualTo(new[] { survivor.Id }));
+        }
+
+        [Test]
         public void queued_scans_flush_when_final_author_teardown_fails()
         {
             using var s = new Sandbox(publishBookNotifications: true);
