@@ -75,6 +75,42 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
             Assert.That(Encoding.ASCII.GetString(ContentLanguageDetector.DecompressPalmDoc(compressed)), Is.EqualTo("abcabc"));
         }
 
+        [Test]
+        public void huge_chapter_is_sampled_not_read_whole()
+        {
+            // ~5 MB of text compresses to a few KB; only the sample budget is decoded.
+            using var epub = Epub(Repeat(English, 25_000));
+            Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.EqualTo("eng"));
+        }
+
+        [Test]
+        public void package_language_is_used_when_text_is_too_short()
+        {
+            using var epub = Epub(German, "de-DE");
+            Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.EqualTo("deu"));
+        }
+
+        [Test]
+        public void package_language_does_not_overrule_text()
+        {
+            using (var epub = Epub(Repeat(German, 30), "en"))
+            {
+                Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.EqualTo("deu"));
+            }
+
+            using (var mixed = Epub(Repeat(German + English, 20), "en"))
+            {
+                Assert.That(ContentLanguageDetector.DetectEpub(mixed), Is.Null, "mixed text stays unclear");
+            }
+        }
+
+        [Test]
+        public void conflicting_package_languages_are_ignored()
+        {
+            using var epub = Epub(German, "de", "en");
+            Assert.That(ContentLanguageDetector.DetectEpub(epub), Is.Null);
+        }
+
         [TestCase("language", "de", "deu")]
         [TestCase("language", "German", "deu")]
         [TestCase("ID3v2:TLAN", "eng", "eng")]
@@ -95,6 +131,20 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
         }
 
         [Test]
+        public void conflicting_tags_across_keys_are_not_classified()
+        {
+            var tags = new Dictionary<string, List<string>>
+            {
+                ["ID3v2:TLAN"] = new List<string> { "deu" },
+                ["ID3v2:TXXX:LANGUAGE"] = new List<string> { "eng" },
+            };
+            Assert.That(ContentLanguageDetector.DetectFromTags(tags), Is.Null);
+
+            tags["ID3v2:TXXX:LANGUAGE"] = new List<string> { "German" };
+            Assert.That(ContentLanguageDetector.DetectFromTags(tags), Is.EqualTo("deu"), "agreeing tags still count");
+        }
+
+        [Test]
         public void unreadable_files_are_not_classified()
         {
             var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".epub");
@@ -111,13 +161,19 @@ namespace Chaptarr.Core.Test.MediaFiles.ContentLanguage
 
         internal static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
 
-        internal static MemoryStream Epub(string bodyText)
+        internal static MemoryStream Epub(string bodyText, params string[] packageLanguages)
         {
             var stream = new MemoryStream();
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
             {
                 Write(zip, "mimetype", "application/epub+zip");
                 Write(zip, "OEBPS/chapter1.xhtml", $"<html><body><p>{bodyText}</p></body></html>");
+                if (packageLanguages.Length > 0)
+                {
+                    Write(zip, "META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>");
+                    var languages = string.Concat(packageLanguages.Select(l => $"<dc:language>{l}</dc:language>"));
+                    Write(zip, "OEBPS/content.opf", $"<package><metadata>{languages}</metadata></package>");
+                }
             }
 
             stream.Position = 0;

@@ -205,6 +205,7 @@ namespace NzbDrone.Core.Download
                 {
                     _logger.Warn("Download {0} ({1}) marked as failed: {2}",
                         trackedDownload.DownloadItem.Title, trackedDownload.DownloadItem.DownloadId, contentMismatch);
+                    PublishTrackedDownloadUpdated(trackedDownload);
                     return;
                 }
 

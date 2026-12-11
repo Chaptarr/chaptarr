@@ -27,6 +27,8 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
 
         private static readonly Regex MarkupRegex = new Regex("<[^>]+>", RegexOptions.Compiled);
         private static readonly Regex WordRegex = new Regex(@"[\p{L}]+", RegexOptions.Compiled);
+        private static readonly Regex RootfileRegex = new Regex(@"full-path\s*=\s*""([^""]+)""", RegexOptions.Compiled);
+        private static readonly Regex DcLanguageRegex = new Regex(@"<dc:language[^>]*>\s*([^<]+?)\s*</dc:language>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // High-frequency function words per language (ISO 639-2/T codes as used by metadata profiles).
         private static readonly Dictionary<string, HashSet<string>> StopWords = new Dictionary<string, HashSet<string>>
@@ -102,15 +104,64 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
             var sample = new StringBuilder();
             foreach (var entry in documents)
             {
-                using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
-                sample.Append(MarkupRegex.Replace(reader.ReadToEnd(), " ")).Append(' ');
-                if (sample.Length > MaxSampleChars)
+                // Read at most the remaining sample budget so a huge (highly compressed) chapter
+                // is never decompressed into memory as a whole.
+                var raw = ReadBounded(entry, MaxSampleChars - sample.Length);
+                sample.Append(MarkupRegex.Replace(raw, " ")).Append(' ');
+                if (sample.Length >= MaxSampleChars)
                 {
                     break;
                 }
             }
 
-            return DetectText(sample.ToString());
+            var detected = Classify(sample.ToString(), out var insufficientText);
+
+            // The package language is only a secondary signal: used when there is too little text
+            // to classify (e.g. image-only or DRM content), never to overrule mixed-language text.
+            return detected ?? (insufficientText ? ReadEpubPackageLanguage(zip) : null);
+        }
+
+        private static string ReadBounded(ZipArchiveEntry entry, int maxChars)
+        {
+            if (maxChars <= 0)
+            {
+                return string.Empty;
+            }
+
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+            var buffer = new char[maxChars];
+            var read = 0;
+            int count;
+            while (read < maxChars && (count = reader.Read(buffer, read, maxChars - read)) > 0)
+            {
+                read += count;
+            }
+
+            return new string(buffer, 0, read);
+        }
+
+        private static string ReadEpubPackageLanguage(ZipArchive zip)
+        {
+            var container = zip.GetEntry("META-INF/container.xml");
+            if (container == null)
+            {
+                return null;
+            }
+
+            var rootfile = RootfileRegex.Match(ReadBounded(container, 16_384));
+            var package = rootfile.Success ? zip.GetEntry(rootfile.Groups[1].Value) : null;
+            if (package == null)
+            {
+                return null;
+            }
+
+            var languages = DcLanguageRegex.Matches(ReadBounded(package, 262_144))
+                .Select(m => m.Groups[1].Value.CanonicalizeLanguage())
+                .Where(l => l != null)
+                .Distinct()
+                .ToList();
+
+            return languages.Count == 1 ? languages[0] : null;
         }
 
         public static string DetectMobi(byte[] raw)
@@ -174,8 +225,11 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
             return null;
         }
 
-        public static string DetectText(string text)
+        public static string DetectText(string text) => Classify(text, out _);
+
+        private static string Classify(string text, out bool insufficientText)
         {
+            insufficientText = true;
             if (string.IsNullOrWhiteSpace(text))
             {
                 return null;
@@ -197,7 +251,8 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
             var best = ranked[0];
             var runnerUp = ranked[1].Value;
 
-            if (best.Value < MinimumHits || best.Value < DominanceFactor * Math.Max(runnerUp, 1))
+            insufficientText = best.Value < MinimumHits;
+            if (insufficientText || best.Value < DominanceFactor * Math.Max(runnerUp, 1))
             {
                 return null;
             }
@@ -212,30 +267,20 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
                 return null;
             }
 
-            foreach (var (key, values) in tags)
-            {
-                if (!key.Equals("language", StringComparison.OrdinalIgnoreCase) &&
-                    !key.EndsWith(":TLAN", StringComparison.OrdinalIgnoreCase) &&
-                    !key.EndsWith(":LANGUAGE", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+            // Collect every language tag (e.g. ID3 TLAN and TXXX:LANGUAGE) before deciding, so
+            // conflicting tags never count as evidence. Only one unambiguous language counts.
+            var languages = tags
+                .Where(t => t.Key.Equals("language", StringComparison.OrdinalIgnoreCase) ||
+                            t.Key.EndsWith(":TLAN", StringComparison.OrdinalIgnoreCase) ||
+                            t.Key.EndsWith(":LANGUAGE", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(t => t.Value ?? new List<string>())
+                .SelectMany(v => (v ?? string.Empty).Split(new[] { ';', ',', '/' }, StringSplitOptions.RemoveEmptyEntries))
+                .Select(v => v.Trim().CanonicalizeLanguage())
+                .Where(v => v != null)
+                .Distinct()
+                .ToList();
 
-                var languages = (values ?? new List<string>())
-                    .SelectMany(v => (v ?? string.Empty).Split(new[] { ';', ',', '/' }, StringSplitOptions.RemoveEmptyEntries))
-                    .Select(v => v.Trim().CanonicalizeLanguage())
-                    .Where(v => v != null)
-                    .Distinct()
-                    .ToList();
-
-                // Only a single, unambiguous tag counts as evidence.
-                if (languages.Count == 1)
-                {
-                    return languages[0];
-                }
-            }
-
-            return null;
+            return languages.Count == 1 ? languages[0] : null;
         }
 
         internal static byte[] DecompressPalmDoc(byte[] data)

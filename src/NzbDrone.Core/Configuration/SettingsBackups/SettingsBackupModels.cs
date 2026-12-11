@@ -316,8 +316,8 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
         public bool CopyUsingHardlinks { get; set; }
         public bool ImportExtraFiles { get; set; }
         public string ExtraFileExtensions { get; set; }
-        public bool VerifyContentLanguageOnImport { get; set; }
-        public bool FailDownloadOnContentMismatch { get; set; }
+        public bool? VerifyContentLanguageOnImport { get; set; }
+        public bool? FailDownloadOnContentMismatch { get; set; }
 
         public int AudiobookConversionConcurrentConversions { get; set; }
         public int AudiobookConversionMaxBitrate { get; set; }

@@ -8,7 +8,8 @@ namespace NzbDrone.Core.Download
 {
     public class DownloadEventHub : IHandle<DownloadFailedEvent>,
                                     IHandle<DownloadCompletedEvent>,
-                                    IHandle<DownloadCanBeRemovedEvent>
+                                    IHandle<DownloadCanBeRemovedEvent>,
+                                    IHandle<DownloadFailedRemovalRetryEvent>
     {
         private readonly ICompletedDownloadService _completedDownloadService;
         private readonly IProvideDownloadClient _downloadClientProvider;
@@ -47,6 +48,28 @@ namespace NzbDrone.Core.Download
             }
 
             if (ShouldPreserveDownloadClientItem(trackedDownload))
+            {
+                return;
+            }
+
+            RemoveFromDownloadClient(trackedDownload, downloadClient);
+        }
+
+        // Completes the client removal of a failed download that was deferred because the client still
+        // needed it (e.g. seeding). Blocklisting and redownload already happened with the original failure.
+        public void Handle(DownloadFailedRemovalRetryEvent message)
+        {
+            var trackedDownload = message.TrackedDownload;
+            if (trackedDownload.DownloadItem.Removed || !trackedDownload.DownloadItem.CanBeRemoved)
+            {
+                return;
+            }
+
+            trackedDownload.PendingFailedRemoval = false;
+            var downloadClient = _downloadClientProvider.Get(trackedDownload.DownloadClient);
+            var definition = downloadClient.Definition as DownloadClientDefinition;
+
+            if (!definition.RemoveFailedDownloads || ShouldPreserveDownloadClientItem(trackedDownload))
             {
                 return;
             }

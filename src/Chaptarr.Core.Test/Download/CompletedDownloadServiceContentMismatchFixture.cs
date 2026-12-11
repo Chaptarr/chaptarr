@@ -57,6 +57,7 @@ namespace Chaptarr.Core.Test.Download
             Assert.That(failures, Is.EqualTo(new[] { message }));
             Assert.That(tracked.State, Is.Not.EqualTo(TrackedDownloadState.ImportBlocked));
             Assert.That(events, Has.None.InstanceOf<BookImportIncompleteEvent>());
+            Assert.That(events.Last(), Is.InstanceOf<TrackedDownloadUpdatedEvent>(), "the queue must see the failed state");
         }
 
         [TestCase(ContentLanguageVerifier.RejectionCategory, LanguageMessage)]
