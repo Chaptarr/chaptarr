@@ -218,6 +218,14 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
             var compression = ReadUInt16(record0, 0);
             var textRecords = ReadUInt16(record0, 8);
 
+            // Encrypted (DRM) content can't be sampled, and its locale alone is no evidence.
+            if (ReadUInt16(record0, 12) != 0)
+            {
+                return null;
+            }
+
+            var isMobi = record0.Length >= 0x60 && Encoding.ASCII.GetString(record0, 16, 4) == "MOBI";
+
             // 1 = uncompressed, 2 = PalmDOC. HUFF/CDIC (17480) is not sampled; the locale is used instead.
             var insufficientText = true;
             if (compression == 1 || compression == 2)
@@ -230,19 +238,27 @@ namespace NzbDrone.Core.MediaFiles.ContentLanguage
                 }
 
                 var bytes = text.ToArray();
-                var detected = Classify(MarkupRegex.Replace(Encoding.UTF8.GetString(bytes), " "), out var utf8Insufficient)
-                               ?? Classify(MarkupRegex.Replace(Encoding.Latin1.GetString(bytes), " "), out insufficientText);
-                if (detected != null)
-                {
-                    return detected;
-                }
 
-                insufficientText &= utf8Insufficient;
+                // Use the declared text encoding (65001 = UTF-8, 1252 = Windows-1252, whose letters match
+                // Latin-1). Without one, Latin-1 is only tried when UTF-8 yields too little text, so a
+                // mis-decoding can never turn mixed text into a confident result.
+                var declared = isMobi ? ReadUInt32(record0, 28) : 0;
+                var encodings = declared == 65001 ? new[] { Encoding.UTF8 }
+                    : declared == 1252 ? new[] { Encoding.Latin1 }
+                    : new[] { Encoding.UTF8, Encoding.Latin1 };
+                foreach (var encoding in encodings)
+                {
+                    var detected = Classify(MarkupRegex.Replace(encoding.GetString(bytes), " "), out insufficientText);
+                    if (detected != null || !insufficientText)
+                    {
+                        return detected;
+                    }
+                }
             }
 
             // Like the EPUB package language, the header locale only helps when there is too little
             // text; it never overrules text that is mixed.
-            if (insufficientText && record0.Length >= 0x60 && Encoding.ASCII.GetString(record0, 16, 4) == "MOBI")
+            if (insufficientText && isMobi)
             {
                 var locale = (int)(ReadUInt32(record0, 0x5C) & 0xFF);
                 if (MobiLocales.TryGetValue(locale, out var language))
