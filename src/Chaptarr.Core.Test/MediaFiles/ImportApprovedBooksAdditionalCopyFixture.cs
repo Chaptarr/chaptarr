@@ -2282,7 +2282,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     mover,
                     Proxy<IHistoryService>(),
                     Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                    new NoOpEventAggregator(),
+                    new NoOpEventAggregator(), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     Proxy<IManageCommandQueue>(),
                     Proxy<ISeriesBookLinkService>(),
                     Proxy<ISeriesService>(),
