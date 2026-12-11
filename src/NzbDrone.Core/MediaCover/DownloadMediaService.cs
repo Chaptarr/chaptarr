@@ -1,8 +1,8 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
 using System.Linq;
+using System.Diagnostics;
 using NLog;
-using NzbDrone.Common.Disk;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.MediaCover.Commands;
 using NzbDrone.Core.Datastore;
@@ -18,7 +18,6 @@ namespace NzbDrone.Core.MediaCover
         private readonly IBookService _bookService;
         private readonly IDeferredCoverService _deferredCoverService;
         private readonly IMapCoversToLocal _mediaCoverService;
-        private readonly IDiskProvider _diskProvider;
         private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
 
@@ -26,7 +25,6 @@ namespace NzbDrone.Core.MediaCover
                                   IBookService bookService,
                                   IDeferredCoverService deferredCoverService,
                                   IMapCoversToLocal mediaCoverService,
-                                  IDiskProvider diskProvider,
                                   IEventAggregator eventAggregator,
                                   Logger logger)
         {
@@ -34,7 +32,6 @@ namespace NzbDrone.Core.MediaCover
             _bookService = bookService;
             _deferredCoverService = deferredCoverService;
             _mediaCoverService = mediaCoverService;
-            _diskProvider = diskProvider;
             _eventAggregator = eventAggregator;
             _logger = logger;
         }
@@ -54,29 +51,13 @@ namespace NzbDrone.Core.MediaCover
 
             _logger.Debug("Downloading media for author {0}: {1}", author.Id, author.Name);
 
-            if (message.ForceDownload)
-            {
-                // Delete existing covers to force re-download
-                var authorCoverPath = Path.Combine(_diskProvider.GetParentFolder(_mediaCoverService.GetCoverPath(author.Id, MediaCoverEntity.Author, MediaCoverTypes.Poster, ".jpg")));
-                if (_diskProvider.FolderExists(authorCoverPath))
-                {
-                    _logger.Debug("Deleting existing covers for forced download");
-                    _diskProvider.DeleteFolder(authorCoverPath, true);
-                }
-            }
+            _mediaCoverService.EnsureAuthorCovers(author, message.ForceDownload);
 
-            // Directly download author covers instead of publishing event
-            // This ensures covers are downloaded immediately on import
-            _mediaCoverService.EnsureAuthorCovers(author);
-            
             // Also download covers for all books by this author
             var books = _bookService.GetBooksByAuthor(author.Id);
-            if (!_deferredCoverService.MarkBooksForCoverDownload(books.Select(b => b.Id)))
+            if (!_deferredCoverService.MarkBooksForCoverDownload(books.Select(book => book.Id)))
             {
-                foreach (var book in books)
-                {
-                    _mediaCoverService.EnsureBookCovers(book);
-                }
+                _mediaCoverService.EnsureBookCoversForBooks(books);
             }
 
             // Publish event to notify UI and other subsystems
@@ -85,31 +66,53 @@ namespace NzbDrone.Core.MediaCover
 
         public void Execute(DownloadBookMediaCommand message)
         {
-            Book book;
+            var bookIds = message.BookIds?.Where(id => id > 0).Distinct().ToList() ?? new List<int>();
+            var timer = Stopwatch.StartNew();
+            var loaded = 0;
             try
             {
-                book = _bookService.GetBook(message.BookId);
-            }
-            catch (ModelNotFoundException)
-            {
-                _logger.Warn("Book {0} not found", message.BookId);
-                return;
-            }
-
-            _logger.Debug("Downloading media for book {0}: {1}", book.Id, book.Title);
-
-            if (message.ForceDownload)
-            {
-                // Delete existing covers to force re-download
-                var bookCoverPath = Path.Combine(_diskProvider.GetParentFolder(_mediaCoverService.GetCoverPath(book.Id, MediaCoverEntity.Book, MediaCoverTypes.Cover, ".jpg")));
-                if (_diskProvider.FolderExists(bookCoverPath))
+                if (bookIds.Count > 0)
                 {
-                    _logger.Debug("Deleting existing covers for forced download");
-                    _diskProvider.DeleteFolder(bookCoverPath, true);
-                }
-            }
+                    List<Book> books;
+                    try
+                    {
+                        books = _bookService.GetExistingBooks(bookIds);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _deferredCoverService.RequeueBooksForCoverDownload(bookIds);
+                        throw;
+                    }
+                    if (books.Count != bookIds.Count)
+                    {
+                        _logger.Warn("Skipping cover downloads for {0} deleted books", bookIds.Count - books.Count);
+                    }
 
-            _mediaCoverService.EnsureBookCovers(book);
+                    loaded = books.Count;
+                    _mediaCoverService.EnsureBookCoversForBooks(books, message.ForceDownload);
+                    return;
+                }
+
+                Book book;
+                try
+                {
+                    book = _bookService.GetBook(message.BookId);
+                }
+                catch (ModelNotFoundException)
+                {
+                    _logger.Warn("Book {0} not found", message.BookId);
+                    return;
+                }
+
+                loaded = 1;
+
+                _mediaCoverService.EnsureBookCovers(book, message.ForceDownload);
+            }
+            finally
+            {
+                _logger.Debug("Cover request: {0}/{1} books loaded, {2}ms", loaded, bookIds.Count > 0 ? bookIds.Count : 1, timer.ElapsedMilliseconds);
+            }
         }
+
     }
 }

@@ -15,6 +15,7 @@ import VirtualTableRowCell from 'Components/Table/Cells/VirtualTableRowCell';
 import VirtualTableSelectCell from 'Components/Table/Cells/VirtualTableSelectCell';
 import TagListConnector from 'Components/TagListConnector';
 import { icons } from 'Helpers/Props';
+import getBookAuthorPath from 'Utilities/Book/getBookAuthorPath';
 import formatDurationMinutes from 'Utilities/Date/formatDurationMinutes';
 import formatBytes from 'Utilities/Number/formatBytes';
 import translate from 'Utilities/String/translate';
@@ -93,11 +94,14 @@ class BookIndexRow extends Component {
       hasFiles,
       anyEditionOk,
       selectedMediaType,
+      mediaType,
       title,
       author,
       authorTitle,
       narrator,
       narratorNames,
+      narrators,
+      availableNarratorCredits,
       availableNarrators,
       durationMinutes,
       titleSlug,
@@ -122,7 +126,6 @@ class BookIndexRow extends Component {
       onSelectedChange
     } = this.props;
 
-    const hasNarrator = narrator && (typeof narrator !== 'string' || narrator.trim().length > 0);
     const showNarratorPicker = selectedMediaType === 'audiobook';
 
     const {
@@ -217,11 +220,13 @@ class BookIndexRow extends Component {
                   key={name}
                   className={styles[name]}
                 >
-                  {statistics.bookFileCount > 0 || hasNarrator || showNarratorPicker ? (
+                  {(mediaType || selectedMediaType) === 'audiobook' ? (
                     <NarratorCell
                       bookId={id}
                       narrator={narrator}
                       narratorNames={narratorNames}
+                      narrators={narrators}
+                      availableNarratorCredits={availableNarratorCredits}
                       availableNarrators={availableNarrators}
                       hasFiles={hasFilesForDisplay}
                       hasPinnedEdition={hasPinnedEdition}
@@ -295,7 +300,7 @@ class BookIndexRow extends Component {
                   key={name}
                   className={styles[name]}
                 >
-                  {author?.path ?? ''}
+                  {getBookAuthorPath(this.props)}
                 </VirtualTableRowCell>
               );
             }
@@ -404,6 +409,7 @@ class BookIndexRow extends Component {
         />
 
         <DeleteAuthorModal
+          selectedMediaType={this.props.mediaType}
           isOpen={isDeleteAuthorModalOpen}
           authorId={authorId}
           onModalClose={this.onDeleteAuthorModalClose}
@@ -421,6 +427,7 @@ class BookIndexRow extends Component {
 }
 
 BookIndexRow.propTypes = {
+  mediaType: PropTypes.string,
   id: PropTypes.number.isRequired,
   authorId: PropTypes.number.isRequired,
   audiobookMonitored: PropTypes.bool,
@@ -435,6 +442,8 @@ BookIndexRow.propTypes = {
   authorTitle: PropTypes.string,
   narrator: PropTypes.string,
   narratorNames: PropTypes.arrayOf(PropTypes.string),
+  narrators: PropTypes.arrayOf(PropTypes.object),
+  availableNarratorCredits: PropTypes.arrayOf(PropTypes.object),
   availableNarrators: PropTypes.arrayOf(PropTypes.string),
   duration: PropTypes.string,
   durationMinutes: PropTypes.number,

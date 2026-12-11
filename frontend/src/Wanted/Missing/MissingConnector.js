@@ -4,10 +4,12 @@ import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import * as commandNames from 'Commands/commandNames';
 import withCurrentPage from 'Components/withCurrentPage';
+import { set } from 'Store/Actions/baseActions';
 import { executeCommand } from 'Store/Actions/commandActions';
 import { clearQueueDetails, fetchQueueDetails } from 'Store/Actions/queueActions';
 import * as wantedActions from 'Store/Actions/wantedActions';
 import createCommandExecutingSelector from 'Store/Selectors/createCommandExecutingSelector';
+import getBookColumnsForMediaType, { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
 import hasDifferentItems from 'Utilities/Object/hasDifferentItems';
 import selectUniqueIds from 'Utilities/Object/selectUniqueIds';
 import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
@@ -25,7 +27,9 @@ function createMapStateToProps() {
         isAuthorPopulated: authors.isPopulated,
         isSearchingForMissingBooks,
         isSaving: missing.items.filter((m) => m.isSaving).length > 1,
-        ...missing
+        ...missing,
+        sortKey: getBookSortKeyForMediaType(missing.sortKey, missing.selectedMediaType),
+        columns: getBookColumnsForMediaType(missing.columns, missing.selectedMediaType)
       };
     }
   );
@@ -33,6 +37,7 @@ function createMapStateToProps() {
 
 const mapDispatchToProps = {
   ...wantedActions,
+  onSearchCountError: (error) => set({ section: 'wanted.missing', error }),
   executeCommand,
   fetchQueueDetails,
   clearQueueDetails

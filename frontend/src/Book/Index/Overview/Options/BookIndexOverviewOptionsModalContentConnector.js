@@ -1,13 +1,13 @@
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
-import { setAuthorOverviewOption } from 'Store/Actions/authorIndexActions';
+import { setBookOverviewOption } from 'Store/Actions/bookIndexActions';
 import BookIndexOverviewOptionsModalContent from './BookIndexOverviewOptionsModalContent';
 
 function createMapStateToProps() {
   return createSelector(
-    (state) => state.authorIndex,
-    (authorIndex) => {
-      return authorIndex.overviewOptions;
+    (state) => state.bookIndex,
+    (bookIndex) => {
+      return bookIndex.overviewOptions;
     }
   );
 }
@@ -15,7 +15,7 @@ function createMapStateToProps() {
 function createMapDispatchToProps(dispatch, props) {
   return {
     onChangeOverviewOption(payload) {
-      dispatch(setAuthorOverviewOption(payload));
+      dispatch(setBookOverviewOption(payload));
     }
   };
 }

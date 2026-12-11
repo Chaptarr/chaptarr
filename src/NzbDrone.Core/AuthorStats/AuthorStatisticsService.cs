@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NzbDrone.Common.Cache;
@@ -11,8 +12,10 @@ namespace NzbDrone.Core.AuthorStats
 {
     public interface IAuthorStatisticsService
     {
+        List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds);
         List<AuthorStatistics> AuthorStatistics();
         AuthorStatistics AuthorStatistics(int authorId);
+        List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds);
         List<AuthorStatistics> AuthorStatistics(string mediaType);
         AuthorStatistics AuthorStatistics(int authorId, string mediaType);
         List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType);
@@ -26,6 +29,7 @@ namespace NzbDrone.Core.AuthorStats
         IHandle<AuthorDeletedEvent>,
         IHandle<BookAddedEvent>,
         IHandle<BookDeletedEvent>,
+        IHandle<LibraryIdentityChangedEvent>,
         IHandle<BookImportedEvent>,
         IHandle<BookEditedEvent>,
         IHandle<BookUpdatedEvent>,
@@ -55,6 +59,11 @@ namespace NzbDrone.Core.AuthorStats
             InvalidateAuthorCaches(authorId);
         }
 
+        public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds)
+        {
+            return _authorStatisticsRepository.GetBookStatistics(bookIds);
+        }
+
         public List<AuthorStatistics> AuthorStatistics()
         {
             var bookStatistics = _cache.Get("AllAuthors", () => _authorStatisticsRepository.AuthorStatistics());
@@ -71,6 +80,26 @@ namespace NzbDrone.Core.AuthorStats
             }
 
             return MapAuthorStatistics(statistics);
+        }
+
+        public List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds)
+        {
+            var ids = authorIds?.Distinct().ToArray() ?? Array.Empty<int>();
+            var statisticsByAuthor = ids.ToDictionary(id => id, id => _cache.Find(id.ToString()));
+            var missingIds = ids.Where(id => statisticsByAuthor[id] == null).ToArray();
+            if (missingIds.Length > 0)
+            {
+                var fetched = _authorStatisticsRepository.AuthorStatistics(missingIds).ToLookup(statistics => statistics.AuthorId);
+                foreach (var id in missingIds)
+                {
+                    var statistics = fetched[id].ToList();
+                    _cache.Set(id.ToString(), statistics);
+                    statisticsByAuthor[id] = statistics;
+                }
+            }
+
+            return ids.Where(id => statisticsByAuthor[id].Count > 0)
+                .Select(id => MapAuthorStatistics(statisticsByAuthor[id])).ToList();
         }
 
         public List<AuthorStatistics> AuthorStatistics(string mediaType)
@@ -249,6 +278,12 @@ namespace NzbDrone.Core.AuthorStats
         public void Handle(BookAddedEvent message)
         {
             InvalidateAuthorCache(message.Book.AuthorId);
+        }
+
+        [EventHandleOrder(EventHandleOrder.First)]
+        public void Handle(LibraryIdentityChangedEvent message)
+        {
+            InvalidateGlobalAndAuthors(message.AuthorIds);
         }
 
         [EventHandleOrder(EventHandleOrder.First)]

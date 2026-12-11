@@ -4,11 +4,13 @@ import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import * as commandNames from 'Commands/commandNames';
 import withCurrentPage from 'Components/withCurrentPage';
+import { set } from 'Store/Actions/baseActions';
 import { clearBookFiles, fetchBookFiles } from 'Store/Actions/bookFileActions';
 import { executeCommand } from 'Store/Actions/commandActions';
 import { clearQueueDetails, fetchQueueDetails } from 'Store/Actions/queueActions';
 import * as wantedActions from 'Store/Actions/wantedActions';
 import createCommandExecutingSelector from 'Store/Selectors/createCommandExecutingSelector';
+import getBookColumnsForMediaType, { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
 import hasDifferentItems from 'Utilities/Object/hasDifferentItems';
 import selectUniqueIds from 'Utilities/Object/selectUniqueIds';
 import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
@@ -26,7 +28,9 @@ function createMapStateToProps() {
         isAuthorPopulated: authors.isPopulated,
         isSearchingForCutoffUnmetBooks,
         isSaving: cutoffUnmet.items.filter((m) => m.isSaving).length > 1,
-        ...cutoffUnmet
+        ...cutoffUnmet,
+        sortKey: getBookSortKeyForMediaType(cutoffUnmet.sortKey, cutoffUnmet.selectedMediaType),
+        columns: getBookColumnsForMediaType(cutoffUnmet.columns, cutoffUnmet.selectedMediaType)
       };
     }
   );
@@ -34,6 +38,7 @@ function createMapStateToProps() {
 
 const mapDispatchToProps = {
   ...wantedActions,
+  onSearchCountError: (error) => set({ section: 'wanted.cutoffUnmet', error }),
   executeCommand,
   fetchQueueDetails,
   clearQueueDetails,

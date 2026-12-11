@@ -170,12 +170,13 @@ export const defaultState = {
       return item.author.sortName;
     },
 
-    narrator: function(item) {
-      return item.narrator || 'zzz'; // Put empty/null narrators at the end
+    duration: function(item, direction) {
+      const visible = item.mediaType === 'audiobook' && (item.hasFiles || !item.anyEditionOk);
+      return sortPredicates.duration(visible ? item : {}, direction);
     },
 
-    duration: function(item) {
-      return item.duration || '00:00:00'; // Put empty/null durations at the beginning
+    qualityProfileId: function(item) {
+      return item.qualityProfileName.toLowerCase();
     },
 
     bookFileCount: function(item) {
@@ -185,9 +186,7 @@ export const defaultState = {
     },
 
     ratings: function(item) {
-      const { ratings = {} } = item;
-
-      return ratings.value;
+      return item.ratings?.value || 0;
     }
   },
 
@@ -398,7 +397,8 @@ export const actionHandlers = handleThunks({
   [BULK_DELETE_BOOK]: function(getState, payload, dispatch) {
     dispatch(set({
       section,
-      isDeleting: true
+      isDeleting: true,
+      deleteError: null
     }));
 
     const promise = createAjaxRequest({
@@ -425,6 +425,8 @@ export const actionHandlers = handleThunks({
         deleteError: xhr
       }));
     });
+
+    return promise;
   }
 });
 

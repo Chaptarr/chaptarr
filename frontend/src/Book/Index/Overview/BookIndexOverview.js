@@ -56,13 +56,18 @@ class BookIndexOverview extends Component {
     // Note that this component is lazy loaded by the virtualised view.
     // We want to avoid storing overviews for *all* books which is
     // why it's not put into the redux store
-    const promise = createAjaxRequest({
+    const { request, abortRequest } = createAjaxRequest({
       url: `/book/${id}/overview`
-    }).request;
+    });
+    this.abortOverviewRequest = abortRequest;
 
-    promise.done((data) => {
+    request.done((data) => {
       this.setState({ overview: data.overview });
     });
+  }
+
+  componentWillUnmount() {
+    this.abortOverviewRequest?.();
   }
 
   //
@@ -137,6 +142,7 @@ class BookIndexOverview extends Component {
       ebookMonitored,
       titleSlug,
       nextAiring,
+      releaseDate,
       statistics,
       images,
       posterWidth,
@@ -160,10 +166,8 @@ class BookIndexOverview extends Component {
     } = this.props;
 
     const {
-      bookCount,
       sizeOnDisk,
-      bookFileCount,
-      totalBookCount
+      bookFileCount
     } = statistics;
 
     const {
@@ -228,9 +232,8 @@ class BookIndexOverview extends Component {
 
             <BookIndexProgressBar
               monitored={audiobookMonitored || ebookMonitored}
-              bookCount={bookCount}
               bookFileCount={bookFileCount}
-              totalBookCount={totalBookCount}
+              releaseDate={releaseDate}
               posterWidth={posterWidth}
               detailedProgressBar={overviewOptions.detailedProgressBar}
             />
@@ -290,6 +293,7 @@ class BookIndexOverview extends Component {
               </Link>
 
               <BookIndexOverviewInfo
+                releaseDate={releaseDate}
                 height={overviewHeight}
                 audiobookMonitored={audiobookMonitored}
                 ebookMonitored={ebookMonitored}
@@ -314,6 +318,7 @@ class BookIndexOverview extends Component {
         />
 
         <DeleteAuthorModal
+          selectedMediaType={this.props.mediaType}
           isOpen={isDeleteAuthorModalOpen}
           authorId={authorId}
           onModalClose={this.onDeleteAuthorModalClose}
@@ -324,6 +329,7 @@ class BookIndexOverview extends Component {
 }
 
 BookIndexOverview.propTypes = {
+  mediaType: PropTypes.string,
   id: PropTypes.number.isRequired,
   authorId: PropTypes.number.isRequired,
   title: PropTypes.string.isRequired,
@@ -331,6 +337,7 @@ BookIndexOverview.propTypes = {
   ebookMonitored: PropTypes.bool,
   titleSlug: PropTypes.string.isRequired,
   nextAiring: PropTypes.string,
+  releaseDate: PropTypes.string,
   statistics: PropTypes.object.isRequired,
   images: PropTypes.arrayOf(PropTypes.object).isRequired,
   posterWidth: PropTypes.number.isRequired,

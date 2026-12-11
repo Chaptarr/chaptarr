@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Chaptarr.Api.V1.Author;
@@ -8,6 +9,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.DecisionEngine.Specifications;
 using NzbDrone.Core.MediaCover;
 using NzbDrone.SignalR;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -54,13 +56,15 @@ namespace Chaptarr.Api.V1.Books
                 ?.BookStatistics
                 ?.FirstOrDefault(x => x.BookId == book.Id);
 
+            var facadeContext = HttpContext?.GetReadarrFacadeContext();
             var resource = book.ToResource(new BookResourceMappingOptions
             {
                 IncludeAuthor = includeAuthor,
+                IncludeIndexMetadata = facadeContext == null,
                 IncludeOverview = true,
                 IncludeLinks = true,
                 Statistics = stats,
-                FacadeContext = HttpContext?.GetReadarrFacadeContext()
+                FacadeContext = facadeContext
             });
 
             MapCoversToLocal(resource);
@@ -68,17 +72,34 @@ namespace Chaptarr.Api.V1.Books
             return resource;
         }
 
-        protected List<BookResource> MapToResource(List<Book> books, bool includeAuthor)
+        protected List<BookResource> MapToResource(List<Book> books, bool includeAuthor, bool includeIndexMetadata = false)
         {
-            return MapToResource(books, includeAuthor, null, includeOverview: true, includeLinks: true);
+            IReadOnlyDictionary<int, BookStatistics> statsByBookId = null;
+
+            if (books.Count > 0 && books.All(book => book.AuthorId == books[0].AuthorId))
+            {
+                statsByBookId = BuildBookStatisticsById(new[]
+                {
+                    _authorStatisticsService.AuthorStatistics(books[0].AuthorId)
+                });
+            }
+
+            return MapToResource(books, includeAuthor, statsByBookId, includeOverview: true, includeLinks: true, includeIndexMetadata: includeIndexMetadata);
         }
 
         protected List<BookResource> MapToResource(List<Book> books,
                                                    bool includeAuthor,
                                                    IReadOnlyDictionary<int, BookStatistics> statsByBookId,
                                                    bool includeOverview,
-                                                   bool includeLinks)
+                                                   bool includeLinks,
+                                                   Func<AuthorModel, AuthorResource> resolveAuthor = null,
+                                                   bool includeIndexMetadata = false)
         {
+            if (books.Count == 0)
+            {
+                return new List<BookResource>();
+            }
+
             var facadeContext = HttpContext?.GetReadarrFacadeContext();
             var seriesLinks = _seriesBookLinkService.GetLinksByBook(books.Select(x => x.Id).ToList())
                 .GroupBy(x => x.BookId)
@@ -96,7 +117,7 @@ namespace Chaptarr.Api.V1.Books
                 }
             }
 
-            var resolvedStatsByBookId = statsByBookId ?? BuildBookStatisticsById(_authorStatisticsService.AuthorStatistics());
+            var resolvedStatsByBookId = statsByBookId ?? BuildBookStatisticsById(_authorStatisticsService.AuthorStatistics(books.Select(book => book.AuthorId)));
 
             // Convert books to resources. Statistics are passed before mapping so narrator gating can
             // use file counts even when lean list endpoints intentionally skip BookFiles hydration.
@@ -106,10 +127,12 @@ namespace Chaptarr.Api.V1.Books
                 return b.ToResource(new BookResourceMappingOptions
                 {
                     IncludeAuthor = includeAuthor,
+                    IncludeIndexMetadata = includeIndexMetadata,
                     IncludeOverview = includeOverview,
                     IncludeLinks = includeLinks,
                     Statistics = stats,
-                    FacadeContext = facadeContext
+                    FacadeContext = facadeContext,
+                    ResolveAuthor = resolveAuthor
                 });
             }).ToList();
             BookResourceMapper.WarnFacadeIdentityGaps(result, facadeContext, "book response");
@@ -168,10 +191,7 @@ namespace Chaptarr.Api.V1.Books
 
         private void MapCoversToLocal(params BookResource[] books)
         {
-            foreach (var bookResource in books)
-            {
-                _coverMapper.ConvertToLocalUrls(bookResource.Id, MediaCoverEntity.Book, bookResource.Images);
-            }
+            _coverMapper.MapCoversToLocal(books);
         }
     }
 }

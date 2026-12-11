@@ -27,41 +27,48 @@ namespace NzbDrone.Core.Books
 		    public interface IBookRepository : IBasicRepository<Book>
 		    {
 		        List<Book> GetBooks(int authorId);
+        List<Book> GetImportListBookIdentities();
+                List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null) => throw new NotImplementedException();
                 // Tolerant lookup for drifting snapshots; unlike Get, missing rows are expected.
                 IEnumerable<Book> FindExisting(IEnumerable<int> ids) => throw new NotImplementedException();
 		        List<Book> GetLastBooks(IEnumerable<int> authorIds);
 		        List<Book> GetNextBooks(IEnumerable<int> authorIds);
 		        List<Book> GetBooksByAuthorId(int authorId);
-		        List<Book> GetBooksByAuthorIds(IEnumerable<int> authorIds, BookMediaType mediaType) => throw new NotImplementedException();
-		        List<AuthorBookCount> GetBookCountsByAuthor(BookMediaType mediaType) => throw new NotImplementedException();
+        List<Book> GetBooksByMediaType(BookMediaType mediaType) => throw new NotImplementedException();
+        IReadOnlySet<BookMediaType> GetMediaTypesByAuthor(int authorId) => throw new NotImplementedException();
+        List<Book> GetBooksByAuthorIds(IEnumerable<int> authorIds, BookMediaType mediaType) => throw new NotImplementedException();
+        List<AuthorBookCount> GetBookCountsByAuthor(BookMediaType mediaType) => throw new NotImplementedException();
 		        List<Book> GetBooksForRefresh(int authorId, IEnumerable<string> providerIds);
 		        List<Book> GetBooksByFileIds(IEnumerable<int> fileIds);
-		        Book FindByTitle(int authorId, string title);
+
 		        Book FindByIsbn(string isbn);
 		        Book FindByAsin(string asin);
 		        Book FindByProviderIds(string hardcoverBookId = null, string goodreadsBookId = null, string openLibraryWorkId = null);
 		        Book FindByProviderIdAndMediaType(string provider, string providerId, BookMediaType mediaType);
 		        List<Book> FindAllByProviderIdAndMediaType(string provider, string providerId, BookMediaType mediaType);
-		        Book FindBySlug(string titleSlug);
+        Dictionary<string, List<int>> FindIdsByProviderIds(string provider, IEnumerable<string> ids) => throw new NotImplementedException();
+		        List<Book> FindBySlug(string titleSlug);
+        List<Book> FindTitleSlugConflicts(IEnumerable<string> slugs, IDbConnection connection = null, IDbTransaction transaction = null);
 		        List<BookSearchTarget> GetMissingBookSearchTargets(BookMediaType? mediaType, int? authorId) => throw new NotImplementedException();
 		        List<BookSearchTarget> GetCutoffUnmetSearchTargets(List<QualitiesBelowCutoff> qualitiesBelowCutoff, BookMediaType? mediaType, int? authorId) => throw new NotImplementedException();
 		        PagingSpec<Book> BooksWithoutFiles(PagingSpec<Book> pagingSpec);
 		        PagingSpec<Book> BooksWhereCutoffUnmet(PagingSpec<Book> pagingSpec, List<QualitiesBelowCutoff> qualitiesBelowCutoff);
 	        List<Book> BooksBetweenDates(DateTime startDate, DateTime endDate, bool includeUnmonitored);
 	        List<Book> AuthorBooksBetweenDates(Author author, DateTime startDate, DateTime endDate, bool includeUnmonitored);
-        void SetMonitoredFlat(Book book, bool monitored);
         void SetMonitored(IEnumerable<int> ids, bool monitored);
-        void SetMonitoredForMediaType(IEnumerable<int> ids, string mediaType, bool monitored);
+        void SetMonitoring(IList<Book> books) => throw new NotImplementedException();
+        void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated);
+        void DeleteManyAtomic(IEnumerable<int> ids, IEnumerable<int> deletedFileIds = null);
         List<Book> GetAuthorBooksWithFiles(Author author);
         List<Book> GetBooksBySeries(int seriesId);
 	        void UpdateMonitoringByAuthorAndMediaType(int authorId, BookMediaType mediaType, bool monitored, IEnumerable<int> exceptBookIds = null);
             void SetAuthorId(Book book) => throw new NotImplementedException();
             void SetAuthorId(IList<Book> books) => throw new NotImplementedException();
 	        BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null);
-	        BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null) => GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
+	        BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
 	        PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null);
-	        PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null) => GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
-	        List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null) => throw new NotImplementedException();
+	        PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
+	        List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null, bool searchEligibleOnly = false, bool ordered = false, string sortKey = null, string sortDirection = null) => throw new NotImplementedException();
 	    }
 
     public class BookRepository : BasicRepository<Book>, IBookRepository
@@ -80,6 +87,47 @@ namespace NzbDrone.Core.Books
                 .ToList();
         }
 
+        public void UpdateManyAtomic(IList<Book> books, Action<IDbConnection, IDbTransaction> writeRelated)
+        {
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            var updated = base.UpdateMany(books, connection, transaction);
+            if (updated != books.Count)
+            {
+                throw new ModelConflictException(typeof(Book), 0, "Books changed before their update could be saved.");
+            }
+
+            writeRelated(connection, transaction);
+            transaction.Commit();
+        }
+
+        public void DeleteManyAtomic(IEnumerable<int> ids, IEnumerable<int> deletedFileIds = null)
+        {
+            var bookIds = ids.Distinct().ToArray();
+            if (bookIds.Length == 0) return;
+
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            foreach (var deletedFiles in (deletedFileIds ?? Enumerable.Empty<int>()).Distinct().Chunk(SqliteVariableLimit.MaxParameters))
+            {
+                var filePredicate = _database.DatabaseType == DatabaseType.PostgreSQL ? "= ANY(@ids)" : "IN @ids";
+                connection.Execute($"DELETE FROM \"BookFiles\" WHERE \"Id\" {filePredicate}", new { ids = deletedFiles }, transaction);
+            }
+            foreach (var chunk in bookIds.Chunk(_database.DatabaseType == DatabaseType.SQLite ? SqliteVariableLimit.MaxParameters : bookIds.Length))
+            {
+                var predicate = _database.DatabaseType == DatabaseType.PostgreSQL ? "= ANY(@ids)" : "IN @ids";
+                var editions = $"SELECT \"Id\" FROM \"Editions\" WHERE \"BookId\" {predicate}";
+                var parameters = new { ids = chunk };
+                // Only files confirmed by the deletion executor can lose their records.
+                // Anything left must remain visible even when its book is removed.
+                connection.Execute($"UPDATE \"BookFiles\" SET \"EditionId\" = 0 WHERE \"EditionId\" IN ({editions})", parameters, transaction);
+                connection.Execute($"DELETE FROM \"Editions\" WHERE \"BookId\" {predicate}", parameters, transaction);
+                base.DeleteMany(chunk, connection, transaction);
+            }
+
+            transaction.Commit();
+        }
+
         public void SetAuthorId(Book book)
         {
             if (book == null)
@@ -87,7 +135,7 @@ namespace NzbDrone.Core.Books
                 return;
             }
 
-            SetFields(book, b => b.AuthorId);
+            SetAuthorId(new List<Book> { book });
         }
 
         public void SetAuthorId(IList<Book> books)
@@ -98,7 +146,12 @@ namespace NzbDrone.Core.Books
                 return;
             }
 
-            SetFields(safeBooks, b => b.AuthorId);
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            var writer = new LibraryIdentityWriter(connection, transaction, _database.DatabaseType, null);
+            foreach (var group in safeBooks.GroupBy(book => book.AuthorId))
+                writer.ReassignBooks(group.Select(book => book.Id).ToArray(), group.Key);
+            transaction.Commit();
         }
 
         public IEnumerable<Book> FindExisting(IEnumerable<int> ids)
@@ -106,9 +159,49 @@ namespace NzbDrone.Core.Books
             return FindMany(ids);
         }
 
+        public List<Book> GetImportListBookIdentities()
+        {
+            // This snapshot resolves ownership only. Import-list writes reload their selected rows.
+            return _database.Query<Book>(@"SELECT ""Id"", ""AuthorId"", ""MediaType"", ""Title"",
+                ""HardcoverBookId"", ""GoodreadsWorkId"", ""OpenLibraryWorkId"", ""ProviderIds"",
+                ""GoodreadsBookId"", ""OpenLibraryEditionId"", ""GoogleBooksId"", ""ASIN"", ""AudibleASIN"", ""ISBN10"", ""ISBN13""
+                FROM ""Books""").ToList();
+        }
+
         public List<Book> GetBooks(int authorId)
         {
             return Query(s => s.AuthorId == authorId);
+        }
+
+        public List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null)
+        {
+            var requestedBookIds = bookIds?.Distinct().ToArray();
+            if (requestedBookIds != null && requestedBookIds.Length == 0)
+            {
+                return new List<int>();
+            }
+
+            var databaseType = _database.DatabaseType;
+            var bookIdPredicate = requestedBookIds == null ? null : databaseType == DatabaseType.PostgreSQL ? "= ANY(@BookIds)" : "IN @BookIds";
+            var sql = $@"SELECT b.""Id"" FROM ""Books"" b WHERE {BuildLibraryBookClause("b", bookIdPredicate)}";
+
+            if (requestedBookIds == null)
+            {
+                return _database.Query<int>(sql).ToList();
+            }
+
+            if (databaseType == DatabaseType.PostgreSQL)
+            {
+                return _database.Query<int>(sql, new { BookIds = requestedBookIds }).ToList();
+            }
+
+            var matchingBookIds = new List<int>();
+            foreach (var batch in requestedBookIds.Chunk(SqliteVariableLimit.MaxParameters))
+            {
+                matchingBookIds.AddRange(_database.Query<int>(sql, new { BookIds = batch }).ToList());
+            }
+
+            return matchingBookIds;
         }
 
 	        public List<Book> GetLastBooks(IEnumerable<int> authorIds)
@@ -201,9 +294,55 @@ namespace NzbDrone.Core.Books
 	            }
 	        }
 
+        public Dictionary<string, List<int>> FindIdsByProviderIds(string provider, IEnumerable<string> ids)
+        {
+            var columns = provider switch
+            {
+                "hc" => new[] { "HardcoverBookId" },
+                "gr" => new[] { "GoodreadsWorkId" },
+                "ol" => new[] { "OpenLibraryEditionId", "OpenLibraryWorkId" },
+                "gb" => new[] { "GoogleBooksId" },
+                "az" => new[] { "ASIN", "AudibleASIN" },
+                _ => Array.Empty<string>()
+            };
+            var values = ids.Distinct().ToArray();
+            var result = values.ToDictionary(id => id, _ => new List<int>());
+            if (columns.Length == 0 || values.Length == 0)
+            {
+                return result;
+            }
+
+            using var connection = _database.OpenConnection();
+            foreach (var chunk in values.Chunk(_database.DatabaseType == DatabaseType.SQLite ? SqliteVariableLimit.MaxParameters : values.Length))
+            {
+                var inClause = _database.DatabaseType == DatabaseType.PostgreSQL ? "= ANY(@ids)" : "IN @ids";
+                // Separate indexed branches avoid a media-type scan; both formats are needed by the lookup response.
+                var sql = string.Join(" UNION ", columns.Select(column =>
+                    $"SELECT \"Id\", \"{column}\" AS \"ProviderId\" FROM \"Books\" WHERE \"{column}\" {inClause}"));
+                foreach (var match in connection.Query<(int Id, string ProviderId)>(sql, new { ids = chunk }))
+                {
+                    result[match.ProviderId].Add(match.Id);
+                }
+            }
+
+            return result;
+        }
+
+        public IReadOnlySet<BookMediaType> GetMediaTypesByAuthor(int authorId)
+        {
+            using var connection = _database.OpenConnection();
+            return connection.Query<BookMediaType>(
+                "SELECT DISTINCT \"MediaType\" FROM \"Books\" WHERE \"AuthorId\" = @authorId", new { authorId }).ToHashSet();
+        }
+
         public List<Book> GetBooksByAuthorId(int authorId)
         {
             return Query(s => s.AuthorId == authorId);
+        }
+
+        public List<Book> GetBooksByMediaType(BookMediaType mediaType)
+        {
+            return Query(s => s.MediaType == mediaType);
         }
 
         public List<Book> GetBooksByAuthorIds(IEnumerable<int> authorIds, BookMediaType mediaType)
@@ -406,10 +545,53 @@ namespace NzbDrone.Core.Books
                     .FirstOrDefault();
 		        }
 
-	        public Book FindBySlug(string titleSlug)
-	        {
-	            return Query(s => s.TitleSlug == titleSlug).SingleOrDefault();
-	        }
+        private string SlugKey => _database.DatabaseType == DatabaseType.PostgreSQL
+            ? "lower(\"Books\".\"TitleSlug\") COLLATE \"C\"" : "lower(\"Books\".\"TitleSlug\")";
+
+        public List<Book> FindBySlug(string titleSlug)
+        {
+            // The leading index column is the media side; an unscoped link can return both.
+            return Query(Builder().Where($"\"Books\".\"MediaType\" IN ({(int)BookMediaType.Audiobook}, {(int)BookMediaType.Ebook}) AND {SlugKey} = @slug",
+                new { slug = titleSlug?.ToLowerInvariant() }));
+        }
+
+        public List<Book> FindTitleSlugConflicts(IEnumerable<string> slugs, IDbConnection connection = null, IDbTransaction transaction = null)
+        {
+            var matches = new Dictionary<int, Book>();
+            // Exact slug plus its numeric-suffix range; no whole-catalog materialization.
+            foreach (var chunk in slugs.Distinct(StringComparer.Ordinal).Chunk(SqliteVariableLimit.MaxParameters / 3))
+            {
+                var predicates = new List<string>();
+                var parameters = new DynamicParameters();
+                for (var i = 0; i < chunk.Length; i++)
+                {
+                    parameters.Add($"slug{i}", chunk[i]);
+                    parameters.Add($"start{i}", chunk[i] + "_0");
+                    parameters.Add($"end{i}", chunk[i] + "_:");
+                    // SQL LENGTH counts characters on both engines, unlike UTF-16 string.Length.
+                    var suffix = $"substr({SlugKey}, LENGTH(@slug{i}) + 2)";
+                    var numericSuffix = _database.DatabaseType == DatabaseType.PostgreSQL
+                        ? $"{suffix} ~ '^[0-9]+$'"
+                        : $"{suffix} <> '' AND {suffix} NOT GLOB '*[^0-9]*'";
+                    predicates.Add($"(\"MediaType\" IN ({(int)BookMediaType.Audiobook}, {(int)BookMediaType.Ebook}) AND {SlugKey} = @slug{i}) OR (\"MediaType\" IN ({(int)BookMediaType.Audiobook}, {(int)BookMediaType.Ebook}) AND {SlugKey} >= @start{i} AND {SlugKey} < @end{i} AND {numericSuffix})");
+                }
+                var sql = $"SELECT \"Id\", \"AuthorId\", \"MediaType\", \"TitleSlug\" FROM \"Books\" WHERE {string.Join(" OR ", predicates)}";
+                var rows = connection == null ? _database.Query<Book>(sql, parameters) : connection.Query<Book>(sql, parameters, transaction);
+                foreach (var book in rows) matches[book.Id] = book;
+            }
+            return matches.Values.ToList();
+        }
+
+        // The resource displays the monitored edition's date, falling back to the book's date.
+        private static string DisplayReleaseDate(string editionDate) =>
+            $@"COALESCE({editionDate}, ""Books"".""ReleaseDate"")";
+
+        private string BookPageTitleSortExpression(string sortKey, string editionTitle)
+        {
+            var key = TableMapping.Mapper.GetSortKey(sortKey);
+            if (!TableMapping.Mapper.IsValidSortKey(sortKey) || key.Table is not (null or "Books")) return null;
+            return key.Column == nameof(Book.Title) ? EffectiveFilingKey(editionTitle) : null;
+        }
 
         //x.Id == null is converted to SQL, so warning incorrect
 #pragma warning disable CS0472
@@ -422,12 +604,20 @@ namespace NzbDrone.Core.Books
             .Where<Book>(a => a.ReleaseDate <= currentTime);
 #pragma warning restore CS0472
 
+        // A semi-join answers "does this book have a monitored edition without files" without
+        // materialising and sorting one row per edition just to count distinct books.
+        private SqlBuilder BooksWithoutFilesCountBuilder(DateTime currentTime) => Builder()
+            .Join<Book, Author>((l, r) => l.AuthorId == r.Id)
+            .Where("EXISTS (SELECT 1 FROM \"Editions\" \"CountEditions\" WHERE \"CountEditions\".\"BookId\" = \"Books\".\"Id\" AND \"CountEditions\".\"Monitored\" = true AND NOT EXISTS (SELECT 1 FROM \"BookFiles\" \"CountFiles\" WHERE \"CountFiles\".\"EditionId\" = \"CountEditions\".\"Id\"))")
+            .Where<Book>(a => a.ReleaseDate <= currentTime);
+
         public PagingSpec<Book> BooksWithoutFiles(PagingSpec<Book> pagingSpec)
         {
             var currentTime = DateTime.UtcNow;
 
-            pagingSpec.Records = GetPagedRecords(BooksWithoutFilesBuilder(currentTime), pagingSpec, QueryBooksWithAuthor);
-            pagingSpec.TotalRecords = GetPagedRecordCount(BooksWithoutFilesBuilder(currentTime).SelectCountDistinct<Book>(x => x.Id), pagingSpec);
+            var sort = BookPageTitleSortExpression(pagingSpec.SortKey, @"""Editions"".""SortTitle""");
+            pagingSpec.Records = GetPagedRecords(BooksWithoutFilesBuilder(currentTime), pagingSpec, QueryBooksWithAuthor, sort, tieBreakById: true);
+            pagingSpec.TotalRecords = GetPagedRecordCount(BooksWithoutFilesCountBuilder(currentTime).SelectCount(), pagingSpec);
 
             return pagingSpec;
         }
@@ -529,10 +719,17 @@ namespace NzbDrone.Core.Books
 
         public PagingSpec<Book> BooksWhereCutoffUnmet(PagingSpec<Book> pagingSpec, List<QualitiesBelowCutoff> qualitiesBelowCutoff)
         {
-            pagingSpec.Records = GetPagedRecords(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff), pagingSpec, PagedQuery);
+            // Each result is one book. Child-table columns are not single-valued
+            // after grouping, so use the normal default for those sort requests.
+            var sortTable = TableMapping.Mapper.GetSortKey(pagingSpec.SortKey).Table;
+            if (sortTable != null && sortTable != "Books" && sortTable != "Authors")
+                pagingSpec.SortKey = null;
 
-            var countTemplate = $"SELECT COUNT(*) FROM (SELECT /**select**/ FROM \"{TableMapping.Mapper.TableNameMapping(typeof(Book))}\" /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/ /**groupby**/ /**having**/) AS \"Inner\"";
-            pagingSpec.TotalRecords = GetPagedRecordCount(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff).Select(typeof(Book)), pagingSpec, countTemplate);
+            pagingSpec.Records = GetPagedRecords(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff)
+                .GroupBy<Book>(book => book.Id).GroupBy<Author>(author => author.Id), pagingSpec, PagedQuery,
+                    BookPageTitleSortExpression(pagingSpec.SortKey, @"MAX(""Editions"".""SortTitle"")"), tieBreakById: true);
+            pagingSpec.TotalRecords = GetPagedRecordCount(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff)
+                .SelectCountDistinct<Book>(book => book.Id), pagingSpec);
 
             return pagingSpec;
         }
@@ -565,109 +762,33 @@ namespace NzbDrone.Core.Books
             return Query(builder);
         }
 
-        public void SetMonitoredFlat(Book book, bool monitored)
-        {
-            // Must check MediaType to set only the appropriate monitoring flag
-            var actualBook = Get(book.Id);
-            if (actualBook.MediaType == BookMediaType.Audiobook)
-            {
-                book.AudiobookMonitored = monitored;
-                book.EbookMonitored = false;
-                SetFields(book, p => p.AudiobookMonitored, p => p.EbookMonitored);
-            }
-            else if (actualBook.MediaType == BookMediaType.Ebook)
-            {
-                book.AudiobookMonitored = false;
-                book.EbookMonitored = monitored;
-                SetFields(book, p => p.AudiobookMonitored, p => p.EbookMonitored);
-            }
-
-            ModelUpdated(book, true);
-        }
-
         public void SetMonitored(IEnumerable<int> ids, bool monitored)
         {
-            // Must fetch actual books to check MediaType
-            var actualBooks = Get(ids);
-            foreach (var book in actualBooks)
-            {
-                if (book.MediaType == BookMediaType.Audiobook)
-                {
-                    book.AudiobookMonitored = monitored;
-                    book.EbookMonitored = false;
-                    SetFields(book, p => p.AudiobookMonitored, p => p.EbookMonitored);
-                }
-                else if (book.MediaType == BookMediaType.Ebook)
-                {
-                    book.AudiobookMonitored = false;
-                    book.EbookMonitored = monitored;
-                    SetFields(book, p => p.AudiobookMonitored, p => p.EbookMonitored);
-                }
-            }
+            var books = Get(ids).Where(book => book.MediaType is BookMediaType.Audiobook or BookMediaType.Ebook).ToList();
+            books.ForEach(book => book.SetMonitored(monitored));
+            SetMonitoring(books);
         }
 
-        public void SetMonitoredForMediaType(IEnumerable<int> ids, string mediaType, bool monitored)
+        public void SetMonitoring(IList<Book> books)
         {
-            var idList = ids?.Distinct().ToList() ?? new List<int>();
-            if (!idList.Any())
-            {
-                return;
-            }
+            if (books.Count == 0) return;
+            if (books.Any(book => book.Id == 0)) throw new InvalidOperationException("Can't update model with ID 0");
 
-            string sql;
-            if (mediaType == "audiobook")
+            var sql = "UPDATE \"Books\" SET \"AudiobookMonitored\" = @AudiobookMonitored, \"EbookMonitored\" = @EbookMonitored WHERE \"Id\" "
+                + (_database.DatabaseType == DatabaseType.PostgreSQL ? "= ANY(@Ids)" : "IN @Ids");
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            foreach (var group in books.GroupBy(book => (book.AudiobookMonitored, book.EbookMonitored)))
             {
-                sql = _database.DatabaseType == DatabaseType.PostgreSQL
-                    ? "UPDATE \"Books\" SET \"AudiobookMonitored\" = @monitored, \"EbookMonitored\" = @other WHERE \"Id\" = ANY(@Ids)"
-                    : "UPDATE \"Books\" SET \"AudiobookMonitored\" = @monitored, \"EbookMonitored\" = @other WHERE \"Id\" IN @Ids";
-            }
-            else if (mediaType == "ebook")
-            {
-                sql = _database.DatabaseType == DatabaseType.PostgreSQL
-                    ? "UPDATE \"Books\" SET \"EbookMonitored\" = @monitored, \"AudiobookMonitored\" = @other WHERE \"Id\" = ANY(@Ids)"
-                    : "UPDATE \"Books\" SET \"EbookMonitored\" = @monitored, \"AudiobookMonitored\" = @other WHERE \"Id\" IN @Ids";
-            }
-            else
-            {
-                return;
-            }
-
-            using (var conn = _database.OpenConnection())
-            {
-                // SQLite has a default ~999 bind-variable limit; Dapper expands IN lists into many parameters.
-                if (_database.DatabaseType == DatabaseType.SQLite && idList.Count > SqliteVariableLimit.MaxParameters)
+                var ids = group.Select(book => book.Id).Distinct().ToArray();
+                var batchSize = _database.DatabaseType == DatabaseType.SQLite ? SqliteVariableLimit.MaxParameters - 2 : ids.Length;
+                foreach (var batch in ids.Chunk(batchSize))
                 {
-                    using (var tran = conn.BeginTransaction())
-                    {
-                        foreach (var batch in idList.Chunk(SqliteVariableLimit.MaxParameters))
-                        {
-                            conn.Execute(sql, new { monitored = monitored, other = false, Ids = batch.ToArray() }, tran);
-                        }
-
-                        tran.Commit();
-                    }
-                }
-                else
-                {
-                    conn.Execute(sql, new { monitored = monitored, other = false, Ids = idList.ToArray() });
+                    connection.Execute(sql, new { group.Key.AudiobookMonitored, group.Key.EbookMonitored, Ids = batch }, transaction);
                 }
             }
-        }
 
-        public Book FindByTitle(int authorId, string title)
-        {
-            var cleanTitle = Parser.Parser.CleanAuthorName(title);
-
-            if (string.IsNullOrEmpty(cleanTitle))
-            {
-                cleanTitle = title;
-            }
-
-            // With multiple copies, we need to handle multiple results
-            // Return the first one found (prioritize by lowest Id for consistency)
-            return Query(s => (s.CleanTitle == cleanTitle || s.Title == title) && s.AuthorId == authorId)
-                .OrderBy(s => s.Id)
-                .FirstOrDefault();
+            transaction.Commit();
         }
 
         public List<Book> GetAuthorBooksWithFiles(Author author)
@@ -684,7 +805,7 @@ namespace NzbDrone.Core.Books
             return Query(Builder()
                          .Join<Book, SeriesBookLink>((b, sbl) => b.Id == sbl.BookId)
                          .Where<SeriesBookLink>(sbl => sbl.SeriesId == seriesId))
-                         .OrderBy(b => b.SeriesLinks?.FirstOrDefault()?.SeriesPosition ?? 0).ToList();
+                         .OrderBy(b => BookSeries.PositionOrder(b.SeriesLinks?.FirstOrDefault(link => link.SeriesId == seriesId)?.Position)).ToList();
         }
 
         public void UpdateMonitoringByAuthorAndMediaType(int authorId, BookMediaType mediaType, bool monitored, IEnumerable<int> exceptBookIds = null)
@@ -756,174 +877,43 @@ namespace NzbDrone.Core.Books
             }
         }
 
-        public BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null)
+        public BookBucketResource GetBookBuckets(string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null)
         {
-            var sortKeyNormalized = sortKey?.Trim().ToLowerInvariant();
-            var sortDirectionNormalized = sortDirection?.Trim().ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
-
-            // Default to title sorting (which uses CleanTitle) to match client-side behavior.
-            if (string.IsNullOrWhiteSpace(sortKeyNormalized))
+            var byAuthor = string.Equals(sortKey?.Trim(), "authortitle", StringComparison.OrdinalIgnoreCase);
+            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
+            if (byAuthor)
             {
-                sortKeyNormalized = "title";
+                builder.LeftJoin(@"""Authors"" ON ""Authors"".""Id"" = ""Books"".""AuthorId""");
+            }
+            else
+            {
+                JoinSelectedEdition(builder);
             }
 
-            var joinClause = string.Empty;
-            var sortExpr = string.Empty;
-            var orderByExpr = string.Empty;
-
-            // Buckets are based on the primary sort key.
-            var bucketSourceExpr = string.Empty;
-
-            switch (sortKeyNormalized)
-            {
-                case "authortitle":
-                    joinClause = "INNER JOIN \"Authors\" a ON a.\"Id\" = b.\"AuthorId\"";
-                    sortExpr = "LOWER(COALESCE(a.\"Name\", ''))";
-                    bucketSourceExpr = sortExpr;
-                    orderByExpr = $"{sortExpr} {sortDirectionNormalized}, LOWER(COALESCE(b.\"CleanTitle\", b.\"Title\", '')) {sortDirectionNormalized}, b.\"Id\" {sortDirectionNormalized}";
-                    break;
-
-                case "cleantitle":
-                case "title":
-                    sortExpr = "LOWER(COALESCE(b.\"CleanTitle\", b.\"Title\", ''))";
-                    bucketSourceExpr = sortExpr;
-                    orderByExpr = $"{sortExpr} {sortDirectionNormalized}, b.\"Id\" {sortDirectionNormalized}";
-                    break;
-
-                default:
-                    // Fallback to title buckets when the sort key doesn't have a sensible A-Z jump bar.
-                    sortExpr = "LOWER(COALESCE(b.\"CleanTitle\", b.\"Title\", ''))";
-                    bucketSourceExpr = sortExpr;
-                    orderByExpr = $"{sortExpr} {sortDirectionNormalized}, b.\"Id\" {sortDirectionNormalized}";
-                    break;
-            }
-
-            var whereConditions = new List<string>();
-            var parameters = new DynamicParameters();
-            string normalizedMediaTypeForFiles = null;
-            var normalizedMediaType = mediaType?.Trim().ToLowerInvariant();
-
-            var missingOrWanted = missing == true || wanted == true;
-            var effectiveMonitored = missingOrWanted ? true : monitored;
-
-            if (!effectiveMonitored.HasValue && !includeUnmonitored)
-            {
-                var trueIndicator = _database.DatabaseType == DatabaseType.PostgreSQL ? "true" : "1";
-                whereConditions.Add($"(b.\"AudiobookMonitored\" = {trueIndicator} OR b.\"EbookMonitored\" = {trueIndicator})");
-            }
-
-            if (!string.IsNullOrWhiteSpace(normalizedMediaType))
-            {
-                if (normalizedMediaType == "audiobook" || normalizedMediaType == "ebook")
-                {
-                    normalizedMediaTypeForFiles = normalizedMediaType;
-                    var mediaTypeValue = normalizedMediaType == "ebook" ? (int)BookMediaType.Ebook : (int)BookMediaType.Audiobook;
-                    whereConditions.Add("b.\"MediaType\" = @mediaType");
-                    parameters.Add("mediaType", mediaTypeValue);
-                }
-            }
-
-            if (effectiveMonitored.HasValue)
-            {
-                var monitoredValue = _database.DatabaseType == DatabaseType.PostgreSQL ? (object)effectiveMonitored.Value : (effectiveMonitored.Value ? 1 : 0);
-                parameters.Add("monitored", monitoredValue);
-
-                if (normalizedMediaTypeForFiles == "audiobook")
-                {
-                    whereConditions.Add("b.\"AudiobookMonitored\" = @monitored");
-                }
-                else if (normalizedMediaTypeForFiles == "ebook")
-                {
-                    whereConditions.Add("b.\"EbookMonitored\" = @monitored");
-                }
-                else
-                {
-                    whereConditions.Add("((b.\"MediaType\" = @audiobookMediaType AND b.\"AudiobookMonitored\" = @monitored) OR (b.\"MediaType\" = @ebookMediaType AND b.\"EbookMonitored\" = @monitored))");
-                    parameters.Add("audiobookMediaType", (int)BookMediaType.Audiobook);
-                    parameters.Add("ebookMediaType", (int)BookMediaType.Ebook);
-                }
-            }
-
-            if (missingOrWanted)
-            {
-                whereConditions.Add(BuildAuthorMonitoredExistsClause("b", normalizedMediaTypeForFiles));
-            }
-
-            if (missingOrWanted || downloaded.HasValue)
-            {
-                var existsClause = normalizedMediaTypeForFiles != null
-                    ? "EXISTS (SELECT 1 FROM \"Editions\" e INNER JOIN \"BookFiles\" bf ON bf.\"EditionId\" = e.\"Id\" WHERE e.\"BookId\" = b.\"Id\" AND (bf.\"MediaType\" IS NULL OR bf.\"MediaType\" = '' OR LOWER(bf.\"MediaType\") = @bookFileMediaType))"
-                    : "EXISTS (SELECT 1 FROM \"Editions\" e INNER JOIN \"BookFiles\" bf ON bf.\"EditionId\" = e.\"Id\" WHERE e.\"BookId\" = b.\"Id\")";
-
-                whereConditions.Add(missingOrWanted || downloaded == false ? $"NOT {existsClause}" : existsClause);
-
-                if (normalizedMediaTypeForFiles != null)
-                {
-                    parameters.Add("bookFileMediaType", normalizedMediaTypeForFiles);
-                }
-            }
-
-            if (wanted == true)
-            {
-                whereConditions.Add("b.\"ReleaseDate\" <= @wantedCutoff");
-                parameters.Add("wantedCutoff", DateTime.UtcNow);
-            }
-
-            var whereClause = whereConditions.Any()
-                ? $"WHERE {string.Join(" AND ", whereConditions)}"
-                : string.Empty;
-
-            // Use a window function to calculate the true start index of each bucket in the actual sort order.
-            // This avoids assuming bucket ordering matches collation and supports descending sorts.
-            var sql = $@"
-                WITH ordered AS (
-                    SELECT
-                        b.""Id"" AS Id,
-                        CASE
-                            WHEN UPPER(SUBSTR({bucketSourceExpr}, 1, 1)) BETWEEN 'A' AND 'Z'
-                                THEN UPPER(SUBSTR({bucketSourceExpr}, 1, 1))
-                            WHEN SUBSTR({bucketSourceExpr}, 1, 1) BETWEEN '0' AND '9'
-                                THEN '0-9'
-                            ELSE '#'
-                        END AS Bucket,
-                        (ROW_NUMBER() OVER (ORDER BY {orderByExpr}) - 1) AS RowNum
-                    FROM ""Books"" b
-                    {joinClause}
-                    {whereClause}
-                )
-                SELECT
-                    Bucket,
-                    COUNT(*) AS Count,
-                    MIN(RowNum) AS StartIndex
-                FROM ordered
-                GROUP BY Bucket;";
-
+            var key = byAuthor ? AuthorFilingKey : EffectiveFilingKey(@"""SelectedEdition"".""SortTitle""");
+            var direction = SortDirectionSql(sortDirection);
+            var template = builder.AddTemplate($@"SELECT {FilingCollation($"substr({key}, 1, 2)")} AS ""Prefix"", COUNT(*) AS ""Count""
+                FROM ""Books"" /**join**/ /**leftjoin**/ /**where**/ GROUP BY 1 ORDER BY 1 {direction}");
             using (var conn = _database.OpenConnection())
             {
-                var results = conn.Query<BookBucketRow>(sql, parameters);
-                var footerStatistics = GetBookFooterStatistics(conn, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted);
-
-                var buckets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var cumulativeIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var totalCount = 0;
-
-                foreach (var row in results)
+                var buckets = new Dictionary<string, int>(StringComparer.Ordinal);
+                var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
+                var total = 0;
+                // SQL aggregates by key prefix; only distinct prefixes cross the connection.
+                foreach (var row in conn.Query<FilingBucketCount>(template.RawSql, template.Parameters))
                 {
-                    var bucket = row.Bucket;
-                    var count = row.Count;
-                    var startIndex = row.StartIndex;
-
-                    buckets[bucket] = count;
-                    cumulativeIndexes[bucket] = startIndex;
-                    totalCount += count;
+                    var bucket = BookTitleDisplay.GetFilingBucket(row.Prefix);
+                    if (!buckets.TryGetValue(bucket, out var count)) indexes.Add(bucket, total);
+                    buckets[bucket] = count + row.Count;
+                    total += row.Count;
                 }
 
                 return new BookBucketResource
                 {
                     Buckets = buckets,
-                    TotalCount = totalCount,
-                    CumulativeIndexes = cumulativeIndexes,
-                    FooterStatistics = footerStatistics
+                    CumulativeIndexes = indexes,
+                    TotalCount = total,
+                    FooterStatistics = GetBookFooterStatistics(conn, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library)
                 };
             }
         }
@@ -933,16 +923,53 @@ namespace NzbDrone.Core.Books
             return GetBookBuckets(sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, null, null, null);
         }
 
-        private sealed class BookBucketRow
+        private sealed class FilingBucketCount
         {
-            public string Bucket { get; set; }
+            public string Prefix { get; set; }
             public int Count { get; set; }
-            public int StartIndex { get; set; }
         }
 
-        private BookFooterStatistics GetBookFooterStatistics(IDbConnection conn, bool includeUnmonitored, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null)
+        private static string SortDirectionSql(string direction) =>
+            string.Equals(direction?.Trim(), "DESC", StringComparison.OrdinalIgnoreCase) ? "DESC" : "ASC";
+
+        private string FilingCollation(string expression) =>
+            $"{expression} COLLATE {(_database.DatabaseType == DatabaseType.PostgreSQL ? "\"C\"" : "BINARY")}";
+
+        private string EffectiveFilingKey(string editionKey) =>
+            FilingCollation($@"COALESCE({editionKey}, ""Books"".""SortTitle"")");
+
+        private string AuthorFilingKey => FilingCollation(@"COALESCE(""Authors"".""FilingSortName"", '0#')");
+
+        private void JoinSelectedEdition(SqlBuilder builder) =>
+            builder.LeftJoin(@"""Editions"" AS ""SelectedEdition"" ON ""SelectedEdition"".""BookId"" = ""Books"".""Id"" AND ""SelectedEdition"".""Monitored"" = TRUE");
+
+        // Unknown/legacy title-sort aliases continue to use the edition-title order.
+        private static bool IsTitleSort(string sortKey) =>
+            sortKey?.Trim().ToLowerInvariant() is not ("id" or "authortitle" or "authorname" or "releasedate" or "added" or "sizeondisk" or "bookfilecount" or "status" or "qualityprofileid" or "path" or "duration" or "rating" or "ratings" or "narrator");
+
+        private SqlBuilder.Template OrderedTitleQuery(SqlBuilder builder, string sortDirection, int? pageSize = null, int offset = 0)
         {
-            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted);
+            // Disjoint selected/fallback arms allow both engines to use the row-local key indexes.
+            // A null selected title (unlike an empty one) falls back to the book's own title.
+            var limit = pageSize.HasValue ? "LIMIT @pageSize OFFSET @offset" : string.Empty;
+            var postgres = _database.DatabaseType == DatabaseType.PostgreSQL;
+            var direction = SortDirectionSql(sortDirection);
+            return builder.AddTemplate($@"
+                SELECT e.""BookId"" AS ""Id"", {FilingCollation(@"e.""SortTitle""")} AS ""FilingKey""
+                FROM ""Editions"" e {(postgres ? "JOIN" : "CROSS JOIN")} ""Books"" ON ""Books"".""Id"" = e.""BookId"" AND e.""Monitored"" = TRUE AND e.""SortTitle"" IS NOT NULL
+                /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/
+                UNION ALL
+                SELECT fallback.""Id"", fallback.""FilingKey"" FROM (
+                    SELECT ""Books"".""Id"", {FilingCollation(@"""Books"".""SortTitle""")} AS ""FilingKey""
+                    FROM ""Books"" /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/
+                ) fallback WHERE NOT EXISTS (SELECT 1 FROM ""Editions"" e WHERE e.""BookId"" = fallback.""Id"" AND e.""Monitored"" = TRUE AND e.""SortTitle"" IS NOT NULL)
+                ORDER BY ""FilingKey"" {direction}, ""Id"" ASC {limit}",
+                new { pageSize, offset });
+        }
+
+        private BookFooterStatistics GetBookFooterStatistics(IDbConnection conn, bool includeUnmonitored, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null)
+        {
+            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
             var template = builder.AddTemplate(@"
                 WITH filtered_books AS (
                     SELECT
@@ -981,7 +1008,7 @@ namespace NzbDrone.Core.Books
             return conn.QuerySingleOrDefault<BookFooterStatistics>(template.RawSql, parameters) ?? new BookFooterStatistics();
         }
 
-        private SqlBuilder CreatePagedBooksBuilder(bool includeUnmonitored, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null)
+        private SqlBuilder CreatePagedBooksBuilder(bool includeUnmonitored, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null)
         {
             var builder = Builder();
             string normalizedMediaTypeForFiles = null;
@@ -990,10 +1017,10 @@ namespace NzbDrone.Core.Books
             var missingOrWanted = missing == true || wanted == true;
             var effectiveMonitored = missingOrWanted ? true : monitored;
 
-            if (!effectiveMonitored.HasValue && !includeUnmonitored)
+            if (!effectiveMonitored.HasValue && !includeUnmonitored && library != true)
             {
                 var trueIndicator = _database.DatabaseType == DatabaseType.PostgreSQL ? "true" : "1";
-                builder.Where($"(\"AudiobookMonitored\" = {trueIndicator} OR \"EbookMonitored\" = {trueIndicator})");
+                builder.Where($"(\"{tableName}\".\"AudiobookMonitored\" = {trueIndicator} OR \"{tableName}\".\"EbookMonitored\" = {trueIndicator})");
             }
 
             if (!string.IsNullOrWhiteSpace(normalizedMediaType))
@@ -1002,7 +1029,7 @@ namespace NzbDrone.Core.Books
                 {
                     normalizedMediaTypeForFiles = normalizedMediaType;
                     var mediaTypeValue = normalizedMediaType == "audiobook" ? 0 : 1;
-                    builder.Where("\"MediaType\" = @mediaType", new { mediaType = mediaTypeValue });
+                    builder.Where($"\"{tableName}\".\"MediaType\" = @mediaType", new { mediaType = mediaTypeValue });
                 }
             }
 
@@ -1012,15 +1039,15 @@ namespace NzbDrone.Core.Books
 
                 if (normalizedMediaTypeForFiles == "audiobook")
                 {
-                    builder.Where("\"AudiobookMonitored\" = @monitored", new { monitored = monitoredValue });
+                    builder.Where($"\"{tableName}\".\"AudiobookMonitored\" = @monitored", new { monitored = monitoredValue });
                 }
                 else if (normalizedMediaTypeForFiles == "ebook")
                 {
-                    builder.Where("\"EbookMonitored\" = @monitored", new { monitored = monitoredValue });
+                    builder.Where($"\"{tableName}\".\"EbookMonitored\" = @monitored", new { monitored = monitoredValue });
                 }
                 else
                 {
-                    builder.Where("((\"MediaType\" = @audiobookMediaType AND \"AudiobookMonitored\" = @monitored) OR (\"MediaType\" = @ebookMediaType AND \"EbookMonitored\" = @monitored))",
+                    builder.Where($"((\"{tableName}\".\"MediaType\" = @audiobookMediaType AND \"{tableName}\".\"AudiobookMonitored\" = @monitored) OR (\"{tableName}\".\"MediaType\" = @ebookMediaType AND \"{tableName}\".\"EbookMonitored\" = @monitored))",
                         new
                         {
                             audiobookMediaType = (int)BookMediaType.Audiobook,
@@ -1038,17 +1065,8 @@ namespace NzbDrone.Core.Books
             if (missingOrWanted || downloaded.HasValue)
             {
                 var hasFiles = !(missingOrWanted || downloaded == false);
-                if (normalizedMediaTypeForFiles != null)
-                {
-                    var existsClause = $@"EXISTS (SELECT 1 FROM ""Editions"" e INNER JOIN ""BookFiles"" bf ON bf.""EditionId"" = e.""Id"" WHERE e.""BookId"" = ""{tableName}"".""Id"" AND (bf.""MediaType"" IS NULL OR bf.""MediaType"" = '' OR LOWER(bf.""MediaType"") = @bookFileMediaType))";
-                    builder.Where(hasFiles ? existsClause : $"NOT {existsClause}",
-                        new { bookFileMediaType = normalizedMediaTypeForFiles });
-                }
-                else
-                {
-                    var existsClause = $@"EXISTS (SELECT 1 FROM ""Editions"" e INNER JOIN ""BookFiles"" bf ON bf.""EditionId"" = e.""Id"" WHERE e.""BookId"" = ""{tableName}"".""Id"")";
-                    builder.Where(hasFiles ? existsClause : $"NOT {existsClause}");
-                }
+                var existsClause = $@"EXISTS (SELECT 1 FROM ""Editions"" e INNER JOIN ""BookFiles"" bf ON bf.""EditionId"" = e.""Id"" WHERE e.""BookId"" = ""{tableName}"".""Id"")";
+                builder.Where(hasFiles ? existsClause : $"NOT {existsClause}");
             }
 
             if (wanted == true)
@@ -1056,7 +1074,27 @@ namespace NzbDrone.Core.Books
                 builder.Where($@"""{tableName}"".""ReleaseDate"" <= @wantedCutoff", new { wantedCutoff = DateTime.UtcNow });
             }
 
+            if (library == true)
+            {
+                builder.Where(BuildLibraryBookClause($@"""{tableName}"""));
+            }
+
             return builder;
+        }
+
+        private string BuildLibraryBookClause(string bookReference, string bookIdPredicate = null)
+        {
+            var trueIndicator = _database.DatabaseType == DatabaseType.PostgreSQL ? "true" : "1";
+            var monitoredScope = bookIdPredicate == null ? string.Empty : $@" AND library_book.""Id"" {bookIdPredicate}";
+            var ownedScope = bookIdPredicate == null ? string.Empty : $@" WHERE e.""BookId"" {bookIdPredicate}";
+            // Keeping the monitoring union inside membership permits a spillable join; scoped eligibility reads only candidate-owned evidence.
+            return $@"{bookReference}.""Id"" IN (
+                SELECT library_book.""Id"" FROM ""Books"" library_book
+                WHERE ((library_book.""MediaType"" = {(int)BookMediaType.Audiobook} AND library_book.""AudiobookMonitored"" = {trueIndicator})
+                    OR (library_book.""MediaType"" = {(int)BookMediaType.Ebook} AND library_book.""EbookMonitored"" = {trueIndicator})){monitoredScope}
+                UNION
+                SELECT e.""BookId"" FROM ""Editions"" e
+                INNER JOIN ""BookFiles"" bf ON bf.""EditionId"" = e.""Id""{ownedScope})";
         }
 
         private string BuildAuthorMonitoredExistsClause(string bookReference, string normalizedMediaType)
@@ -1072,86 +1110,190 @@ namespace NzbDrone.Core.Books
             return $@"EXISTS (SELECT 1 FROM ""Authors"" monitoring_author WHERE monitoring_author.""Id"" = {bookReference}.""AuthorId"" AND ({authorGate}))";
         }
 
-        public List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null)
+        private string BuildBookIndexOrder(SqlBuilder builder, string sortKey, string sortDirection, bool authorJoined = false)
         {
-            var tableName = TableMapping.Mapper.TableNameMapping(typeof(Book));
-            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted);
-            var template = builder.AddTemplate($"SELECT \"{tableName}\".\"Id\" FROM \"{tableName}\" /**where**/");
+            var key = sortKey?.Trim().ToLowerInvariant();
+            var direction = sortDirection?.Trim().ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
+            var postgres = _database.DatabaseType == DatabaseType.PostgreSQL;
+            var trueValue = postgres ? "true" : "1";
+            var falseValue = postgres ? "false" : "0";
+            const string id = @"""Books"".""Id""";
+            var title = EffectiveFilingKey(@"""SelectedEdition"".""SortTitle""");
+            if (key == "id")
+            {
+                return $"{id} {direction}";
+            }
 
+            // Every non-ID sort uses the same persisted filing key.
+            JoinSelectedEdition(builder);
+
+            if (key is "authortitle" or "authorname" or "qualityprofileid" or "path")
+            {
+                if (!authorJoined)
+                {
+                    builder.LeftJoin(@"""Authors"" ON ""Authors"".""Id"" = ""Books"".""AuthorId""");
+                }
+            }
+
+            const string fileCount = @"COALESCE(""FileStatistics"".""BookFileCount"", 0)";
+            if (key is "sizeondisk" or "bookfilecount" or "status" or "narrator" or "duration")
+            {
+                builder.LeftJoin($@"({BookFileStatisticsSql.GroupedByBook}) AS ""FileStatistics"" ON ""FileStatistics"".""BookId"" = {id}");
+            }
+
+            var releaseDate = DisplayReleaseDate(@"""SelectedEdition"".""ReleaseDate""");
+            var audioMetadataGate = $@"""Books"".""MediaType"" = {(int)BookMediaType.Audiobook} AND (""Books"".""AnyEditionOk"" = {falseValue} OR {fileCount} > 0)";
+            string primary;
+            var blanksLast = false;
+            switch (key)
+            {
+                case "authortitle":
+                    return $"{AuthorFilingKey} {direction}, {title} ASC, {id} ASC";
+                case "authorname":
+                    primary = @"LOWER(COALESCE(""Authors"".""SortName"", ''))";
+                    break;
+                case "releasedate":
+                    primary = releaseDate;
+                    blanksLast = true;
+                    break;
+                case "added":
+                    primary = @"""Books"".""Added""";
+                    break;
+                case "sizeondisk":
+                    primary = @"COALESCE(""FileStatistics"".""SizeOnDisk"", 0)";
+                    break;
+                case "bookfilecount":
+                    primary = fileCount;
+                    break;
+                case "status":
+                    builder.AddParameters(new { sortNow = DateTime.UtcNow });
+                    primary = $@"(CASE WHEN {releaseDate} < @sortNow THEN 1 ELSE 0 END +
+                        CASE WHEN (""Books"".""MediaType"" = 0 AND ""Books"".""AudiobookMonitored"" = {trueValue}) OR (""Books"".""MediaType"" = 1 AND ""Books"".""EbookMonitored"" = {trueValue}) THEN 2 ELSE 0 END +
+                        CASE WHEN {fileCount} > 0 THEN 4 ELSE 0 END)";
+                    break;
+                case "qualityprofileid":
+                    builder.LeftJoin(@"""QualityProfiles"" ON ""QualityProfiles"".""Id"" = CASE WHEN ""Books"".""MediaType"" = 1 THEN ""Authors"".""EbookQualityProfileId"" ELSE ""Authors"".""AudiobookQualityProfileId"" END");
+                    primary = @"LOWER(COALESCE(""QualityProfiles"".""Name"", ''))";
+                    break;
+                case "path":
+                    primary = @"NULLIF(LOWER(CASE WHEN ""Books"".""MediaType"" = 1 THEN ""Authors"".""EbookPath"" ELSE ""Authors"".""AudiobookPath"" END), '')";
+                    blanksLast = true;
+                    break;
+                case "duration":
+                    primary = $@"CASE WHEN {audioMetadataGate} AND ""Books"".""DurationMinutes"" > 0 THEN ""Books"".""DurationMinutes"" ELSE NULL END";
+                    blanksLast = true;
+                    break;
+                case "rating":
+                case "ratings":
+                    // A selected edition with no rating means zero, not the work's rating.
+                    const string ratings = @"(CASE WHEN ""SelectedEdition"".""Id"" IS NULL THEN ""Books"".""Ratings"" ELSE ""SelectedEdition"".""Ratings"" END)";
+                    primary = postgres
+                        ? $"COALESCE((NULLIF({ratings}, '')::jsonb ->> 'value')::numeric, 0)"
+                        : $"CASE WHEN json_valid({ratings}) THEN COALESCE(CAST(json_extract({ratings}, '$.value') AS REAL), 0) ELSE 0 END";
+                    break;
+                case "narrator":
+                    primary = $@"CASE WHEN ""Books"".""MediaType"" <> {(int)BookMediaType.Audiobook} OR ({audioMetadataGate}) THEN NULLIF(LOWER({BuildNarratorSortValue(postgres)}), '') ELSE NULL END";
+                    blanksLast = true;
+                    break;
+                default:
+                    throw new ArgumentException("Unsupported non-title book sort.", nameof(sortKey));
+            }
+
+            var missingOrder = blanksLast ? $"CASE WHEN {primary} IS NULL THEN 1 ELSE 0 END, " : string.Empty;
+            return $"{missingOrder}{primary} {direction}, {title} ASC, {id} ASC";
+        }
+
+        private static string BuildNarratorSortValue(bool postgres)
+        {
+            // Persisted names already own edition narrator order; only normalize empty/duplicate
+            // values as the resource does. Scalar legacy narrator text remains the fallback.
+            const string names = @"""SelectedEdition"".""NarratorNames""";
+            const string scalar = @"NULLIF(TRIM(""SelectedEdition"".""Narrator""), '')";
+            if (postgres)
+            {
+                var array = $"CASE WHEN jsonb_typeof(NULLIF({names}, '')::jsonb) = 'array' THEN NULLIF({names}, '')::jsonb ELSE '[]'::jsonb END";
+                return $@"COALESCE((SELECT string_agg(name, ', ' ORDER BY position) FROM (
+                    SELECT DISTINCT ON (LOWER(TRIM(value))) TRIM(value) AS name, position
+                    FROM jsonb_array_elements_text({array}) WITH ORDINALITY AS n(value, position)
+                    WHERE TRIM(value) <> '' ORDER BY LOWER(TRIM(value)), position) ordered_names), {scalar})";
+            }
+
+            return $@"COALESCE((SELECT group_concat(name, ', ') FROM (
+                SELECT TRIM(value) AS name, MIN(CAST(key AS INTEGER)) AS position
+                FROM json_each(CASE WHEN json_valid({names}) THEN CASE WHEN json_type({names}) = 'array' THEN {names} ELSE '[]' END ELSE '[]' END)
+                WHERE type = 'text' AND TRIM(value) <> '' GROUP BY LOWER(TRIM(value)) ORDER BY position) ordered_names), {scalar})";
+        }
+
+        public List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null, bool searchEligibleOnly = false, bool ordered = false, string sortKey = null, string sortDirection = null)
+        {
+            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
+            if (searchEligibleOnly)
+            {
+                builder.Join<Book, Author>((book, author) => book.AuthorId == author.Id)
+                    .Where<Book>(AuthorExtensions.GetBookMonitoringFilter(null, monitored: true))
+                    .Where<Book>(book => (book.MediaType == BookMediaType.Ebook && book.Author.EbookQualityProfileId > 0) ||
+                                         (book.MediaType == BookMediaType.Audiobook && book.Author.AudiobookQualityProfileId > 0));
+            }
+
+            if (ordered && IsTitleSort(sortKey))
+            {
+                using var conn = _database.OpenConnection();
+                var orderedTitle = OrderedTitleQuery(builder, sortDirection);
+                return conn.Query<int>(orderedTitle.RawSql, orderedTitle.Parameters).ToList();
+            }
+
+            if (ordered)
+            {
+                builder.OrderBy(BuildBookIndexOrder(builder, sortKey, sortDirection, authorJoined: searchEligibleOnly));
+            }
+
+            var template = builder.AddTemplate(@"SELECT ""Books"".""Id"" FROM ""Books"" /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/ /**orderby**/");
             using (var conn = _database.OpenConnection())
             {
                 return conn.Query<int>(template.RawSql, template.Parameters).ToList();
             }
         }
 
-        public PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null)
+        public PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null)
         {
             offset = Math.Max(0, offset);
-            pageSize = Math.Clamp(pageSize, 1, 500);
+            pageSize = Math.Clamp(pageSize, 1, PagedBookResource.MaxPageSize);
 
-            var allowedSortKeys = new HashSet<string> { "cleantitle", "title", "authortitle", "releasedate", "added", "id", "sizeondisk" };
-            if (string.IsNullOrWhiteSpace(sortKey) || !allowedSortKeys.Contains(sortKey.ToLowerInvariant()))
-            {
-                sortKey = "title";
-            }
-
-            sortDirection = sortDirection?.ToUpperInvariant() == "DESC" ? "DESC" : "ASC";
-
-            var tableName = TableMapping.Mapper.TableNameMapping(typeof(Book));
-            var columnMap = new Dictionary<string, string>
-            {
-                ["cleantitle"] = $"LOWER(COALESCE(\"{tableName}\".\"CleanTitle\", \"{tableName}\".\"Title\", ''))",
-                ["title"] = $"LOWER(COALESCE(\"{tableName}\".\"CleanTitle\", \"{tableName}\".\"Title\", ''))",
-                ["authortitle"] = "LOWER(\"Authors\".\"Name\")",
-                ["releasedate"] = $"\"{tableName}\".\"ReleaseDate\"",
-                ["added"] = $"\"{tableName}\".\"Added\"",
-                ["id"] = $"\"{tableName}\".\"Id\"",
-                ["sizeondisk"] = "COALESCE(\"FileStatistics\".\"SizeOnDisk\", 0)"
-            };
-
-            var normalizedSortKey = sortKey.ToLowerInvariant();
-            var sortColumn = columnMap[normalizedSortKey];
-            var countBuilder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted);
-            var countTemplate = countBuilder.AddTemplate($"SELECT COUNT(*) FROM \"{tableName}\" /**where**/");
-
+            var countBuilder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
+            var countTemplate = countBuilder.AddTemplate(@"SELECT COUNT(*) FROM ""Books"" /**where**/");
+            var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
             using (var conn = _database.OpenConnection())
             {
                 var totalCount = conn.QuerySingle<int>(countTemplate.RawSql, countTemplate.Parameters);
-                var builder = CreatePagedBooksBuilder(includeUnmonitored, mediaType, downloaded, monitored, missing, wanted);
-                builder.Select(typeof(Book));
-
-                if (normalizedSortKey == "sizeondisk")
+                SqlBuilder.Template pageTemplate;
+                if (IsTitleSort(sortKey))
                 {
-                    builder.LeftJoin($@"({BookFileStatisticsSql.GroupedByBook}) AS ""FileStatistics"" ON ""FileStatistics"".""BookId"" = ""{tableName}"".""Id""");
-                }
-
-                if (normalizedSortKey == "authortitle")
-                {
-                    builder.InnerJoin($"\"Authors\" ON \"Authors\".\"Id\" = \"{tableName}\".\"AuthorId\"");
-                    builder.OrderBy($"{sortColumn} {sortDirection}, LOWER(COALESCE(\"{tableName}\".\"CleanTitle\", \"{tableName}\".\"Title\", '')) {sortDirection}, \"{tableName}\".\"Id\" {sortDirection}");
-                }
-                else if (normalizedSortKey == "id")
-                {
-                    builder.OrderBy($"{sortColumn} {sortDirection}");
+                    pageTemplate = OrderedTitleQuery(builder, sortDirection, pageSize, offset);
                 }
                 else
                 {
-                    builder.OrderBy($"{sortColumn} {sortDirection}, \"{tableName}\".\"Id\" {sortDirection}");
+                    builder.OrderBy(BuildBookIndexOrder(builder, sortKey, sortDirection));
+                    pageTemplate = builder.AddTemplate(@"SELECT ""Books"".""Id"" FROM ""Books"" /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/ /**orderby**/ LIMIT @pageSize OFFSET @offset", new { pageSize, offset });
                 }
 
-                var template = builder.AddTemplate(
-                    $"SELECT /**select**/ FROM \"{tableName}\" /**join**/ /**innerjoin**/ /**leftjoin**/ /**where**/ /**groupby**/ /**having**/ /**orderby**/ LIMIT {pageSize} OFFSET {offset}"
-                );
-
-                var books = conn.Query<Book>(template.RawSql, template.Parameters).ToList();
-
-                return new PagedBookResource
+                var ids = conn.Query<int>(pageTemplate.RawSql, pageTemplate.Parameters).ToArray();
+                var books = new List<Book>(ids.Length);
+                if (ids.Length > 0)
                 {
-                    Records = books,
-                    TotalCount = totalCount,
-                    Offset = offset,
-                    PageSize = pageSize
-                };
+                    // Sort narrow IDs, not book JSON/documents. Hydrate at most one page and
+                    // restore its order; a row deleted between the reads is simply absent.
+                    var predicate = _database.DatabaseType == DatabaseType.PostgreSQL ? "= ANY(@ids)" : "IN @ids";
+                    var byId = conn.Query<Book>($@"SELECT ""Books"".* FROM ""Books"" WHERE ""Books"".""Id"" {predicate}", new { ids }).ToDictionary(book => book.Id);
+                    foreach (var id in ids)
+                    {
+                        if (byId.TryGetValue(id, out var book))
+                        {
+                            books.Add(book);
+                        }
+                    }
+                }
+
+                return new PagedBookResource { Records = books, TotalCount = totalCount, Offset = offset, PageSize = pageSize };
             }
         }
 

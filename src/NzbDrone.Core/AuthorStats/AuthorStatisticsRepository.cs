@@ -9,8 +9,10 @@ namespace NzbDrone.Core.AuthorStats
 {
     public interface IAuthorStatisticsRepository
     {
+        List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds);
         List<BookStatistics> AuthorStatistics();
         List<BookStatistics> AuthorStatistics(int authorId);
+        List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds);
         List<BookStatistics> AuthorStatistics(string mediaType);
         List<BookStatistics> AuthorStatistics(int authorId, string mediaType);
         List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType);
@@ -30,6 +32,11 @@ namespace NzbDrone.Core.AuthorStats
             _database = database;
         }
 
+        public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds)
+        {
+            return StatisticsForBooksMatching(bookIds, @"""Books"".""Id""", null);
+        }
+
         public List<BookStatistics> AuthorStatistics()
         {
             return Query(Builder(_database.DatabaseType));
@@ -37,7 +44,12 @@ namespace NzbDrone.Core.AuthorStats
 
         public List<BookStatistics> AuthorStatistics(int authorId)
         {
-            return Query(Builder(_database.DatabaseType).Where<Author>(author => author.Id == authorId));
+            return AuthorStatistics(new[] { authorId });
+        }
+
+        public List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds)
+        {
+            return AuthorStatistics(authorIds, null);
         }
 
         public List<BookStatistics> AuthorStatistics(string mediaType)
@@ -49,22 +61,35 @@ namespace NzbDrone.Core.AuthorStats
 
         public List<BookStatistics> AuthorStatistics(int authorId, string mediaType)
         {
-            var builder = Builder(_database.DatabaseType).Where<Author>(author => author.Id == authorId);
-            ApplyMediaTypeFilter(builder, mediaType);
-            return Query(builder);
+            return AuthorStatistics(new[] { authorId }, mediaType);
         }
 
         public List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType)
         {
-            var idsArray = authorIds?.Distinct().ToArray() ?? Array.Empty<int>();
-            if (idsArray.Length == 0)
+            return StatisticsForBooksMatching(authorIds, @"""Books"".""AuthorId""", mediaType);
+        }
+
+        private List<BookStatistics> StatisticsForBooksMatching(IEnumerable<int> selectedIds, string column, string mediaType)
+        {
+            var ids = selectedIds?.Distinct().ToArray() ?? Array.Empty<int>();
+            if (ids.Length == 0)
             {
                 return new List<BookStatistics>();
             }
 
-            var builder = Builder(_database.DatabaseType).Where<Author>(author => Enumerable.Contains(idsArray, author.Id));
-            ApplyMediaTypeFilter(builder, mediaType);
-            return Query(builder);
+            var databaseType = _database.DatabaseType;
+            var predicate = column + (databaseType == DatabaseType.PostgreSQL ? " = ANY(@selectedIds)" : " IN @selectedIds");
+            var statistics = new List<BookStatistics>();
+            foreach (var batch in ids.Chunk(databaseType == DatabaseType.SQLite ? SqliteVariableLimit.MaxParameters : ids.Length))
+            {
+                var builder = Builder(databaseType, predicate)
+                    .Where(predicate)
+                    .AddParameters(new { selectedIds = batch });
+                ApplyMediaTypeFilter(builder, mediaType);
+                statistics.AddRange(Query(builder));
+            }
+
+            return statistics;
         }
 
         internal static string BuildBaseSql(DatabaseType databaseType)
@@ -94,12 +119,18 @@ namespace NzbDrone.Core.AuthorStats
             }
         }
 
-        private static SqlBuilder Builder(DatabaseType databaseType)
+        private static SqlBuilder Builder(DatabaseType databaseType, string bookPredicate = null)
         {
+            var fileStatisticsJoin = bookPredicate == null
+                ? _fileStatisticsJoin
+                : "(" + BookFileStatisticsSql.GroupedByBookForSelection(bookPredicate) +
+                  @") AS ""FileStatistics"" ON ""FileStatistics"".""BookId"" = ""Books"".""Id""";
+
             return new SqlBuilder(databaseType)
                 .Select(BuildStatisticsSelect(databaseType, includeAuthorId: true))
                 .Join<Book, Author>((book, author) => book.AuthorId == author.Id)
-                .LeftJoin(_fileStatisticsJoin)
+                .LeftJoin(fileStatisticsJoin)
+                .LeftJoin(BuildMonitoredEditionJoin(databaseType))
                 .AddParameters(new { currentDate = DateTime.UtcNow });
         }
 
@@ -107,7 +138,7 @@ namespace NzbDrone.Core.AuthorStats
         {
             var trueIndicator = databaseType == DatabaseType.PostgreSQL ? "true" : "1";
             var monitoredPredicate = BuildMonitoredPredicate(trueIndicator);
-            var effectiveReleaseDate = BuildEffectiveReleaseDate(trueIndicator);
+            var effectiveReleaseDate = @"COALESCE(""MonitoredEdition"".""ReleaseDate"", ""Books"".""ReleaseDate"")";
             var authorColumn = includeAuthorId ? @"""Authors"".""Id"" AS ""AuthorId""," : string.Empty;
 
             return $@"{authorColumn}
@@ -127,16 +158,13 @@ namespace NzbDrone.Core.AuthorStats
                     (""Books"".""MediaType"" = 1 AND ""Books"".""EbookMonitored"" = {trueIndicator})";
         }
 
-        private static string BuildEffectiveReleaseDate(string trueIndicator)
+        private static string BuildMonitoredEditionJoin(DatabaseType databaseType)
         {
-            return $@"COALESCE(
-                        (SELECT ""Editions"".""ReleaseDate""
-                         FROM ""Editions""
-                         WHERE ""Editions"".""BookId"" = ""Books"".""Id""
-                           AND ""Editions"".""Monitored"" = {trueIndicator}
-                         ORDER BY ""Editions"".""Id""
-                         LIMIT 1),
-                        ""Books"".""ReleaseDate"")";
+            var trueIndicator = databaseType == DatabaseType.PostgreSQL ? "true" : "1";
+
+            return $@"""Editions"" AS ""MonitoredEdition""
+                      ON ""MonitoredEdition"".""BookId"" = ""Books"".""Id""
+                         AND ""MonitoredEdition"".""Monitored"" = {trueIndicator}";
         }
     }
 }

@@ -1,3 +1,4 @@
+import _ from 'lodash';
 /* eslint max-params: 0 */
 import PropTypes from 'prop-types';
 import React, { Component } from 'react';
@@ -10,17 +11,28 @@ import { clearBooks, fetchBooks } from 'Store/Actions/bookActions';
 import { saveBookEditor, setBookFilter, setBookSort, setBookTableOption, setBookView } from 'Store/Actions/bookIndexActions';
 import * as bookInfiniteScrollActions from 'Store/Actions/bookInfiniteScrollActions';
 import { executeCommand } from 'Store/Actions/commandActions';
-import { selectQueryBooks } from 'Store/Reducers/bookInfiniteScrollReducer';
 import scrollPositions from 'Store/scrollPositions';
 import createBookClientSideCollectionItemsSelector from 'Store/Selectors/createBookClientSideCollectionItemsSelector';
 import createCommandExecutingSelector from 'Store/Selectors/createCommandExecutingSelector';
+import createCustomFiltersSelector from 'Store/Selectors/createCustomFiltersSelector';
 import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
+import getBookColumnsForMediaType from 'Utilities/Book/getBookColumnsForMediaType';
+import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
 import BookIndex from './BookIndex';
-import getBookIndexQuery from './getBookIndexQuery';
+import getBookIndexQuery, { isServerSideBookIndexFilter } from './getBookIndexQuery';
 
 function createMapStateToProps() {
+  const selectClientItems = createBookClientSideCollectionItemsSelector('bookIndex');
+  const selectIndexSettings = createSelector(
+    (state) => state.books,
+    (state) => state.bookIndex,
+    createCustomFiltersSelector('books', 'bookIndex'),
+    (books, index, customFilters) => ({ ...books, ...index, customFilters, totalItems: 0 })
+  );
+
+  // Only custom filters need the full collection and its client-side sort.
   return createSelector(
-    createBookClientSideCollectionItemsSelector('bookIndex'),
+    (state) => (isServerSideBookIndexFilter(state.bookIndex.selectedFilterKey) ? selectIndexSettings(state) : selectClientItems(state)),
     createCommandExecutingSelector(commandNames.BULK_REFRESH_AUTHOR),
     createCommandExecutingSelector(commandNames.BULK_REFRESH_BOOK),
     createCommandExecutingSelector(commandNames.RSS_SYNC),
@@ -43,34 +55,42 @@ function createMapStateToProps() {
       const isRefreshingBook = isRefreshingBookCommand || isRefreshingAuthorCommand;
       const mediaType = selectedMediaType || 'audiobook';
       const {
-        queryKey: posterQueryKey,
-        queryParams: posterQueryParams,
-        useClientSidePosters
+        queryKey: bookQueryKey,
+        queryParams: bookQueryParams,
+        useClientSideBooks
       } = getBookIndexQuery(book, mediaType);
-      const posterBuckets = bookInfiniteScroll?.queries?.[posterQueryKey]?.buckets;
-      const posterTotalCount = bookInfiniteScroll?.queries?.[posterQueryKey]?.totalCount;
-      const useInfinitePosters = book.view === 'posters' && !useClientSidePosters;
-
-      // In posters (infinite scroll) view, the main `books` collection is not fetched.
-      // Provide the currently loaded poster items to BookIndex so editor selection
-      // (Select All / bulk actions) works consistently across views.
-      const selectionItems = useInfinitePosters ?
-        selectQueryBooks({ bookInfiniteScroll }, posterQueryKey).map((b) => ({ id: b.id })) :
-        book.items;
+      const bookBuckets = bookInfiniteScroll?.queries?.[bookQueryKey]?.buckets;
+      const bookTotalCount = bookInfiniteScroll?.queries?.[bookQueryKey]?.totalCount;
+      const pages = bookInfiniteScroll?.queries?.[bookQueryKey]?.pages;
+      const items = useClientSideBooks ? book.items : [];
+      if (!useClientSideBooks && pages) {
+        const seen = new Set();
+        Object.entries(pages).forEach(([pageIndex, page]) => {
+          page.ids.forEach((id, offset) => {
+            if (!seen.has(id)) {
+              items.push({ id, index: Number(pageIndex) * bookInfiniteScroll.pageSize + offset });
+              seen.add(id);
+            }
+          });
+        });
+      }
 
       return {
         ...book,
-        items: selectionItems,
+        columns: getBookColumnsForMediaType(book.columns, mediaType),
+        sortKey: bookQueryParams.sortKey,
+        items,
         isRefreshingBook,
         isRssSyncExecuting,
         isSearching: isCutoffBooksSearch || isMissingBooksSearch,
         isSmallScreen: dimensionsState.isSmallScreen,
         selectedMediaType: mediaType,
-        posterQueryKey,
-        posterQueryParams,
-        posterBuckets,
-        posterTotalCount,
-        useClientSidePosters
+        bookQueryKey,
+        bookQueryParams,
+        bookBuckets,
+        bookTotalCount,
+        bookMembershipRevision: bookInfiniteScroll?.queries?.[bookQueryKey]?.membershipRevision,
+        useClientSideBooks
       };
     }
   );
@@ -111,19 +131,20 @@ function createMapDispatchToProps(dispatch, props) {
       }));
     },
 
-    onSearchPress(items) {
+    onSearchPress(items, monitoredOnly) {
       dispatch(executeCommand({
         name: commandNames.BOOK_SEARCH,
-        bookIds: items
+        bookIds: items,
+        monitoredOnly
       }));
     },
 
     dispatchFetchBooks(params = {}) {
-      dispatch(fetchBooks(params));
+      return dispatch(fetchBooks(params));
     },
 
-    onFetchBookIds(queryKey, queryParams) {
-      return dispatch(bookInfiniteScrollActions.fetchBookIds({ queryKey, queryParams }));
+    onFetchBookIds(queryKey, queryParams, extraParams) {
+      return dispatch(bookInfiniteScrollActions.fetchBookIds({ queryKey, queryParams, extraParams }));
     },
 
     onMediaTypeChange(mediaType) {
@@ -142,29 +163,37 @@ class BookIndexConnector extends Component {
   // Lifecycle
 
   componentDidMount() {
-    const { selectedMediaType } = this.props;
-
-    if (this.needsClientSideBooks()) {
-      this.props.dispatchFetchBooks({
-        mediaType: selectedMediaType || 'audiobook',
-        include: 'author'
-      });
-    }
+    this.updateClientPopulator();
+    this.fetchClientBooks();
   }
 
   componentDidUpdate(prevProps) {
-    const { selectedMediaType } = this.props;
-    const needsClientSideBooks = this.needsClientSideBooks();
-    const previouslyNeededClientSideBooks = this.needsClientSideBooks(prevProps);
-
-    if (needsClientSideBooks &&
-        (!previouslyNeededClientSideBooks || prevProps.selectedMediaType !== selectedMediaType)) {
-      this.props.dispatchFetchBooks({ mediaType: selectedMediaType, include: 'author' });
+    if (prevProps.selectedMediaType !== this.props.selectedMediaType || prevProps.useClientSideBooks !== this.props.useClientSideBooks) {
+      this.abortClientBooks?.();
+      this.updateClientPopulator();
+      this.fetchClientBooks();
     }
   }
 
-  needsClientSideBooks(props = this.props) {
-    return props.view !== 'posters' || props.useClientSidePosters;
+  componentWillUnmount() {
+    unregisterPagePopulator(this.refreshClientBooks);
+    this.refreshClientBooks.cancel();
+    this.abortClientBooks?.();
+  }
+
+  refreshClientBooks = _.debounce(() => this.fetchClientBooks(), 500);
+
+  updateClientPopulator() {
+    unregisterPagePopulator(this.refreshClientBooks);
+    this.refreshClientBooks.cancel();
+    if (this.props.useClientSideBooks) {
+      registerPagePopulator(this.refreshClientBooks, ['bookSync', 'authorUpdated']);
+    }
+  }
+
+  fetchClientBooks() {
+    this.abortClientBooks = this.props.useClientSideBooks ?
+      this.props.dispatchFetchBooks({ mediaType: this.props.selectedMediaType }) : null;
   }
 
   //
@@ -202,8 +231,8 @@ BookIndexConnector.propTypes = {
   view: PropTypes.string.isRequired,
   isPopulated: PropTypes.bool.isRequired,
   selectedMediaType: PropTypes.oneOf(['audiobook', 'ebook']).isRequired,
-  useClientSidePosters: PropTypes.bool.isRequired,
-  posterTotalCount: PropTypes.number,
+  useClientSideBooks: PropTypes.bool.isRequired,
+  bookTotalCount: PropTypes.number,
   dispatchSetBookView: PropTypes.func.isRequired,
   dispatchSaveBookEditor: PropTypes.func.isRequired,
   dispatchFetchBooks: PropTypes.func.isRequired,

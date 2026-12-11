@@ -122,7 +122,7 @@ namespace NzbDrone.Core.Notifications.Slack
                              {
                                  new Attachment
                                  {
-                                     Title =  $"${deleteMessage.Book.Author.Name} - ${deleteMessage.Book.Title}",
+                                     Title = $"{deleteMessage.Book.Author.Name} - {deleteMessage.Book.Title}",
                                      Text = deleteMessage.DeletedFilesMessage
                                  }
                              };
@@ -138,7 +138,7 @@ namespace NzbDrone.Core.Notifications.Slack
                              {
                                  new Attachment
                                  {
-                                     Title =  $"${deleteMessage.Book.Author.Name} - ${deleteMessage.Book.Title} - file deleted",
+                                     Title = $"{deleteMessage.Book.Author.Name} - {deleteMessage.Book.Title} - file deleted",
                                      Text = deleteMessage.BookFile.Path
                                  }
                              };
@@ -209,7 +209,7 @@ namespace NzbDrone.Core.Notifications.Slack
                     Color = "warning"
                 }
             };
-            var payload = CreatePayload($"Import Failed: {message.Message}", attachments);
+            var payload = CreatePayload($"{message.ImportStatusTitle}: {message.Message}", attachments);
 
             _proxy.SendPayload(payload, Settings);
         }

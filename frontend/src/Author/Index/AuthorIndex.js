@@ -16,7 +16,7 @@ import PageToolbarSection from 'Components/Page/Toolbar/PageToolbarSection';
 import PageToolbarSeparator from 'Components/Page/Toolbar/PageToolbarSeparator';
 import TableOptionsModalWrapper from 'Components/Table/TableOptions/TableOptionsModalWrapper';
 import { align, icons, kinds, sortDirections } from 'Helpers/Props';
-import getAuthorMediaTypeRootFolderStatus from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
+import { filterAuthorsByMediaType } from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
 import getErrorMessage from 'Utilities/Object/getErrorMessage';
 import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import translate from 'Utilities/String/translate';
@@ -46,27 +46,6 @@ function getViewComponent(view) {
   }
 
   return AuthorIndexTableConnector;
-}
-
-function filterAuthorsByMediaType(items, selectedMediaType) {
-  return items.filter((author) => {
-    if (!author) {
-      return false;
-    }
-
-    const audiobookStatus = getAuthorMediaTypeRootFolderStatus(author, 'audiobook');
-    const ebookStatus = getAuthorMediaTypeRootFolderStatus(author, 'ebook');
-
-    switch (selectedMediaType) {
-      case 'audiobook':
-        return audiobookStatus.hasRootFolder;
-      case 'ebook':
-        return ebookStatus.hasRootFolder;
-      case 'all':
-      default:
-        return audiobookStatus.hasRootFolder || ebookStatus.hasRootFolder;
-    }
-  });
 }
 
 class AuthorIndex extends Component {
@@ -384,15 +363,15 @@ class AuthorIndex extends Component {
 
     return (
       <PageContent>
-        <PageToolbar>
-          <PageToolbarSection>
+        <PageToolbar
+          controls={
             <MediaTypeTripleToggle
               selectedMediaType={selectedMediaType}
               onMediaTypeChange={this.onMediaTypeChange}
             />
-
-            <PageToolbarSeparator />
-
+          }
+        >
+          <PageToolbarSection>
             <PageToolbarButton
               label={refreshLabel}
               iconName={icons.REFRESH}
@@ -613,6 +592,7 @@ class AuthorIndex extends Component {
         />
 
         <RetagAuthorModal
+          selectedMediaType={selectedMediaType}
           isOpen={this.state.isRetaggingAuthorModalOpen}
           authorIds={selectedAuthorIds}
           onModalClose={this.onRetagAuthorModalClose}

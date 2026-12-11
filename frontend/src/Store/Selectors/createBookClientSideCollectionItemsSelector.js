@@ -1,22 +1,31 @@
-import { createSelector, createSelectorCreator, defaultMemoize } from 'reselect';
-import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
-import createBooksClientSideCollectionSelector from './createBooksClientSideCollectionSelector';
+import { createSelector } from 'reselect';
+import { isBookSearchEligible } from 'Utilities/Author/getAuthorStatisticsForMediaType';
+import createBooksClientSideCollectionSelector, { selectBookIndexCollection } from './createBooksClientSideCollectionSelector';
 
-function createUnoptimizedSelector(uiSection) {
+function createBookClientSideCollectionItemsSelector(uiSection) {
   return createSelector(
-    createBooksClientSideCollectionSelector(uiSection),
+    uiSection === 'bookIndex' ? selectBookIndexCollection : createBooksClientSideCollectionSelector(uiSection),
     (books) => {
       const items = books.items.map((s) => {
         const {
           id,
           title,
-          authorTitle
+          authorTitle,
+          filingTitle,
+          filingAuthorName,
+          filingBucket,
+          filingAuthorBucket
         } = s;
 
         return {
           id,
           title,
-          authorTitle
+          authorTitle,
+          filingTitle,
+          filingAuthorName,
+          filingBucket,
+          filingAuthorBucket,
+          isSearchEligible: isBookSearchEligible(s)
         };
       });
 
@@ -25,22 +34,6 @@ function createUnoptimizedSelector(uiSection) {
         items
       };
     }
-  );
-}
-
-function bookListEqual(a, b) {
-  return hasDifferentItemsOrOrder(a, b);
-}
-
-const createBookEqualSelector = createSelectorCreator(
-  defaultMemoize,
-  bookListEqual
-);
-
-function createBookClientSideCollectionItemsSelector(uiSection) {
-  return createBookEqualSelector(
-    createUnoptimizedSelector(uiSection),
-    (book) => book
   );
 }
 

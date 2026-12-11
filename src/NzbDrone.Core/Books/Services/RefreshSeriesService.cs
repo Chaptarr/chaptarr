@@ -1,10 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using NLog;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Configuration;
+using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MetadataSource;
 
 namespace NzbDrone.Core.Books
@@ -21,12 +26,32 @@ namespace NzbDrone.Core.Books
         private readonly ISeriesBookLinkService _linkService;
         private readonly IRefreshSeriesBookLinkService _refreshLinkService;
         private readonly Logger _logger;
+        private readonly IConfigService _configService;
+        private readonly IEditionService _editionService;
+        private readonly IAudioTagService _audioTagService;
+        private readonly ConcurrentDictionary<string, object> _seriesRefreshLocks = new(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class AuthorScopedSeries : Series
+        {
+            public Action<IEnumerable<int>> CaptureBeforeWrite { get; set; }
+            public List<SeriesBookLink> AllLinks { get; set; }
+
+            public AuthorScopedSeries(Series source, List<SeriesBookLink> links)
+            {
+                UseMetadataFrom(source);
+                UseDbFieldsFrom(source);
+                LinkItems = links;
+            }
+        }
 
         public RefreshSeriesService(IBookService bookService,
                                     ISeriesService seriesService,
                                     ISeriesBookLinkService linkService,
                                     IRefreshSeriesBookLinkService refreshLinkService,
-                                    Logger logger)
+                                    Logger logger,
+                                    IConfigService configService,
+                                    IEditionService editionService,
+                                    IAudioTagService audioTagService)
         : base(logger)
         {
             _bookService = bookService;
@@ -34,6 +59,9 @@ namespace NzbDrone.Core.Books
             _linkService = linkService;
             _refreshLinkService = refreshLinkService;
             _logger = logger;
+            _configService = configService;
+            _editionService = editionService;
+            _audioTagService = audioTagService;
         }
 
         private static bool HasMatchingGoodreadsSeriesId(Series local, Series remote)
@@ -93,10 +121,9 @@ namespace NzbDrone.Core.Books
             }
         }
 
-        private Dictionary<string, List<Book>> BuildLocalBookProviderLookup(int authorId)
+        private Dictionary<string, List<Book>> BuildLocalBookProviderLookup(int authorId, List<Book> localBooks)
         {
             var lookup = new Dictionary<string, List<Book>>(StringComparer.OrdinalIgnoreCase);
-            var localBooks = _bookService.GetBooksByAuthor(authorId) ?? new List<Book>();
 
             foreach (var book in localBooks.Where(b => b != null))
             {
@@ -158,9 +185,8 @@ namespace NzbDrone.Core.Books
                         Book = matchingBook,
                         BookId = matchingBook.Id,
 
-                        // Null means the metadata API didn't surface a primary flag for this slot;
-                        // default to true so not-yet-refreshed series keep their existing membership.
-                        IsPrimary = seriesBook.IsPrimary ?? true,
+                        // Primary status is metadata; an unknown flag does not remove the membership.
+                        IsPrimary = seriesBook.IsPrimary,
                         SeriesInstanceType = seriesInstanceType
                     });
                 }
@@ -169,9 +195,9 @@ namespace NzbDrone.Core.Books
             return result;
         }
 
-        private List<Series> FilterRemoteSeriesToLocalBooks(int authorId, List<Series> remoteSeries)
+        private List<Series> FilterRemoteSeriesToLocalBooks(int authorId, List<Series> remoteSeries, List<Book> localBooks)
         {
-            var localBookLookup = BuildLocalBookProviderLookup(authorId);
+            var localBookLookup = BuildLocalBookProviderLookup(authorId, localBooks);
             if (localBookLookup.Count == 0)
             {
                 _logger.Debug("[SERIES] No local provider IDs available for authorId {0}; no remote series can be linked", authorId);
@@ -183,7 +209,7 @@ namespace NzbDrone.Core.Books
 
             foreach (var remote in remoteSeries)
             {
-                if (remote?.LinkItems?.Any() == true)
+                if (remote?.SeriesBooks?.Any() != true && remote?.LinkItems?.Any() == true)
                 {
                     filtered.Add(remote);
                     linkedBookCount += remote.LinkItems.Count;
@@ -210,7 +236,7 @@ namespace NzbDrone.Core.Books
             return filtered;
         }
 
-        protected override RemoteData GetRemoteData(Series local, List<Series> remote, Author data)
+        protected override RemoteData GetRemoteData(Series local, List<Series> remote, Author data, RefreshContext context)
         {
             // FIX: Handle potential duplicates by using FirstOrDefault instead of SingleOrDefault
             // This can happen when multiple series have the same provider IDs
@@ -245,12 +271,21 @@ namespace NzbDrone.Core.Books
 
         protected override UpdateResult UpdateEntity(Series local, Series remote)
         {
-            var remoteForUpdate = RefreshEntityCopy.CloneSeries(remote);
+            // Compare what the metadata writer will store, including retained optional fields,
+            // so an unchanged snapshot does not report another update on every refresh.
+            var remoteForUpdate = new Series();
+            remoteForUpdate.UseMetadataFrom(local);
+            remoteForUpdate.UseMetadataFrom(remote);
             remoteForUpdate.UseDbFieldsFrom(local);
 
             if (local.Equals(remoteForUpdate))
             {
                 return UpdateResult.None;
+            }
+
+            if (local.Title != remoteForUpdate.Title && local is AuthorScopedSeries scoped)
+            {
+                scoped.CaptureBeforeWrite(scoped.AllLinks.Select(link => link.BookId));
             }
 
             local.UseMetadataFrom(remoteForUpdate);
@@ -278,17 +313,17 @@ namespace NzbDrone.Core.Books
         protected override void DeleteEntity(Series local, bool deleteFiles)
         {
             _logger.Trace($"Removing links for series {local}");
-            var children = GetLocalChildren(local, null);
+            var children = GetLocalChildren(local, null, null);
+            if (local is AuthorScopedSeries scoped) scoped.CaptureBeforeWrite(children.Select(link => link.BookId));
             _linkService.DeleteMany(children);
 
-            if (!_linkService.GetLinksBySeries(local.Id).Any())
+            if (_seriesService.DeleteIfUnlinked(local.Id))
             {
                 _logger.Trace($"Series {local} has no links remaining, removing");
-                _seriesService.Delete(local.Id);
             }
         }
 
-        protected override List<SeriesBookLink> GetRemoteChildren(Series local, Series remote)
+        protected override List<SeriesBookLink> GetRemoteChildren(Series local, Series remote, RefreshContext context)
         {
             var result = new List<SeriesBookLink>();
             var seriesInstanceType = local?.IsNarratorVariant == true ? "narrator_variant" : "original";
@@ -359,9 +394,8 @@ namespace NzbDrone.Core.Books
                             Book = matchingBook,
                             BookId = matchingBook.Id,
 
-                            // Null means the metadata API didn't surface a primary flag for this slot;
-                            // default to true so not-yet-refreshed series keep their existing membership.
-                            IsPrimary = seriesBook.IsPrimary ?? true,
+                            // Primary status is metadata; an unknown flag does not remove the membership.
+                            IsPrimary = seriesBook.IsPrimary,
                             SeriesInstanceType = seriesInstanceType
                         };
 
@@ -406,10 +440,11 @@ namespace NzbDrone.Core.Books
                     })
                     .Select(g =>
                     {
-                        // Prefer links with a real parsed series position, then lowest position.
+                        // Keep provider positions intact; integer parsing loses decimal/range ordering.
                         return g
-                            .OrderByDescending(l => l.SeriesPosition > 0)
-                            .ThenBy(l => l.SeriesPosition <= 0 ? int.MaxValue : l.SeriesPosition)
+                            .OrderBy(l => string.IsNullOrWhiteSpace(l.Position))
+                            .ThenBy(l => BookSeries.PositionOrder(l.Position))
+                            .ThenBy(l => l.Position, StringComparer.Ordinal)
                             .First();
                     })
                     .ToList();
@@ -429,13 +464,14 @@ namespace NzbDrone.Core.Books
             return result;
         }
 
-        protected override List<SeriesBookLink> GetLocalChildren(Series entity, List<SeriesBookLink> remoteChildren)
+        protected override List<SeriesBookLink> GetLocalChildren(Series entity, List<SeriesBookLink> remoteChildren, RefreshContext context)
         {
-            // Get all links for this series
-            return _linkService.GetLinksBySeries(entity.Id);
+            return entity is AuthorScopedSeries
+                ? entity.LinkItems
+                : throw new InvalidOperationException("Series reconciliation requires an author-scoped link snapshot.");
         }
 
-        protected override Tuple<SeriesBookLink, List<SeriesBookLink>> GetMatchingExistingChildren(List<SeriesBookLink> existingChildren, SeriesBookLink remote)
+        protected override Tuple<SeriesBookLink, List<SeriesBookLink>> GetMatchingExistingChildren(List<SeriesBookLink> existingChildren, SeriesBookLink remote, RefreshContext context)
         {
             var existingChild = existingChildren.SingleOrDefault(x => x.BookId == remote.Book.Value.Id);
             var mergeChildren = new List<SeriesBookLink>();
@@ -480,6 +516,15 @@ namespace NzbDrone.Core.Books
             return RefreshEntityCopy.CloneSeriesBookLink(remoteChild);
         }
 
+        protected override void ProcessChildren(Series entity, SortedChildren children)
+        {
+            if (entity is AuthorScopedSeries scoped)
+            {
+                scoped.CaptureBeforeWrite(children.Added.Concat(children.Updated).Concat(children.Deleted)
+                    .Concat(children.Merged.Select(pair => pair.Item1)).Select(link => link.BookId));
+            }
+        }
+
         protected override void AddChildren(List<SeriesBookLink> children)
         {
             _logger.Trace("[SERIES-DEBUG] AddChildren called with {0} SeriesBookLink records to insert", children.Count);
@@ -497,12 +542,20 @@ namespace NzbDrone.Core.Books
             }
         }
 
-        protected override bool RefreshChildren(SortedChildren localChildren, List<SeriesBookLink> remoteChildren, Author remoteData, bool forceChildRefresh, bool forceUpdateFileTags, DateTime? lastUpdate)
+        protected override bool RefreshChildren(SortedChildren localChildren, List<SeriesBookLink> remoteChildren, Author remoteData, bool forceChildRefresh, bool forceUpdateFileTags, DateTime? lastUpdate, RefreshContext context)
         {
             return _refreshLinkService.RefreshSeriesBookLinkInfo(localChildren.Added, localChildren.Updated, localChildren.Merged, localChildren.Deleted, localChildren.UpToDate, remoteChildren, forceUpdateFileTags);
         }
 
         public bool RefreshSeriesInfo(int authorId, List<Series> remoteSeries, Author remoteData, bool forceBookRefresh, bool forceUpdateFileTags, DateTime? lastUpdate)
+        {
+            lock (BookService.GetWantedEditionLock(authorId))
+            {
+                return RefreshAuthorSeries(authorId, remoteSeries, remoteData, forceBookRefresh, forceUpdateFileTags, lastUpdate);
+            }
+        }
+
+        private bool RefreshAuthorSeries(int authorId, List<Series> remoteSeries, Author remoteData, bool forceBookRefresh, bool forceUpdateFileTags, DateTime? lastUpdate)
         {
             remoteSeries ??= new List<Series>();
 
@@ -538,7 +591,7 @@ namespace NzbDrone.Core.Books
             var providerBackedRemoteSeries = goodreadsBackedRemoteSeries
                 .GroupBy(s => $"{(int)s.MediaType}|{s.GoodreadsSeriesId?.Trim()}",
                     StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.First())
+                .Select(g => RefreshEntityCopy.CloneSeries(g.First()))
                 .ToList();
 
             if (providerBackedRemoteSeries.Count != goodreadsBackedRemoteSeries.Count)
@@ -547,13 +600,44 @@ namespace NzbDrone.Core.Books
                     goodreadsBackedRemoteSeries.Count - providerBackedRemoteSeries.Count, authorId);
             }
 
-            providerBackedRemoteSeries = FilterRemoteSeriesToLocalBooks(authorId, providerBackedRemoteSeries);
+            var localBooks = _bookService.GetBooksByAuthor(authorId) ?? new List<Book>();
+            var localBookIds = localBooks.Select(b => b.Id).ToHashSet();
+            providerBackedRemoteSeries = FilterRemoteSeriesToLocalBooks(authorId, providerBackedRemoteSeries, localBooks);
             if (providerBackedRemoteSeries.Count == 0)
             {
                 _logger.Debug("[SERIES] No Goodreads-backed series could be linked to local books for authorId {0}; skipping refresh", authorId);
                 return false;
             }
 
+            var sync = _configService.WriteAudioTags == WriteAudioTagsType.Sync;
+            var booksById = localBooks.ToDictionary(book => book.Id);
+            var seriesBefore = new Dictionary<int, (string Title, string Position)>();
+
+            // Snapshot only books whose links or shared series are about to be written.
+            // The final read checks persisted values, including partially completed refreshes.
+            void CaptureBeforeWrite(int seriesId, BookMediaType mediaType, IEnumerable<int> ids)
+            {
+                if (!sync || mediaType != BookMediaType.Audiobook) return;
+                var pending = ids.Distinct().Where(id => !seriesBefore.ContainsKey(id)).ToList();
+                if (pending.Count == 0) return;
+                var timer = Stopwatch.StartNew();
+                var missing = pending.Where(id => !booksById.ContainsKey(id)).ToList();
+                if (missing.Count > 0)
+                {
+                    foreach (var book in _bookService.GetExistingBooks(missing)) booksById[book.Id] = book;
+                }
+                var audio = pending.Select(id => booksById.TryGetValue(id, out var book) ? book : null)
+                    .Where(book => book?.MediaType == BookMediaType.Audiobook).ToList();
+                // BookService already hydrates these links; do not repeat that read.
+                foreach (var book in audio) seriesBefore[book.Id] = BookSeries.AudioTagPair(book);
+                var unavailable = missing.Count(id => !booksById.ContainsKey(id));
+                if (unavailable > 0)
+                {
+                    _logger.Warn("Series {0}: skipped {1} missing book records while preparing audio tag sync", seriesId, unavailable);
+                }
+                _logger.Debug("Series tag snapshot: {0} affected books, {1} additional books loaded, {2} missing books skipped, {3} ms",
+                    audio.Count, missing.Count - unavailable, unavailable, timer.ElapsedMilliseconds);
+            }
             var updated = false;
 
             // Discover existing series via:
@@ -561,46 +645,113 @@ namespace NzbDrone.Core.Books
             // 2) provider ID lookup (so linkless-but-persisted series can still be repaired)
             var existingByAuthor = _seriesService.GetByAuthorId(authorId);
 
-            var existingBySeries = providerBackedRemoteSeries
-                .GroupBy(s => s.MediaType)
-                .SelectMany(g => _seriesService.FindById(
-                    g.Select(s => s.GoodreadsSeriesId)
-                        .Where(id => !id.IsNullOrWhiteSpace())
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList(),
-                    g.Key))
-                .ToList();
-
-            var existing = existingByAuthor
-                .Concat(existingBySeries)
-                .Where(s => s != null && s.IsOriginal)
-                .GroupBy(s => s.Id)
-                .Select(g => g.First())
-                .ToList();
-
-            var toAdd = providerBackedRemoteSeries
-                .Where(remote => !existing.Any(local => MatchesRemoteSeries(local, remote)))
-                .ToList();
-
-            if (toAdd.Any())
+            // Shared identities must stay stable from discovery through link persistence/deletion.
+            // Ordered acquisition preserves batching without serializing unrelated authors' series.
+            var seriesLocks = existingByAuthor.Concat(providerBackedRemoteSeries)
+                .Select(series => $"{(int)series.MediaType}|{series.GoodreadsSeriesId ?? $"local:{series.Id}"}")
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+                .Select(key => _seriesRefreshLocks.GetOrAdd(key, _ => new object())).ToList();
+            var acquired = 0;
+            try
             {
-                _seriesService.InsertMany(toAdd);
+                foreach (var seriesLock in seriesLocks)
+                {
+                    Monitor.Enter(seriesLock);
+                    acquired++;
+                }
+
+                var existingBySeries = providerBackedRemoteSeries
+                    .GroupBy(s => s.MediaType)
+                    .SelectMany(g => _seriesService.FindById(
+                        g.Select(s => s.GoodreadsSeriesId)
+                            .Where(id => !id.IsNullOrWhiteSpace())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList(),
+                        g.Key))
+                    .ToList();
+
+                var existing = existingByAuthor
+                    .Concat(existingBySeries)
+                    .Where(s => s != null && s.IsOriginal)
+                    .GroupBy(s => s.Id)
+                    .Select(g => g.First())
+                    .ToList();
+
+                var toAdd = providerBackedRemoteSeries
+                    .Where(remote => !existing.Any(local => MatchesRemoteSeries(local, remote)))
+                    .ToList();
+
+                if (toAdd.Any())
+                {
+                    _seriesService.InsertMany(toAdd);
+                }
+
+                // Refresh ALL existing + newly added series through the base-class path.
+                // - Matched originals get metadata + link reconciliation
+                // - Unmatched narrator variants are preserved via ShouldDelete=false
+                // - Legacy provider-id-less originals (if any slip through) are deleted via ShouldDelete=true
+                var all = existing
+                    .Concat(toAdd)
+                    .Where(s => s != null && s.IsOriginal && remoteMediaTypes.Contains(s.MediaType))
+                    .GroupBy(s => s.Id)
+                    .Select(g => g.First())
+                    .ToList();
+
+                foreach (var item in all)
+                {
+                    // Scope reconciliation to the refreshing author so shared series retain other authors' links.
+                    // A per-call copy also scopes removal when this author leaves a shared series.
+                    var timer = Stopwatch.StartNew();
+                    var allLinks = _linkService.GetLinksBySeries(item.Id);
+                    _logger.Debug("Series refresh read {0} links for series {1} in {2} ms", allLinks.Count, item.Id, timer.ElapsedMilliseconds);
+                    var scoped = new AuthorScopedSeries(item, allLinks.Where(link => localBookIds.Contains(link.BookId)).ToList())
+                    {
+                        AllLinks = allLinks,
+                        CaptureBeforeWrite = ids => CaptureBeforeWrite(item.Id, item.MediaType, ids)
+                    };
+                    updated |= RefreshEntityInfo(scoped, providerBackedRemoteSeries, remoteData, forceBookRefresh, forceUpdateFileTags, lastUpdate);
+                }
+
             }
-
-            // Refresh ALL existing + newly added series through the base-class path.
-            // - Matched originals get metadata + link reconciliation
-            // - Unmatched narrator variants are preserved via ShouldDelete=false
-            // - Legacy provider-id-less originals (if any slip through) are deleted via ShouldDelete=true
-            var all = existing
-                .Concat(toAdd)
-                .Where(s => s != null && s.IsOriginal && remoteMediaTypes.Contains(s.MediaType))
-                .GroupBy(s => s.Id)
-                .Select(g => g.First())
-                .ToList();
-
-            foreach (var item in all)
+            finally
             {
-                updated |= RefreshEntityInfo(item, providerBackedRemoteSeries, remoteData, forceBookRefresh, forceUpdateFileTags, lastUpdate);
+                var changed = new List<int>();
+                try
+                {
+                    if (seriesBefore.Count > 0)
+                    {
+                        var timer = Stopwatch.StartNew();
+                        var affected = seriesBefore.Keys.Select(id => booksById[id]).ToList();
+                        BookSeries.LoadLinks(affected, _linkService.GetLinksByBook, reload: true);
+                        _logger.Debug("Series tag reload: {0} books, {1} memberships, {2} ms", affected.Count, affected.Sum(book => book.SeriesLinks.Count), timer.ElapsedMilliseconds);
+                        changed = affected.Where(book => BookSeries.AudioTagPairChanged(seriesBefore[book.Id], BookSeries.AudioTagPair(book)))
+                            .Select(book => book.Id).ToList();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // Do not replace a refresh failure with a secondary tag-sync failure.
+                    _logger.Warn(ex, "Unable to reload series tags for {0} affected books", seriesBefore.Count);
+                }
+                finally
+                {
+                    for (var i = acquired - 1; i >= 0; i--) Monitor.Exit(seriesLocks[i]);
+                }
+
+                if (changed.Count > 0)
+                {
+                    try
+                    {
+                        var timer = Stopwatch.StartNew();
+                        var editions = _editionService.GetEditionsByBook(changed);
+                        _logger.Debug("Series tag editions: {0} books, {1} editions, {2} ms", changed.Count, editions.Count, timer.ElapsedMilliseconds);
+                        _audioTagService.SyncTags(editions);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warn(ex, "Unable to sync series tags for {0} affected books", changed.Count);
+                    }
+                }
             }
 
             return updated;

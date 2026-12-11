@@ -8,8 +8,8 @@ function createBookQualityProfileSelector() {
 
   return createSelector(
     (state) => state.settings.qualityProfiles.items,
-    selectBook,
-    selectAuthor,
+    (state, props) => props.book ?? selectBook(state, props),
+    (state, props) => props.author ?? selectAuthor(state, props),
     (qualityProfiles, book, author) => {
       if (!author) {
         return {};

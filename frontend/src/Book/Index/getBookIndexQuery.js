@@ -1,5 +1,8 @@
+import { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
+
 const serverSideFilterKeys = new Set([
   'all',
+  'library',
   'monitored',
   'unmonitored',
   'downloaded',
@@ -12,7 +15,7 @@ export function isServerSideBookIndexFilter(filterKey) {
 }
 
 export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
-  const sortKey = bookIndex.sortKey || 'cleanTitle';
+  const sortKey = getBookSortKeyForMediaType(bookIndex.sortKey || 'title', selectedMediaType);
   const sortDirection = bookIndex.sortDirection || 'ascending';
   const filterKey = bookIndex.selectedFilterKey || 'all';
   const mediaType = selectedMediaType || 'audiobook';
@@ -20,8 +23,11 @@ export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
   let downloaded = undefined;
   let missing = undefined;
   let wanted = undefined;
+  let library = undefined;
 
-  if (filterKey === 'monitored') {
+  if (filterKey === 'library') {
+    library = true;
+  } else if (filterKey === 'monitored') {
     monitored = true;
   } else if (filterKey === 'unmonitored') {
     monitored = false;
@@ -37,7 +43,7 @@ export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
 
   return {
     queryKey: `${sortKey}_${sortDirection}_${filterKey}_${mediaType}`,
-    useClientSidePosters: !isServerSideBookIndexFilter(filterKey),
+    useClientSideBooks: !isServerSideBookIndexFilter(filterKey),
     queryParams: {
       sortKey,
       sortDirection,
@@ -46,7 +52,8 @@ export default function getBookIndexQuery(bookIndex = {}, selectedMediaType) {
         monitored,
         downloaded,
         missing,
-        wanted
+        wanted,
+        library
       }
     }
   };
