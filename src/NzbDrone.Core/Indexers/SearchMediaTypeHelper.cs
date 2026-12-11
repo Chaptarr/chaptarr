@@ -7,6 +7,8 @@ namespace NzbDrone.Core.Indexers
 {
     public static class SearchMediaTypeHelper
     {
+        private const int CustomCategoryOffset = 100000;
+
         public static BookMediaType? GetRequestedMediaType(SearchCriteriaBase searchCriteria)
         {
             if (searchCriteria?.Books == null || searchCriteria.Books.Count == 0)
@@ -44,6 +46,20 @@ namespace NzbDrone.Core.Indexers
 
         private static bool CategoryMatchesMediaType(int category, BookMediaType mediaType)
         {
+            if (category >= CustomCategoryOffset)
+            {
+                // Custom indexer categories (Prowlarr exposes them as 100000 + id). When the id falls in
+                // a standard Newznab range, classify it like that category (e.g. 103130 -> 3130).
+                // Otherwise the media type is unknown, so keep the user's selection for both.
+                var standardCategory = category % CustomCategoryOffset;
+                if (standardCategory < 1000 || standardCategory >= 9000)
+                {
+                    return true;
+                }
+
+                category = standardCategory;
+            }
+
             return mediaType switch
             {
                 BookMediaType.Ebook => IsEbookCategory(category),
