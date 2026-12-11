@@ -96,7 +96,6 @@ class BookRow extends Component {
 
     const bookFile = bookFiles[0];
     const isAvailable = isBefore(releaseDate);
-    const hasNarrator = narrator && (typeof narrator !== 'string' || narrator.trim().length > 0);
     const hasFilesForDisplay = (typeof hasFiles === 'boolean') ? hasFiles : bookFiles.length > 0;
     const hasPinnedEdition = (anyEditionOk === false) || (Array.isArray(editions) && editions.some((e) => e?.manualAdd === true));
     const canDisplayAudioMetadata = hasFilesForDisplay || hasPinnedEdition;
@@ -165,7 +164,7 @@ class BookRow extends Component {
                   key={name}
                   className={styles.narrator}
                 >
-                  {(selectedMediaType === 'audiobook' || bookFiles.length > 0 || hasNarrator) ? (
+                  {(mediaType || selectedMediaType) === 'audiobook' ? (
                     <NarratorCell
                       bookId={id}
                       narrator={narrator}
