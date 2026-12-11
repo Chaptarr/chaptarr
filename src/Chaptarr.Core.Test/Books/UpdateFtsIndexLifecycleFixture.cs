@@ -41,7 +41,10 @@ namespace Chaptarr.Core.Test.Books
                 var authors = new BasicRepository<Author>(database, events);
                 var books = new BasicRepository<Book>(database, events);
                 var editions = new BasicRepository<Edition>(database, events);
-                var author = authors.Insert(new Author { Name = "Recovery Reader", CleanName = "recoveryreader", Path = "/recovery", Added = DateTime.UtcNow });
+                var author = authors.Insert(new Author
+                {
+                    Name = "Recovery Reader", CleanName = "recoveryreader", SearchName = "recovery reader", Path = "/recovery", Added = DateTime.UtcNow
+                });
                 var targets = new Dictionary<BookMediaType, Book>();
                 foreach (var side in new[] { BookMediaType.Audiobook, BookMediaType.Ebook })
                 {
@@ -51,6 +54,9 @@ namespace Chaptarr.Core.Test.Books
                 }
 
                 using var connection = database.OpenConnection();
+                Assert.That(authors.Get(author.Id).LastUpdated, Is.Null, "The server publication date is absent.");
+                string AuthorRowVersion() => connection.ExecuteScalar<string>("SELECT xmin::text FROM \"Authors\" WHERE \"Id\" = @Id", new { author.Id });
+                var authorRowVersion = postgres ? AuthorRowVersion() : null;
                 var originalBindings = connection.Query<(int Id, int BookId)>("SELECT \"Id\", \"BookId\" FROM \"Editions\" ORDER BY \"Id\";").ToArray();
                 if (!postgres) connection.Execute("DELETE FROM edition_fts;");
                 var schemaVersion = postgres ? 0 : connection.ExecuteScalar<int>("PRAGMA schema_version;");
@@ -99,16 +105,23 @@ namespace Chaptarr.Core.Test.Books
                 }
                 else Assert.That(first.Select(row => row.BookId), Is.EqualTo(new[] { targets[media].Id }));
 
-                var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name switch
-                {
-                    nameof(IAuthorService.GetAllAuthors) => authors.All(),
-                    nameof(IAuthorService.GetAuthor) => authors.Get((int)args[0]),
-                    _ => throw new NotSupportedException(method.Name)
-                });
-                var maintenance = new FtsMaintenanceService(database, authorService, logger);
+                var maintenance = new FtsMaintenanceService(database, logger);
                 var command = Handler(maintenance, fts, logger);
                 if (media == BookMediaType.Audiobook) command.Handle(new ApplicationStartedEvent());
                 else command.Execute(new UpdateFtsCommand());
+                Assert.That(authors.Get(author.Id).LastUpdated, Is.Null, "Index maintenance cannot invent a server publication date.");
+                if (postgres) Assert.That(AuthorRowVersion(), Is.EqualTo(authorRowVersion), "PostgreSQL maintains the author index without rewriting author rows.");
+
+                var search = new LibrarySearchService(database, logger);
+                Assert.That(search.Search(author.Name, 10).Authors.Single().Id, Is.EqualTo(author.Id));
+                author.Name = "Revised Writer";
+                author.CleanName = "revisedwriter";
+                author.SearchName = "revised writer";
+                authors.Update(author);
+                Assert.That(search.Search(author.Name, 10).Authors.Single().Id, Is.EqualTo(author.Id));
+                Assert.That(search.Search("Recovery Reader", 10).Authors, Is.Empty);
+                Assert.That(authors.Get(author.Id).LastUpdated, Is.Null);
+
                 if (!postgres) Assert.That(connection.ExecuteScalar<int>("SELECT COUNT(*) FROM edition_fts;"), Is.EqualTo(2));
                 readers = 0;
                 scalars = 0;

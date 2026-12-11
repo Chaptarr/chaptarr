@@ -4,7 +4,6 @@ using System.Data;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using Chaptarr.Core.Test.Common;
 using Chaptarr.Core.Test.Download;
@@ -435,7 +434,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var checkedSizes = new List<long>();
             var bonusPolicyInputs = new List<LocalBook>();
             var approved = new ImportApprovedBooks(media, tags, new StubMediaInfoExtractor(), authorService, bookService, editionService,
-                new StubRecycleBinProvider(), Proxy<IExtraService>(), mover, history, downloads, events,
+                new StubRecycleBinProvider(), Proxy<IExtraService>(), mover, history, downloads, events, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(), new SeriesBookLinkService(new SeriesBookLinkRepository(db, events)), Proxy<ISeriesService>(), Proxy<IQualityProfileService>(),
                 converter, logger, configService: converting ? CreateConfigService() : null, conversionJobService: jobs,
                 customFormatCalculationService: InterfaceProxy.Proxy<ICustomFormatCalculationService>((method, args) =>
@@ -606,9 +605,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                         entered.Set();
                         if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Conversion test did not release worker");
                     };
+                    var worker = System.Threading.Tasks.Task.CompletedTask;
                     try
                     {
-                        typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(jobs, null);
+                        worker = ConversionJobServiceFixture.DispatchWorkers(jobs);
                         Assert.That(entered.Wait(TimeSpan.FromSeconds(15)), Is.True);
                         Assert.That(jobs.IsRunning(item.DownloadId), Is.True);
                         if (scenario == "conversion-running-paused") author.AudiobookMonitored = false;
@@ -633,7 +633,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     finally
                     {
                         release.Set();
-                        Assert.That(SpinWait.SpinUntil(() => !jobs.IsRunning(item.DownloadId), TimeSpan.FromSeconds(15)), Is.True);
+                        Assert.That(worker.Wait(TimeSpan.FromSeconds(15)), Is.True);
                     }
                     subject.Import(tracked);
                     if (scenario == "conversion-running-pin")
@@ -652,8 +652,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(checkedSizes, Has.Count.EqualTo(1), "Accepted conversion does not rerun custom-format policy while running or ready");
                     return;
                 }
-                typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(jobs, null);
-                Assert.That(SpinWait.SpinUntil(() => !jobs.IsRunning(item.DownloadId), TimeSpan.FromSeconds(15)), Is.True);
+                Assert.That(ConversionJobServiceFixture.DispatchWorkers(jobs).Wait(TimeSpan.FromSeconds(15)), Is.True);
                 if (terminalConversion && scenario.EndsWith("-paused", StringComparison.Ordinal)) author.AudiobookMonitored = false;
                 if (scenario == "conversion-finished-paused") author.AudiobookMonitored = false;
                 if (scenario == "conversion-finished-policy-change") audioProfile.MinFormatScore = 100;
@@ -727,7 +726,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(incompleteImports, Is.Zero);
                 Assert.That(conversionFailures, Is.Zero);
                 Assert.That(histories.GetByBook(included.Id, EntityHistoryEventType.BookFileImported), Has.Count.EqualTo(1));
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(jobs, null);
+                jobs.Reconcile();
                 subject.Import(tracked);
                 Assert.That(converter.ConvertCalls, Is.EqualTo(1));
                 Assert.That(fileRows.GetFilesByBook(included.Id), Has.Count.EqualTo(1));

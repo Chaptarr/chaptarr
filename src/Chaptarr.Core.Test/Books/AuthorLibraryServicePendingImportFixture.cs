@@ -132,6 +132,8 @@ namespace Chaptarr.Core.Test.Books
             public bool UpdateStatus(PendingAuthorImport item, PendingImportStatus status, string error, long? expectedVersion = null) => throw new NotImplementedException();
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => throw new NotImplementedException();
             public void ScheduleRetry(PendingAuthorImport item, string error) => throw new NotImplementedException();
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
+
             public void Cancel(int id) => throw new NotImplementedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();
@@ -251,7 +253,7 @@ namespace Chaptarr.Core.Test.Books
                 Assert.That(saved.RequestedBy, Is.EqualTo("UserInterface"));
                 Assert.That(saved.AudiobookRequestedBy, Is.EqualTo("UserInterface"));
                 Assert.That(saved.EbookRequestedBy, Is.EqualTo("ImportList:Favorites"));
-                var handler = new ProcessPendingImportsCommandHandler(pending, null, null, null, null, events, LogManager.GetCurrentClassLogger());
+                var handler = new ProcessPendingImportsCommandHandler(pending, null, null, null, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  null, events, LogManager.GetCurrentClassLogger());
                 var config = (MonitoringConfig)typeof(ProcessPendingImportsCommandHandler).GetMethod("BuildMonitoringConfig", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(handler, new object[] { saved });
                 config.QueueIfUnavailable = true;
                 var exclusions = new StubImportListExclusionService();

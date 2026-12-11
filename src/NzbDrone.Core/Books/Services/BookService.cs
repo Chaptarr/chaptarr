@@ -88,6 +88,7 @@ namespace NzbDrone.Core.Books
         Book GetBook(int bookId);
         List<Book> GetBooks(IEnumerable<int> bookIds);
         List<Book> GetExistingBooks(IEnumerable<int> bookIds) => GetBooks(bookIds);
+        List<Book> FindExistingBookRows(IEnumerable<int> bookIds) => GetExistingBooks(bookIds);
         List<Book> GetBooksForLookup(IEnumerable<int> bookIds) => throw new NotImplementedException();
         List<Book> GetBooksByAuthor(int authorId, bool onlyMonitoredEditions = false);
         List<Book> GetNextBooksByAuthorId(IEnumerable<int> authorIds);
@@ -788,10 +789,12 @@ namespace NzbDrone.Core.Books
             var book = _bookRepository.Get(bookId);
             if (book != null && book.AuthorId > 0)
             {
-                book.Author = _authorService.GetAuthor(book.AuthorId);
-
-                // Load editions for the book
                 book.Editions = _editionService.GetEditionsByBook(bookId);
+                // The edition query already joins the book's owning author.
+                var joinedAuthor = book.Editions?
+                    .Select(edition => edition?.LazyBook?.IsLoaded == true ? edition.Book : null)
+                    .FirstOrDefault(parent => parent?.LazyAuthor?.IsLoaded == true && parent.Author?.Id == book.AuthorId)?.Author;
+                book.Author = joinedAuthor ?? _authorService.GetAuthor(book.AuthorId);
 
                 // Load BookFiles in one query while preserving the old edition-iteration ordering.
                 if (book.Editions != null && book.Editions.Any())
@@ -856,6 +859,8 @@ namespace NzbDrone.Core.Books
 
             return books;
         }
+
+        public List<Book> FindExistingBookRows(IEnumerable<int> bookIds) => _bookRepository.FindExisting(bookIds).ToList();
 
         public List<Book> GetBooksForLookup(IEnumerable<int> bookIds)
         {
@@ -977,7 +982,12 @@ namespace NzbDrone.Core.Books
 
         public List<Book> GetBooksForRefresh(int authorId, List<string> foreignIds)
         {
-            return _bookRepository.GetBooksForRefresh(authorId, foreignIds);
+            var books = _bookRepository.GetBooksForRefresh(authorId, foreignIds);
+            var timer = Stopwatch.StartNew();
+            var audio = books.Where(book => book.MediaType == BookMediaType.Audiobook).ToList();
+            BookSeries.LoadLinks(audio, _seriesBookLinkRepository.GetLinksByBook);
+            _logger.Debug("Author refresh loaded series links for {0} audiobook rows in {1} ms", audio.Count, timer.ElapsedMilliseconds);
+            return books;
         }
 
         public List<Book> GetBooksByFileIds(IEnumerable<int> fileIds)
@@ -1102,7 +1112,7 @@ namespace NzbDrone.Core.Books
                    book.EbookMonitored != snapshot.EbookMonitored;
         }
 
-        private static Book CloneStoredBook(Book book)
+        internal static Book CloneStoredBook(Book book)
         {
             if (book == null)
             {
@@ -2256,38 +2266,40 @@ namespace NzbDrone.Core.Books
         {
             _logger.Debug("[DISPLAY-DEBUG] GetBooksForDisplay called with authorId={0}, mediaType={1}", authorId, mediaType);
 
+            BookMediaType? targetMediaType = string.IsNullOrEmpty(mediaType)
+                ? null
+                : mediaType.ToLower() == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
+
+            if (targetMediaType.HasValue)
+            {
+                var folderType = targetMediaType.Value == BookMediaType.Audiobook ? FolderType.Audiobook : FolderType.Ebook;
+                if (!_rootFolderService.All().Any(root => RootFolderDefaultResolver.IsCompatibleRootFolder(root, folderType)))
+                {
+                    _logger.Debug("[DISPLAY-DEBUG] No root folder configured for {0}, returning empty list", mediaType);
+                    return new List<Book>();
+                }
+            }
+
             List<Book> allBooks;
 
             if (authorId.HasValue)
             {
                 allBooks = GetBooksByAuthor(authorId.Value);
                 _logger.Debug("[DISPLAY-DEBUG] GetBooksByAuthor returned {0} books for author {1}", allBooks.Count, authorId.Value);
+
+                if (targetMediaType.HasValue)
+                {
+                    allBooks = allBooks.Where(b => b.MediaType == targetMediaType.Value).ToList();
+                    _logger.Debug("[DISPLAY-DEBUG] Filtered to {0} books with MediaType={1}", allBooks.Count, targetMediaType.Value);
+                }
             }
             else
             {
-                allBooks = GetAllBooks();
-                _logger.Debug("[DISPLAY-DEBUG] GetAllBooks returned {0} books", allBooks.Count);
-            }
-
-            // NEW DUAL-INSTANCE LOGIC: Filter by MediaType enum if specified
-            if (!string.IsNullOrEmpty(mediaType))
-            {
-                var targetMediaType = mediaType.ToLower() == "ebook" ? BookMediaType.Ebook : BookMediaType.Audiobook;
-                allBooks = allBooks.Where(b => b.MediaType == targetMediaType).ToList();
-                _logger.Debug("[DISPLAY-DEBUG] Filtered to {0} books with MediaType={1}", allBooks.Count, targetMediaType);
-
-                // CRITICAL: Check if root folder exists for this media type
-                // If no root folder, return empty list (GUI shows nothing)
-                var rootFolders = _rootFolderService.All();
-                var hasRootFolderForType = targetMediaType == BookMediaType.Audiobook
-                    ? rootFolders.Any(rf => rf.FolderType == FolderType.Audiobook || rf.FolderType == FolderType.Mixed)
-                    : rootFolders.Any(rf => rf.FolderType == FolderType.Ebook || rf.FolderType == FolderType.Mixed);
-
-                if (!hasRootFolderForType)
-                {
-                    _logger.Debug("[DISPLAY-DEBUG] No root folder configured for {0}, returning empty list", mediaType);
-                    return new List<Book>();
-                }
+                // The list mapper loads series links for the books it returns.
+                allBooks = targetMediaType.HasValue
+                    ? _bookRepository.GetBooksByMediaType(targetMediaType.Value)
+                    : _bookRepository.All().ToList();
+                _logger.Debug("[DISPLAY-DEBUG] Loaded {0} books for display (mediaType={1})", allBooks.Count, targetMediaType?.ToString() ?? "all");
             }
 
             // Bulk API/index sync path is intentionally lean: one monitored edition per book, no files.
@@ -2295,10 +2307,9 @@ namespace NzbDrone.Core.Books
             if (allBooks.Any())
             {
                 var bookIds = allBooks.Select(b => b.Id).Distinct().ToList();
-                var bookIdSet = bookIds.ToHashSet();
                 var allEditions = authorId.HasValue
                     ? _editionService.GetEditionsByBook(bookIds)
-                    : _editionService.GetAllMonitoredEditions().Where(e => e != null && bookIdSet.Contains(e.BookId)).ToList();
+                    : _editionService.GetMonitoredEditionsForBookList(bookIds);
                 var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
 
                 var filesByEdition = new Dictionary<int, List<BookFile>>();
@@ -2448,7 +2459,7 @@ namespace NzbDrone.Core.Books
 
         internal static object GetWantedEditionLock(int authorId) => WantedEditionLocks.GetOrAdd(authorId, _ => new object());
 
-        internal static IDisposable EnterWantedEditionLock(Author author, Logger logger, CancellationToken cancellationToken = default)
+        public static IDisposable EnterWantedEditionLock(Author author, Logger logger, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var writerLock = GetWantedEditionLock(author.Id);

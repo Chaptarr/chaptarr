@@ -117,11 +117,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var worker = System.Threading.Tasks.Task.Run(() => RunWorker(service, request));
                 try
                 {
-                    Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(converter.Started.Wait(TestDeadline.Watchdog), Is.True);
                     outage.Unavailable = true;
                     converter.Release.Set();
                     Assert.That(SpinWait.SpinUntil(() => log.Logs.Any(message => message.Contains("Unable to save conversion outcome")),
-                        TimeSpan.FromSeconds(5)), Is.True);
+                        TestDeadline.Watchdog), Is.True);
                     outage.Unavailable = false;
                     service.PrepareArtifactRemoval(request.DownloadId, ConversionRemovalOrigin.UserAction)();
                     Assert.That(JsonSerializer.Deserialize<ConversionJobRequest>(observer.FindByDownloadId(request.DownloadId).RequestJson).DiscardRequested, Is.True);
@@ -138,7 +138,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     outage.Unavailable = false;
                     converter.Release.Set();
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     try { worker.GetAwaiter().GetResult(); }
                     finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
                 }
@@ -204,7 +204,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.Handle(new ApplicationStartedEvent());
-                    Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(converter.Started.Wait(TestDeadline.Watchdog), Is.True);
                     outage.Unavailable = true;
                     Assert.Catch<DbException>(() => service.Reset(request.DownloadId));
                     Assert.That(converter.Calls, Is.EqualTo(1));
@@ -220,7 +220,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     outage.Unavailable = outcome is not ("acknowledgement" or "cancel-acknowledgement");
                     converter.Release.Set();
                     Assert.That(SpinWait.SpinUntil(() => log.Logs.Any(value => value.Contains("Unable to save conversion outcome")),
-                        TimeSpan.FromSeconds(5)), Is.True, "A native database failure must occur while saving the real worker outcome");
+                        TestDeadline.Watchdog), Is.True, "A native database failure must occur while saving the real worker outcome");
                     Assert.That(observer.FindByDownloadId(request.DownloadId).Status,
                         Is.EqualTo(outcome is "acknowledgement" or "cancel-acknowledgement" ? ConversionJobStatus.ReadyToImport : ConversionJobStatus.Converting));
                     Assert.That(service.IsRunning(request.DownloadId), Is.True);
@@ -257,7 +257,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                             converter.Outcome = "success";
                             service.Enqueue(request);
                             Assert.That(SpinWait.SpinUntil(() => observer.FindByDownloadId(request.DownloadId)?.Status == ConversionJobStatus.ReadyToImport &&
-                                !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                                !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                             Assert.That(converter.Calls, Is.EqualTo(2), "Only deliberate retry may run a failed conversion again");
                             Assert.That(File.ReadAllText(request.OutputPath), Is.EqualTo("completed recording"));
                         }
@@ -267,7 +267,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     outage.Unavailable = false;
                     converter.Release.Set();
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     tracking.Clear(request.DownloadId);
                     Directory.Delete(root, true);
                 }
@@ -337,13 +337,13 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     service.Handle(new ApplicationStartedEvent());
-                    Assert.That(converter.Started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(converter.Started.Wait(TestDeadline.Watchdog), Is.True);
                     outage.Unavailable = true;
                     converter.Release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => log.Logs.Any(value => value.Contains("Unable to save conversion outcome")), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => log.Logs.Any(value => value.Contains("Unable to save conversion outcome")), TestDeadline.Watchdog), Is.True);
                     if (restart)
                     {
-                        service.Handle(new ApplicationShutdownRequested());
+                        ShutdownAndWait(service);
                         Assert.That(File.ReadAllText(request.OutputPath), Is.EqualTo("completed recording"));
                         outage.Unavailable = false;
                         service = CreateService(repository, new UnusedConversionService());
@@ -366,7 +366,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     outage.Unavailable = false;
                     converter.Release.Set();
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     new ConversionTrackingService(new StubEventAggregator()).Clear(request.DownloadId);
                     Directory.Delete(root, true);
                 }

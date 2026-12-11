@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using Chaptarr.Core.Test.Common;
 using Dapper;
@@ -36,7 +35,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var config = OrphanConfig(database);
                     var service = CreateService(repository, new UnusedConversionService(), config: config);
 
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(File.Exists(request.OutputPath), Is.EqualTo(state != DownloadHistoryEventType.DownloadImported),
                         "Only confirmed import completion can settle an orphan before the first client poll");
                     if (state != DownloadHistoryEventType.DownloadImported)

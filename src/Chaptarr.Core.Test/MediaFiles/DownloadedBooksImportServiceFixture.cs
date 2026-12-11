@@ -112,10 +112,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => GetTags(file);
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => (GetTags(file), null);
             public string ReadAllTagsAsJson(IFileInfo file) => throw new NotImplementedException();
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> books) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
 
             private Dictionary<string, List<string>> GetTags(IFileInfo file)
             {
@@ -228,6 +228,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     .ToList();
             }
             public void RemoveEmptySubfolders(string path) => throw new NotImplementedException();
+            public void WriteFileAtomically(string path, Action<string> write) => throw new NotSupportedException();
             public void SaveStream(Stream stream, string path) => throw new NotImplementedException();
             public bool IsValidFolderPermissionMask(string mask) => throw new NotImplementedException();
         }

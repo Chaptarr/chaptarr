@@ -80,7 +80,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         var restarted = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), Chaptarr.Core.Test.Common.ImportLifecycleStubs.NoLibraryMediaFiles(), rows, new UnusedConversionService(),
                             new ConversionTrackingService(new StubEventAggregator()), DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(),
                             CreateConfig(), LogManager.GetCurrentClassLogger(), historyService: history);
-                        typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
+                        restarted.Reconcile();
                         var held = rows.FindByDownloadId(request.DownloadId);
                         Assert.That(held, Is.Not.Null, "Restart must preserve the saved cleanup backoff");
                         var retry = JsonSerializer.Deserialize<ConversionJobRequest>(held.RequestJson);
@@ -93,7 +93,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Assert.That(held.Status, Is.EqualTo(ConversionJobStatus.ReadyToImport), "The failed status write has not cancelled the job yet");
                         Assert.That(held.CleanupAttention, Is.True);
                         typeof(ConversionJobService).GetField("_attentionNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(restarted, DateTime.MinValue);
-                        typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
+                        restarted.ReviewCleanupAttention();
                     }
                     Assert.That(rows.FindByDownloadId(request.DownloadId), Is.Null);
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
@@ -107,7 +107,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
-                    worker.Handle(new NzbDrone.Core.Lifecycle.ApplicationShutdownRequested());
+                    ShutdownAndWait(worker);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });

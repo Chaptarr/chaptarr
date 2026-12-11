@@ -72,15 +72,15 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(repository.FindByDownloadId(request.DownloadId).UpdatedAt, Is.EqualTo(retained.UpdatedAt), "Repeated refusal must not rewrite the terminal row");
 
                     var restarted = CreateService(repository, new UnusedConversionService());
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
+                    restarted.Reconcile();
+                    restarted.DispatchQueuedJobs();
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Completed));
                     Assert.That(File.Exists(request.OutputPath), Is.True);
                     Assert.That(converter.Calls, Is.EqualTo(1));
                 }
                 finally
                 {
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -120,7 +120,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -164,7 +164,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -185,7 +185,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 try
                 {
                     service.Enqueue(request);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.DispatchQueuedJobs();
                     Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(10)), Is.True);
                     var result = service.RetainCompletedOutput(request.DownloadId, request.Sources.Select(source => source.Path).ToArray(), "existing file now occupies the target", discardOutput: true);
                     Assert.That(result.Status, Is.EqualTo(ConversionRetentionStatus.Pending));
@@ -204,7 +204,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 finally
                 {
                     converter.Release.Set();
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -231,15 +231,15 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(outcome.Status, Is.EqualTo(ConversionRetentionStatus.Blocked));
                     Assert.That(outcome.Message, Does.Contain("cannot be verified"));
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Failed));
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
+                    service.DispatchQueuedJobs();
                     Assert.That(converter.Calls, Is.EqualTo(1));
                     Assert.That(File.Exists(request.OutputPath), Is.True);
                     Assert.That(File.Exists(request.Sources.Single().Path), Is.True);
                 }
                 finally
                 {
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -276,7 +276,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
-                    service.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(service);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });
@@ -324,7 +324,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 }
                 finally
                 {
-                    worker.Handle(new ApplicationShutdownRequested());
+                    ShutdownAndWait(worker);
                     if (Directory.Exists(directory)) Directory.Delete(directory, true);
                 }
             });

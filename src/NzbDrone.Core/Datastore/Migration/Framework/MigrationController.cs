@@ -35,6 +35,11 @@ namespace NzbDrone.Core.Datastore.Migration.Framework
         {
             var sw = Stopwatch.StartNew();
 
+            if (databaseType == DatabaseType.PostgreSQL)
+            {
+                PostgresSequenceRepair.Run(connectionString, _logger);
+            }
+
             _logger.Info("*** Migrating {0} database ***", databaseType);
 
             ServiceProvider serviceProvider;
