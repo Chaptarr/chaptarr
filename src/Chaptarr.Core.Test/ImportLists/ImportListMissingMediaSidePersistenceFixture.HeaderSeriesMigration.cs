@@ -83,25 +83,23 @@ namespace Chaptarr.Core.Test.ImportLists
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
-                var stored = new StoredListLibrary(database);
-                var series = new BasicRepository<Series>(database, stored.Events);
-                var fallback = series.Insert(new Series { Title = "Fallback", GoodreadsSeriesId = "gr:49075", MediaType = mediaType });
-                var header = series.Insert(new Series { Title = "Header", GoodreadsSeriesId = "gr:135117", MediaType = mediaType });
+                var author = DualDatabaseFixture.InsertLegacy(database, CreateStoredListAuthor());
+                var fallback = DualDatabaseFixture.InsertLegacy(database, new Series { Title = "Fallback", GoodreadsSeriesId = "gr:49075", MediaType = mediaType });
+                var header = DualDatabaseFixture.InsertLegacy(database, new Series { Title = "Header", GoodreadsSeriesId = "gr:135117", MediaType = mediaType });
                 var book = CatalogBook(mediaType, "Series Work", "123");
                 book.SeriesId = 135117;
                 book.SeriesName = "Header";
                 book.SeriesPosition = "5";
                 book.SetMonitored(true);
-                stored.Save(book);
+                SeedLegacySetupBook(database, author.Id, book);
                 var oldLocal = CatalogBook(mediaType, "Local-ID Work", "124");
                 oldLocal.SeriesId = header.Id;
-                stored.Save(oldLocal);
-                stored.Save(CatalogBook(mediaType, "Without Header", "125"));
-                var links = new SeriesBookLinkRepository(database, stored.Events);
-                links.Insert(new SeriesBookLink { BookId = book.Id, SeriesId = fallback.Id, Position = "1", IsPrimary = true });
-                links.Insert(new SeriesBookLink { BookId = book.Id, SeriesId = header.Id, Position = "5", IsPrimary = false });
-                Assert.That(BookSeries.GetHeaderLink(stored.Books.GetBook(book.Id)).Series.Value.Title, Is.EqualTo("Header"));
+                SeedLegacySetupBook(database, author.Id, oldLocal);
+                SeedLegacySetupBook(database, author.Id, CatalogBook(mediaType, "Without Header", "125"));
+                DualDatabaseFixture.InsertLegacy(database, new SeriesBookLink { BookId = book.Id, SeriesId = fallback.Id, Position = "1", IsPrimary = true });
+                DualDatabaseFixture.InsertLegacy(database, new SeriesBookLink { BookId = book.Id, SeriesId = header.Id, Position = "5", IsPrimary = false });
                 using var connection = database.OpenConnection();
+                Assert.That(connection.QuerySingle<int>("SELECT \"SeriesId\" FROM \"Books\" WHERE \"Id\" = @id", new { id = book.Id }), Is.EqualTo(135117));
                 JArray Snapshot(string table, bool omitHeader = false) => new JArray(connection.Query("SELECT * FROM \"" + table + "\" ORDER BY \"Id\"")
                     .Select(row =>
                     {
@@ -142,6 +140,8 @@ namespace Chaptarr.Core.Test.ImportLists
                     Assert.That(JToken.DeepEquals(Snapshot("Series"), seriesBefore), Is.True);
                     Assert.That(JToken.DeepEquals(Snapshot("SeriesBookLink"), linksBefore), Is.True);
                 });
+                UpgradeLegacySetupDatabase(database, version: null);
+                var stored = new StoredListLibrary(database, existingAuthor: author);
                 var saved = stored.Books.GetBook(book.Id);
                 Assert.That(BookSeries.GetHeaderLink(saved), Is.Null);
                 Assert.That(BookSeries.Select(saved).Series.Value.Title, Is.EqualTo("Fallback"));
@@ -149,7 +149,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 fresh.SeriesId = 135117;
                 saved.UseMetadataFrom(fresh);
                 stored.Books.UpdateManyWithLifecycle(new List<Book> { saved });
-                UpgradeLegacySetupDatabase(database);
+                UpgradeLegacySetupDatabase(database, version: null);
                 var restored = stored.Books.GetBook(book.Id);
                 Assert.That(restored.SeriesId, Is.EqualTo(135117));
                 Assert.That(BookSeries.Select(restored).Series.Value.Title, Is.EqualTo("Header"));
