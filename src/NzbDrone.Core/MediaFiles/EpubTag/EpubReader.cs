@@ -15,7 +15,8 @@ namespace VersOne.Epub
         /// <returns></returns>
         public static EpubBookRef OpenBook(string filePath)
         {
-            return OpenBookAsync(filePath).Result;
+            // GetResult rethrows the original exception, so callers can tell cancellation and out-of-memory from parse errors.
+            return OpenBookAsync(filePath).GetAwaiter().GetResult();
         }
 
         /// <summary>

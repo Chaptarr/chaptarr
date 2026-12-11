@@ -48,6 +48,29 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void epub_open_failures_should_surface_unwrapped()
+        {
+            // A zip with no META-INF/container.xml fails inside the async schema reader. Callers
+            // classify the exception type, so it must not arrive wrapped in an AggregateException.
+            var path = Path.Combine(Path.GetTempPath(), "chaptarr-epub-no-container-" + Guid.NewGuid().ToString("N") + ".epub");
+            try
+            {
+                using (var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    archive.CreateEntry("mimetype");
+                }
+
+                var ex = Assert.Catch(() => VersOne.Epub.EpubReader.OpenBook(path));
+
+                Assert.That(ex, Is.Not.InstanceOf<AggregateException>());
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
         public void cancellation_and_out_of_memory_should_not_be_reported_as_unreadable_files()
         {
             Assert.Multiple(() =>
