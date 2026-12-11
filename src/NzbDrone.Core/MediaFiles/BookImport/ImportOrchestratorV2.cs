@@ -518,16 +518,24 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             var destKey = m.IsStandaloneRecording
                                 ? BookCoalescingHelper.BuildPerFileUnitKey(m.File.Path, canonicalEdition.Title, canonicalBook.MediaType)
                                 : _unitDestination.BuildRootUnitKeyWithExtension(m.File.Path, canonicalEdition.Title, canonicalBook.MediaType);
-                            var dest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, destKey);
+                            var dest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, destKey, new[] { m.File.Path });
                             destBookId = dest.BookId;
                             destEditionId = dest.EditionId;
 
-                            var applyResult = await _bookImport.ImportExistingFileAsync(
-                                m.File,
-                                destBookId,
-                                destEditionId,
-                                "Unknown",
-                                m.Provenance);
+                            BookImportFileResult applyResult;
+                            try
+                            {
+                                applyResult = await _bookImport.ImportExistingFileAsync(
+                                    m.File,
+                                    destBookId,
+                                    destEditionId,
+                                    "Unknown",
+                                    m.Provenance);
+                            }
+                            finally
+                            {
+                                _unitDestination.ReleaseUnusedClone(destBookId);
+                            }
                             if (applyResult == null || !m.File.Path.PathEquals(applyResult.Path))
                             {
                                 applyResult = BookImportFileResult.Failed(m.File.Path, "NO_APPLY_RESULT");

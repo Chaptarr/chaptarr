@@ -241,15 +241,23 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 {
                     var destination = ResolveDestination(match);
 
-                    var applyResult = _bookImport
-                        .ImportExistingFileAsync(
-                            match.File,
-                            destination.BookId,
-                            destination.EditionId,
-                            "Unknown",
-                            match.Provenance)
-                        .GetAwaiter()
-                        .GetResult();
+                    BookImportFileResult applyResult;
+                    try
+                    {
+                        applyResult = _bookImport
+                            .ImportExistingFileAsync(
+                                match.File,
+                                destination.BookId,
+                                destination.EditionId,
+                                "Unknown",
+                                match.Provenance)
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+                    finally
+                    {
+                        _unitDestination.ReleaseUnusedClone(destination.BookId);
+                    }
 
                     if (applyResult == null || !PathEqualityComparer.Instance.Equals(applyResult.Path, match.File.Path))
                     {
@@ -678,7 +686,7 @@ namespace NzbDrone.Core.MediaFiles.Commands
             var unitKey = match.IsStandaloneRecording
                 ? BookCoalescingHelper.BuildPerFileUnitKey(match.File.Path, canonicalEdition.Title, canonicalBook.MediaType)
                 : _unitDestination.BuildRootUnitKeyWithExtension(match.File.Path, canonicalEdition.Title, canonicalBook.MediaType);
-            return _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, unitKey);
+            return _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, unitKey, new[] { match.File.Path });
         }
 
         private void MarkUnmatchedAttempts(IEnumerable<UnmatchedFile> unmatchedFiles, IReadOnlyDictionary<string, BookFile> byPath)
