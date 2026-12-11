@@ -171,9 +171,16 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public Book FindByASIN(string asin) => throw new NotImplementedException();
             public List<Book> GetCandidates(int authorId, string title) => throw new NotImplementedException();
             public List<int> DeletedBookIds { get; } = new List<int>();
+            public int FailNextDeletes { get; set; }
             public void DeleteBook(int bookId, bool deleteFiles, bool addImportListExclusion = false, bool applyToBothFormats = false)
             {
                 Assert.That(deleteFiles, Is.False);
+                if (FailNextDeletes > 0)
+                {
+                    FailNextDeletes--;
+                    throw new InvalidOperationException("database is locked");
+                }
+
                 DeletedBookIds.Add(bookId);
                 _booksById.Remove(bookId);
             }
@@ -1032,6 +1039,77 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             Assert.That(bookService.DeletedBookIds, Is.Empty);
             Assert.That(bookService.GetBook(clone.BookId), Is.Not.Null);
+        }
+
+        [Test]
+        public void should_still_clone_when_only_some_files_of_the_unit_are_linked()
+        {
+            var (canonicalBook, editionM4b, editionMp3, existingFile) = BuildMixedExtensionBook();
+            var mediaFileService = new StubMediaFileService(new Dictionary<int, List<BookFile>>
+            {
+                [canonicalBook.Id] = new List<BookFile> { existingFile }
+            });
+            var linkedElsewhere = new BookFile
+            {
+                EditionId = 9001,
+                Path = "/audiobooks/Honour Rae/All the Skills/5 All the Skills 5/bonus.mp3"
+            };
+            mediaFileService.TrackedFiles.Add(linkedElsewhere);
+            var bookService = new InMemoryBookService(new[] { canonicalBook });
+            var unitDestination = new BookUnitDestinationService(mediaFileService, bookService,
+                new InMemoryEditionService(new[] { editionM4b, editionMp3 }), new StubMainDatabase(), LogManager.GetCurrentClassLogger());
+
+            var mp3Path = existingFile.Path.Replace(".m4b", ".mp3", StringComparison.OrdinalIgnoreCase);
+            var unitKey = unitDestination.BuildRootUnitKeyWithExtension(mp3Path, canonicalBook.Title, canonicalBook.MediaType);
+            var dest = unitDestination.ResolveDestinationForUnit(canonicalBook, editionMp3, unitKey, new[] { linkedElsewhere.Path, mp3Path });
+
+            Assert.That(dest.BookId, Is.Not.EqualTo(canonicalBook.Id), "the new file must not land on the canonical book");
+        }
+
+        [Test]
+        public void should_not_remove_a_clone_while_another_import_still_holds_it()
+        {
+            var (canonicalBook, editionM4b, editionMp3, existingFile) = BuildMixedExtensionBook();
+            var filesByBook = new Dictionary<int, List<BookFile>> { [canonicalBook.Id] = new List<BookFile> { existingFile } };
+            var bookService = new InMemoryBookService(new[] { canonicalBook });
+            var unitDestination = new BookUnitDestinationService(new StubMediaFileService(filesByBook), bookService,
+                new InMemoryEditionService(new[] { editionM4b, editionMp3 }), new StubMainDatabase(), LogManager.GetCurrentClassLogger());
+
+            var mp3Path = existingFile.Path.Replace(".m4b", ".mp3", StringComparison.OrdinalIgnoreCase);
+            var unitKey = unitDestination.BuildRootUnitKeyWithExtension(mp3Path, canonicalBook.Title, canonicalBook.MediaType);
+            var first = unitDestination.ResolveDestinationForUnit(canonicalBook, editionMp3, unitKey, new[] { mp3Path });
+            var second = unitDestination.ResolveDestinationForUnit(canonicalBook, editionMp3, unitKey, new[] { mp3Path });
+            Assert.That(second.BookId, Is.EqualTo(first.BookId));
+
+            // The first import was refused, the second is still running.
+            unitDestination.ReleaseUnusedClone(first.BookId);
+            Assert.That(bookService.DeletedBookIds, Is.Empty);
+
+            unitDestination.ReleaseUnusedClone(second.BookId);
+            Assert.That(bookService.DeletedBookIds, Is.EqualTo(new[] { first.BookId }));
+        }
+
+        [Test]
+        public void should_try_again_to_remove_a_clone_after_a_failed_attempt()
+        {
+            var (canonicalBook, editionM4b, editionMp3, existingFile) = BuildMixedExtensionBook();
+            var filesByBook = new Dictionary<int, List<BookFile>> { [canonicalBook.Id] = new List<BookFile> { existingFile } };
+            var bookService = new InMemoryBookService(new[] { canonicalBook }) { FailNextDeletes = 1 };
+            var unitDestination = new BookUnitDestinationService(new StubMediaFileService(filesByBook), bookService,
+                new InMemoryEditionService(new[] { editionM4b, editionMp3 }), new StubMainDatabase(), LogManager.GetCurrentClassLogger());
+
+            var mp3Path = existingFile.Path.Replace(".m4b", ".mp3", StringComparison.OrdinalIgnoreCase);
+            var unitKey = unitDestination.BuildRootUnitKeyWithExtension(mp3Path, canonicalBook.Title, canonicalBook.MediaType);
+            var clone = unitDestination.ResolveDestinationForUnit(canonicalBook, editionMp3, unitKey, new[] { mp3Path });
+            unitDestination.ReleaseUnusedClone(clone.BookId);
+            Assert.That(bookService.DeletedBookIds, Is.Empty);
+
+            // The next import of the unit is handed the same copy and is refused too.
+            var again = unitDestination.ResolveDestinationForUnit(canonicalBook, editionMp3, unitKey, new[] { mp3Path });
+            Assert.That(again.BookId, Is.EqualTo(clone.BookId));
+            unitDestination.ReleaseUnusedClone(again.BookId);
+
+            Assert.That(bookService.DeletedBookIds, Is.EqualTo(new[] { clone.BookId }));
         }
     }
 }

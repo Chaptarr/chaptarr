@@ -42,8 +42,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
         private readonly ConcurrentDictionary<string, (int BookId, int EditionId)> _unitDestCache =
             new ConcurrentDictionary<string, (int BookId, int EditionId)>(StringComparer.OrdinalIgnoreCase);
 
-        // Copy books created by this service that have not received a file yet.
-        private readonly ConcurrentDictionary<int, byte> _unconfirmedClones = new ConcurrentDictionary<int, byte>();
+        // Copy books created by this service that have not received a file yet, with the number of imports
+        // that were handed the copy and have not released it. Guarded by _cloneLock, which also covers
+        // destination resolution, so a copy is never deleted while another import still holds it.
+        private readonly object _cloneLock = new object();
+        private readonly Dictionary<int, int> _unconfirmedClones = new Dictionary<int, int>();
 
         public BookUnitDestinationService(
             IMediaFileService mediaFileService,
@@ -82,6 +85,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
             => ResolveDestinationForUnit(canonicalBook, canonicalEdition, unitKey, null);
 
         public (int BookId, int EditionId) ResolveDestinationForUnit(Book canonicalBook, Edition canonicalEdition, string unitKey, IReadOnlyCollection<string> unitFilePaths)
+        {
+            lock (_cloneLock)
+            {
+                var destination = ResolveDestination(canonicalBook, canonicalEdition, unitKey, unitFilePaths);
+                if (_unconfirmedClones.TryGetValue(destination.BookId, out var holders))
+                {
+                    _unconfirmedClones[destination.BookId] = holders + 1;
+                }
+
+                return destination;
+            }
+        }
+
+        private (int BookId, int EditionId) ResolveDestination(Book canonicalBook, Edition canonicalEdition, string unitKey, IReadOnlyCollection<string> unitFilePaths)
         {
             if (canonicalBook == null || canonicalBook.Id <= 0 || canonicalEdition == null || canonicalEdition.Id <= 0)
             {
@@ -212,29 +229,44 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
 
         public void ReleaseUnusedClone(int bookId)
         {
-            if (bookId <= 0 || !_unconfirmedClones.TryRemove(bookId, out _))
+            lock (_cloneLock)
             {
-                return;
-            }
-
-            try
-            {
-                if ((_mediaFileService.GetFilesByBook(bookId) ?? new List<BookFile>()).Any())
+                if (bookId <= 0 || !_unconfirmedClones.TryGetValue(bookId, out var holders))
                 {
                     return;
                 }
 
-                foreach (var entry in _unitDestCache.Where(entry => entry.Value.BookId == bookId).ToList())
+                // Another import was handed this copy and has not finished with it yet.
+                if (holders > 1)
                 {
-                    _unitDestCache.TryRemove(entry.Key, out _);
+                    _unconfirmedClones[bookId] = holders - 1;
+                    return;
                 }
 
-                _bookService.DeleteBook(bookId, deleteFiles: false);
-                _logger.Debug("[UNIT-CLONE] Removed copy BookId={0}: no file was imported into it", bookId);
-            }
-            catch (Exception ex)
-            {
-                _logger.Warn(ex, "[UNIT-CLONE] Failed to remove unused copy BookId={0}", bookId);
+                _unconfirmedClones.Remove(bookId);
+
+                try
+                {
+                    if ((_mediaFileService.GetFilesByBook(bookId) ?? new List<BookFile>()).Any())
+                    {
+                        return;
+                    }
+
+                    _bookService.DeleteBook(bookId, deleteFiles: false);
+
+                    foreach (var entry in _unitDestCache.Where(entry => entry.Value.BookId == bookId).ToList())
+                    {
+                        _unitDestCache.TryRemove(entry.Key, out _);
+                    }
+
+                    _logger.Debug("[UNIT-CLONE] Removed copy BookId={0}: no file was imported into it", bookId);
+                }
+                catch (Exception ex)
+                {
+                    // Keep tracking it, so the next import that is handed this copy tries again.
+                    _unconfirmedClones[bookId] = 0;
+                    _logger.Warn(ex, "[UNIT-CLONE] Failed to remove unused copy BookId={0}", bookId);
+                }
             }
         }
 
@@ -249,17 +281,21 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                 return false;
             }
 
+            // Only skip the copy when every file of the unit is already linked. A unit that mixes linked
+            // and new files still gets its own copy, so the new files do not land on the canonical book.
             var linked = (_mediaFileService.GetFileWithPath(paths) ?? new List<BookFile>())
-                .FirstOrDefault(file => file != null && file.EditionId > 0);
-            if (linked == null)
+                .Where(file => file != null && file.EditionId > 0)
+                .ToList();
+            var linkedPaths = new HashSet<string>(linked.Select(file => file.Path));
+            if (linked.Count == 0 || !paths.All(linkedPaths.Contains))
             {
                 return false;
             }
 
             _logger.Debug("[UNIT-CLONE] Not copying BookId={0}: {1} is already linked to EditionId={2}",
                 canonicalBook.Id,
-                linked.Path,
-                linked.EditionId);
+                linked[0].Path,
+                linked[0].EditionId);
             return true;
         }
 
