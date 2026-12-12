@@ -707,7 +707,11 @@ namespace NzbDrone.Core.Organizer
                 return;
             }
 
-            var audioCodec = MediaInfoFormatter.FormatAudioCodec(bookFile.MediaInfo);
+            // No audio format recorded: leave the token empty so an optional wrapper collapses
+            // instead of writing "Unknown" into the file name.
+            var audioCodec = string.IsNullOrWhiteSpace(bookFile.MediaInfo.AudioFormat)
+                ? string.Empty
+                : MediaInfoFormatter.FormatAudioCodec(bookFile.MediaInfo);
             var audioChannels = MediaInfoFormatter.FormatAudioChannels(bookFile.MediaInfo);
             var audioChannelsFormatted = audioChannels > 0 ?
                                 audioChannels.ToString("F1", CultureInfo.InvariantCulture) :
