@@ -73,6 +73,7 @@ namespace NzbDrone.Core.Parser
 
     internal sealed class ContradictoryVariant
     {
+        public Book SourceBook { get; set; }
         public string Title { get; set; }
         public IReadOnlyList<string> Tokens { get; set; }
         public bool IsFallback { get; set; }
@@ -143,6 +144,7 @@ namespace NzbDrone.Core.Parser
                         .DistinctBy(variant => variant.Title, StringComparer.OrdinalIgnoreCase)
                         .Select(variant => new ContradictoryVariant
                         {
+                            SourceBook = book,
                             Title = variant.Title,
                             Tokens = GetTokens(variant.Title),
                             IsFallback = variant.IsFallback,
@@ -151,6 +153,7 @@ namespace NzbDrone.Core.Parser
                         .Concat(GetFullTitleArticleVariants(book)
                             .Select(variant => new ContradictoryVariant
                             {
+                                SourceBook = book,
                                 Title = variant,
                                 Tokens = GetTokens(variant),
                                 IsArticleVariant = true
@@ -631,7 +634,20 @@ namespace NzbDrone.Core.Parser
                 var candidateSpans = release.GetSpans(baseTokens);
                 if (candidateSpans.Count == 0 ||
                     contradictoryVariants
-                        .Any(variant => ((requiresTitleOmission ||
+                        .Any(variant => ((requiresTitleOmission &&
+                            !(context.SeriesPosition == "1" &&
+                              preparation.TitlesEqual(candidateTitle, book.Title) &&
+                              preparation.TitlesEqual(candidateTitle, context.SeriesName) &&
+                              ((variant.Tokens.Count > baseTokens.Count &&
+                                release.GetSpans(variant.Tokens).Count == 0) ||
+                               (variant.IsFallback &&
+                                variant.RequiresTitleOmission &&
+                                variant.SourceBook != null &&
+                                variant.Tokens.Count == baseTokens.Count &&
+                                preparation.TitlesEqual(variant.SourceBook.SeriesName, context.SeriesName) &&
+                                TryGetSeriesPositionNumber(variant.SourceBook.SeriesPosition, out var otherPosition) &&
+                                otherPosition > 1 &&
+                                !preparation.TitlesEqual(variant.SourceBook.Title, book.Title)))) ||
                             (!variant.RequiresTitleOmission && release.GetSpans(variant.Tokens).Count > 0)) &&
                             variant.Tokens.Count >= baseTokens.Count && FindExactTitleSpans(variant.Tokens, baseTokens).Any(span => span.Start == 0)) ||
                             (!variant.IsFallback && release.GetSpans(variant.Tokens).Count > 0 &&
@@ -726,6 +742,57 @@ namespace NzbDrone.Core.Parser
                 var titleOccurrences = release.GetSpans(contradiction.Tokens);
                 if (titleOccurrences.Count == 0)
                 {
+                    // A matching series position must not conceal
+                    // the remaining words of a competing title.
+                    if (context?.SeriesPosition == "1" &&
+                        (!contradiction.IsFallback ||
+                         contradiction.RequiresTitleOmission) &&
+                        !contradiction.IsNumberEquivalent &&
+                        !contradiction.IsArticleVariant &&
+                        titleSpans.Any(span =>
+                        {
+                            var tokens = contradiction.Tokens;
+                            var matchedTitleTokens = releaseTokens
+                                .Skip(span.Start)
+                                .Take(span.End - span.Start + 1)
+                                .ToList();
+                            var markerIndex = span.End + 1;
+                            if (markerIndex >= releaseTokens.Count)
+                            {
+                                return false;
+                            }
+
+                            var hasMarker = IsSeriesPositionMarker(
+                                releaseTokens[markerIndex]);
+                            var numberIndex = hasMarker
+                                ? markerIndex + 1
+                                : markerIndex;
+
+                            return numberIndex < releaseTokens.Count &&
+                                ((hasMarker || MatchedSpanIsTargetSeries(
+                                    releaseTokens, span.Start, span.End, context))
+                                    ? TryParseSeriesPositionSlotToken(
+                                        releaseTokens[numberIndex], out var position)
+                                    : TryParseNumberToken(
+                                        releaseTokens[numberIndex], out position)) &&
+                                SeriesPositionSetContains(context.SeriesPosition, position) &&
+                                FindExactTitleSpans(tokens, matchedTitleTokens)
+                                    .Where(prefix => prefix.Start == 0 &&
+                                        prefix.End < tokens.Count - 1)
+                                    .Any(prefix => FindExactTitleSpans(
+                                        releaseTokens.Skip(numberIndex + 1).ToList(),
+                                        tokens.Skip(prefix.End + 1).ToList())
+                                        .Any(suffix => suffix.Start == 0));
+                        }) &&
+                        seen.Add(contradiction.Title))
+                    {
+                        problems.Add(new TitleMatchProblem
+                        {
+                            Code = TitleMatchProblemCode.SiblingTitleContradiction,
+                            Value = contradiction.Title
+                        });
+                    }
+
                     continue;
                 }
 
@@ -1049,15 +1116,22 @@ namespace NzbDrone.Core.Parser
         private static bool MatchedSpanIsTargetSeries(IReadOnlyList<string> releaseTokens, int matchedStart, int matchedEnd, BookTitleMatchContext context)
         {
             var seriesTokens = Tokenize(context?.SeriesName);
-            var matchedTokenCount = matchedEnd - matchedStart + 1;
-            if (seriesTokens.Count == 0 || matchedStart < 0 || matchedTokenCount != seriesTokens.Count)
+            if (seriesTokens.Count == 0 ||
+                matchedStart < 0 ||
+                matchedEnd < matchedStart ||
+                matchedEnd >= releaseTokens.Count)
             {
                 return false;
             }
 
-            return seriesTokens
-                .Select((token, index) => TokensMatch(token, releaseTokens[matchedStart + index]))
-                .All(matches => matches);
+            var matchedTokens = releaseTokens
+                .Skip(matchedStart)
+                .Take(matchedEnd - matchedStart + 1)
+                .ToList();
+
+            return FindExactTitleSpans(matchedTokens, seriesTokens)
+                .Any(span => span.Start == 0 &&
+                             span.End == matchedTokens.Count - 1);
         }
 
         private static bool IsMultipartNumberPattern(IReadOnlyList<string> releaseTokens, int numberIndex)
@@ -1271,6 +1345,7 @@ namespace NzbDrone.Core.Parser
                 {
                     yield return new ContradictoryVariant
                     {
+                        SourceBook = book,
                         Title = variant.Title,
                         IsNumberEquivalent = true,
                         Tokens = releaseTokens.Skip(span.Start).Take(span.End - span.Start + 1).ToList()

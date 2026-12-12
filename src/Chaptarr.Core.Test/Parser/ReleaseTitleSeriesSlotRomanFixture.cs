@@ -243,6 +243,48 @@ namespace Chaptarr.Core.Test.Parser
             });
         }
 
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "LitRPG Legends", "I", true, true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Lit RPG Legends", "I", true, true)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "LitRPG Legends", "II", true, false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Lit RPG Legends", "II", true, false)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "LitRPG Legends", "II", false, true)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Lit RPG Legends", "II", false, true)]
+        [TestCase("LitRPG Legends Companion", "Lit RPG Legends Companion", "LitRPG Legends", "II", true, true)]
+        [TestCase("Lit RPG Legends Companion", "LitRPG Legends Companion", "Lit RPG Legends", "II", true, true)]
+        [TestCase("Beyond LitRPG Legends", "Beyond Lit RPG Legends", "LitRPG Legends", "II", true, true)]
+        [TestCase("Beyond Lit RPG Legends", "Beyond LitRPG Legends", "Lit RPG Legends", "II", true, true)]
+        [TestCase("LitRPG Legends", "Lit RPG Legends", "LitRPG Legends", "2", true, false)]
+        [TestCase("Lit RPG Legends", "LitRPG Legends", "Lit RPG Legends", "2", true, false)]
+        public void compact_split_series_slots_require_full_title_alignment(
+            string title, string observedTitle, string series, string position,
+            bool includeSibling, bool expected)
+        {
+            var author = new Author { Id = 712, Name = "Example Author" };
+            var target = Make(7121, author, title, series, "1");
+            var catalog = new List<Book> { target };
+
+            if (includeSibling)
+            {
+                catalog.Add(Make(7122, author, "Another Work", series, "2"));
+            }
+
+            var release = author.Name + " - " + observedTitle + " " + position;
+            var direct = DirectMatch(author, target, catalog, release);
+            var search = Match(author, target, catalog, release);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(direct?.IsMatch == true, Is.EqualTo(expected), "Direct/RSS matching");
+                Assert.That(search?.IsMatch == true, Is.EqualTo(expected), "Targeted search matching");
+
+                if (!expected)
+                {
+                    Assert.That(direct?.ProblemCode, Is.EqualTo(TitleMatchProblemCode.SeriesPositionMismatch));
+                    Assert.That(search?.ProblemCode, Is.EqualTo(TitleMatchProblemCode.SeriesPositionMismatch));
+                }
+            });
+        }
+
         [Test]
         public void a_roman_numeral_inside_the_full_edition_title_is_not_a_position_suffix()
         {
