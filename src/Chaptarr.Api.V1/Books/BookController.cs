@@ -1100,19 +1100,24 @@ namespace Chaptarr.Api.V1.Books
         [HttpGet("shelf/authors")]
         public ActionResult<List<BookshelfAuthorCountResource>> GetBookshelfAuthors([FromQuery] string mediaType)
         {
+            var started = Stopwatch.GetTimestamp();
             var parsedMediaType = MediaTypeParameterParser.ParseRequired(mediaType);
             var counts = _bookService.GetBookshelfAuthorCounts(parsedMediaType);
 
-            return counts.Select(count => new BookshelfAuthorCountResource
+            var resources = counts.Select(count => new BookshelfAuthorCountResource
             {
                 AuthorId = count.AuthorId,
                 BookCount = count.BookCount
             }).ToList();
+            _logger.Debug("[BOOKSHELF] Author counts returned: {0} authors, mediaType={1}, elapsedMs={2:F0}",
+                resources.Count, parsedMediaType, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return resources;
         }
 
         [HttpGet("shelf")]
         public ActionResult<List<BookResource>> GetBookshelfBooks([FromQuery] List<int> authorIds, [FromQuery] string mediaType)
         {
+            var started = Stopwatch.GetTimestamp();
             var parsedMediaType = MediaTypeParameterParser.ParseRequired(mediaType);
             var distinctAuthorIds = (authorIds ?? new List<int>()).Distinct().ToList();
 
@@ -1122,31 +1127,17 @@ namespace Chaptarr.Api.V1.Books
             }
 
             var books = _bookService.GetBooksForBookshelf(distinctAuthorIds, parsedMediaType);
-            if (books.Count == 0)
-            {
-                return new List<BookResource>();
-            }
+            var statsByBookId = _authorStatisticsService.GetBookStatistics(books.Select(book => book.Id))
+                .ToDictionary(statistics => statistics.BookId);
 
-            // The resource mapper reads each book's author; load them once instead of lazily per book.
-            var authorsById = _authorService.GetAuthors(distinctAuthorIds).ToDictionary(author => author.Id);
-            foreach (var book in books)
-            {
-                if (authorsById.TryGetValue(book.AuthorId, out var author))
-                {
-                    book.Author = author;
-                }
-            }
-
-            // Statistics for just these authors, so a page of shelf rows doesn't compute them for the whole library.
-            var apiMediaType = MediaTypeParameterParser.ToApiValue(parsedMediaType);
-            var authorStatistics = _authorStatisticsService.AuthorStatistics(distinctAuthorIds, apiMediaType);
-            var statsByBookId = BuildBookStatisticsById(authorStatistics);
-
-            return MapToResource(books,
+            var resources = MapToResource(books,
                 includeAuthor: false,
                 statsByBookId,
                 includeOverview: false,
                 includeLinks: false);
+            _logger.Debug("[BOOKSHELF] Books returned: {0} books for {1} authors, mediaType={2}, elapsedMs={3:F0}",
+                resources.Count, distinctAuthorIds.Count, parsedMediaType, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return resources;
         }
 
         [HttpGet("{id:int}/overview")]

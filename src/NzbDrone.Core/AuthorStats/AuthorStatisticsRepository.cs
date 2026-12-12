@@ -15,7 +15,6 @@ namespace NzbDrone.Core.AuthorStats
         List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds);
         List<BookStatistics> AuthorStatistics(string mediaType);
         List<BookStatistics> AuthorStatistics(int authorId, string mediaType);
-        List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType);
     }
 
     public class AuthorStatisticsRepository : IAuthorStatisticsRepository
@@ -64,7 +63,7 @@ namespace NzbDrone.Core.AuthorStats
             return AuthorStatistics(new[] { authorId }, mediaType);
         }
 
-        public List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType)
+        private List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType)
         {
             return StatisticsForBooksMatching(authorIds, @"""Books"".""AuthorId""", mediaType);
         }

@@ -2345,65 +2345,35 @@ namespace NzbDrone.Core.Books
 
         public List<AuthorBookCount> GetBookshelfAuthorCounts(BookMediaType mediaType)
         {
-            if (!HasRootFolderForMediaType(mediaType))
-            {
-                return new List<AuthorBookCount>();
-            }
-
             return _bookRepository.GetBookCountsByAuthor(mediaType);
         }
 
         public List<Book> GetBooksForBookshelf(IEnumerable<int> authorIds, BookMediaType mediaType)
         {
-            if (!HasRootFolderForMediaType(mediaType))
-            {
-                return new List<Book>();
-            }
-
             var books = _bookRepository.GetBooksByAuthorIds(authorIds, mediaType);
-            if (!books.Any())
-            {
-                return books;
-            }
-
-            // Same lean shape as the general book list: monitored editions only, no files.
-            var bookIds = books.Select(b => b.Id).ToList();
-            var monitoredEditions = _editionService.GetEditionsByBook(bookIds)
-                .Where(e => e.Monitored)
-                .ToList();
-            var editionsByBook = monitoredEditions
-                .GroupBy(e => e.BookId)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            foreach (var book in books)
-            {
-                book.BookFiles = new List<BookFile>();
-
-                if (editionsByBook.TryGetValue(book.Id, out var bookEditions))
-                {
-                    foreach (var edition in bookEditions)
-                    {
-                        edition.BookFiles = null;
-                    }
-
-                    book.Editions = bookEditions;
-                }
-                else
-                {
-                    book.Editions = new List<Edition>();
-                }
-            }
-
+            LoadBookListRelationships(books);
             return books;
         }
 
-        private bool HasRootFolderForMediaType(BookMediaType mediaType)
+        private void LoadBookListRelationships(List<Book> books)
         {
-            var rootFolders = _rootFolderService.All();
+            if (books == null || books.Count == 0)
+            {
+                return;
+            }
 
-            return mediaType == BookMediaType.Audiobook
-                ? rootFolders.Any(rf => rf.FolderType == FolderType.Audiobook || rf.FolderType == FolderType.Mixed)
-                : rootFolders.Any(rf => rf.FolderType == FolderType.Ebook || rf.FolderType == FolderType.Mixed);
+            LoadAuthorRelationships(books);
+            var bookIds = books.Select(book => book.Id).ToList();
+            var editions = _editionService.GetMonitoredEditionsForBookList(bookIds).ToLookup(edition => edition.BookId);
+            foreach (var book in books)
+            {
+                book.Editions = editions[book.Id].ToList();
+                book.BookFiles = new List<BookFile>();
+                foreach (var edition in book.Editions)
+                {
+                    edition.BookFiles = null;
+                }
+            }
         }
 
         public List<Book> GetBooksByBaseId(string baseBookId)
@@ -3066,32 +3036,8 @@ namespace NzbDrone.Core.Books
                 {
                     var books = _bookRepository.GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
 
-                    // Load author relationships for the returned books
-                    if (books.Records != null && books.Records.Any())
-                    {
-                        LoadAuthorRelationships(books.Records);
-
-                        // Paged index responses are lean: the monitored edition is the display truth.
-                        var bookIds = books.Records.Select(b => b.Id).ToList();
-                        var allEditions = _editionService.GetMonitoredEditionsForBookList(bookIds);
-                        var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
-
-                        foreach (var book in books.Records)
-                        {
-                            book.Editions = editionsByBook.TryGetValue(book.Id, out var eds) && eds != null
-                                ? eds
-                                : new List<Edition>();
-
-                        book.BookFiles = new List<BookFile>();
-
-                            foreach (var edition in book.Editions)
-                            {
-                                edition.BookFiles = null;
-                            }
-                        }
-                    }
-
-	                    return books;
+                    LoadBookListRelationships(books.Records);
+                    return books;
 	                }
 
                 public PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null)

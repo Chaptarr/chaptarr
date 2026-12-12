@@ -505,6 +505,42 @@ namespace Chaptarr.Core.Test.Api
 
         [TestCase(false)]
         [TestCase(true)]
+        public void shelf_loads_counts_and_only_the_requested_author_books_for_the_format(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var library = new Library(database);
+                var first = library.AddBook(BookMediaType.Audiobook, "shelf-first");
+                library.AddAudiobookFile(library.AddEdition(first, "First selected edition"));
+                library.AddEdition(first, "Unselected edition", monitored: false);
+                library.AddBook(BookMediaType.Audiobook, "shelf-second");
+                var other = library.AddAuthor("Other shelf author", "hc:9002");
+                library.AddBook(BookMediaType.Audiobook, "shelf-other", authorId: other.Id);
+                var ebook = library.AddBook(BookMediaType.Ebook, "shelf-ebook");
+                var controller = library.CreateController(legacy: false, folderTypes: Array.Empty<FolderType>());
+
+                var counts = controller.GetBookshelfAuthors("audiobook").Value;
+                Assert.That(counts.Select(row => (row.AuthorId, row.BookCount)), Is.EquivalentTo(new[] { (first.AuthorId, 2), (other.Id, 1) }));
+                var ebooks = controller.GetBookshelfBooks(new List<int> { first.AuthorId }, "ebook").Value;
+                Assert.That(ebooks.Select(book => book.Id), Is.EqualTo(new[] { ebook.Id }));
+
+                var authors = Enumerable.Repeat(first.AuthorId, 2).Concat(Enumerable.Range(10000, 99)).ToList();
+                var books = controller.GetBookshelfBooks(authors, "audiobook").Value;
+                Assert.That(books.Count, Is.EqualTo(2));
+                Assert.That(books.All(book => book.AuthorId == first.AuthorId && book.MediaType == "audiobook"), Is.True);
+                var selected = books.Single(book => book.Id == first.Id);
+                Assert.That(selected.Title, Is.EqualTo("First selected edition"));
+                Assert.That(selected.Statistics.BookFileCount, Is.EqualTo(1));
+                Assert.That(selected.HasFiles, Is.True);
+                Assert.That(selected.Links, Is.Null);
+                Assert.That(selected.Overview, Is.Null);
+                Assert.That(controller.GetBookshelfBooks(null, "audiobook").Result, Is.TypeOf<BadRequestObjectResult>());
+                Assert.That(controller.GetBookshelfBooks(Enumerable.Range(1, 101).ToList(), "ebook").Result, Is.TypeOf<BadRequestObjectResult>());
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void paged_http_enforces_the_documented_page_size_limit(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, database => CheckPageSizeHttp(database).GetAwaiter().GetResult());
