@@ -1341,7 +1341,8 @@ namespace Chaptarr.Api.V1.Books
 	                    return BadRequest($"Invalid mediaType parameter: '{requestedMediaType}'. Valid values are: audiobook, ebook");
 	                }
 
-	                var addBookAuthorAmbiguity = GetAuthorProviderAmbiguityResult(ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(bookResource?.Author?.ForeignAuthorId, facadeContext), "author.foreignAuthorId", "adding book");
+	                var resolvedLocalAuthor = bookResource?.Author?.Id > 0 ? TryGetAuthorById(bookResource.Author.Id) : null;
+	                var addBookAuthorAmbiguity = GetAuthorProviderAmbiguityResult(AuthorProviderIdToDisambiguate(bookResource?.Author, resolvedLocalAuthor != null, facadeContext), "author.foreignAuthorId", "adding book");
 	                if (addBookAuthorAmbiguity != null)
 	                {
 	                    return addBookAuthorAmbiguity;
@@ -1514,6 +1515,15 @@ namespace Chaptarr.Api.V1.Books
             }
 
             bookResource.Author = BuildAuthorReference(existingAuthor, facadeContext);
+        }
+
+        // A local author id already names the author, and the add flow resolves by id before any
+        // provider id, so a provider id shared across authors' aliases must not reject the request.
+        internal static string AuthorProviderIdToDisambiguate(global::Chaptarr.Api.V1.Author.AuthorResource author, bool resolvesToLocalAuthor, ReadarrFacadeContext facadeContext)
+        {
+            return resolvesToLocalAuthor
+                ? null
+                : ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author?.ForeignAuthorId, facadeContext);
         }
 
         // This resource only feeds the add flow, so it carries the stored provider identity in its

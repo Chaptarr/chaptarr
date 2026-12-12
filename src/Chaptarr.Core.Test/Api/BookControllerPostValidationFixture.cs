@@ -190,6 +190,16 @@ namespace Chaptarr.Core.Test.Api
         }
 
         [Test]
+        public void resolved_local_author_skips_provider_id_disambiguation()
+        {
+            // hc:123 may also be another author's alias; the local id already names the author.
+            var author = new AuthorResource { Id = 381, ForeignAuthorId = "hc:123" };
+
+            Assert.That(BookController.AuthorProviderIdToDisambiguate(author, resolvesToLocalAuthor: true, null), Is.Null);
+            Assert.That(BookController.AuthorProviderIdToDisambiguate(author, resolvesToLocalAuthor: false, null), Is.EqualTo("hc:123"));
+        }
+
+        [Test]
         public void should_reject_unknown_author_id_without_author_object()
         {
             var controller = new TestableBookController(
