@@ -260,7 +260,7 @@ namespace NzbDrone.Core.Books
 
             if (string.IsNullOrWhiteSpace(rootFolder))
             {
-                throw new ArgumentException($"No root folder configured for quality type: {quality.Name}", nameof(author));
+                throw new MissingRootFolderException(author, Author.GetEffectiveMediaTypeForQuality(quality));
             }
 
             // Check if it's an ebook or audiobook quality
