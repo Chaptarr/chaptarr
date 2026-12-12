@@ -17,7 +17,7 @@ import createCommandExecutingSelector from 'Store/Selectors/createCommandExecuti
 import createCustomFiltersSelector from 'Store/Selectors/createCustomFiltersSelector';
 import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
 import getBookColumnsForMediaType from 'Utilities/Book/getBookColumnsForMediaType';
-import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
+import { bookLibraryRefreshReasons, registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
 import BookIndex from './BookIndex';
 import getBookIndexQuery, { isServerSideBookIndexFilter } from './getBookIndexQuery';
 
@@ -187,13 +187,13 @@ class BookIndexConnector extends Component {
     unregisterPagePopulator(this.refreshClientBooks);
     this.refreshClientBooks.cancel();
     if (this.props.useClientSideBooks) {
-      registerPagePopulator(this.refreshClientBooks, ['bookSync', 'authorUpdated']);
+      registerPagePopulator(this.refreshClientBooks, bookLibraryRefreshReasons);
     }
   }
 
   fetchClientBooks() {
     this.abortClientBooks = this.props.useClientSideBooks ?
-      this.props.dispatchFetchBooks({ mediaType: this.props.selectedMediaType }) : null;
+      this.props.dispatchFetchBooks({ mediaType: this.props.selectedMediaType, preserveLiveChanges: true }) : null;
   }
 
   //

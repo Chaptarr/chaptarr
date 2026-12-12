@@ -27,10 +27,15 @@ namespace Chaptarr.Core.Test.Api
         {
             public bool IsConnected => true;
             public List<SignalRMessage> Messages { get; } = new List<SignalRMessage>();
+            public TaskCompletionSource<SignalRMessage> CollectionSync { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public Task BroadcastMessage(SignalRMessage message)
             {
                 Messages.Add(message);
+                if (message.Action == ModelAction.Sync)
+                {
+                    CollectionSync.TrySetResult(message);
+                }
                 return Task.CompletedTask;
             }
         }
@@ -63,11 +68,12 @@ namespace Chaptarr.Core.Test.Api
             }
 
             public List<int> LoadedBookIds { get; } = new List<int>();
+            public bool StoredMonitored { get; set; }
 
             protected override BookResource GetResourceByIdForBroadcast(int id)
             {
                 LoadedBookIds.Add(id);
-                return new BookResource { Id = id };
+                return new BookResource { Id = id, Monitored = StoredMonitored };
             }
 
             public void FlushBookEdits()
@@ -99,6 +105,22 @@ namespace Chaptarr.Core.Test.Api
                 .Select(message => ((ResourceChangeMessage<BookResource>)message.Body).Resource.Id), Is.EquivalentTo(new[] { 10, 12 }));
             Assert.That(loads, Is.EqualTo(1));
             Assert.That(controller.LoadedBookIds, Is.Empty, "survivors load in one batch and deleted rows are never loaded");
+        }
+
+        [Test]
+        public async Task committed_identity_change_syncs_even_if_the_surviving_rows_cannot_be_loaded()
+        {
+            var broadcaster = new RecordingSignalRBroadcaster();
+            var failure = new InvalidOperationException("survivor lookup failed");
+            var books = Proxy<IBookService>((_, _) => throw failure);
+            var controller = new TestableBookController(broadcaster, bookService: books);
+
+            Assert.That(Assert.Throws<InvalidOperationException>(() => controller.Handle(
+                new LibraryIdentityChangedEvent(Array.Empty<int>(), new[] { 10 }))), Is.SameAs(failure));
+
+            var sync = await broadcaster.CollectionSync.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(sync.Action, Is.EqualTo(ModelAction.Sync));
+            Assert.That(((ResourceChangeMessage<BookResource>)sync.Body).RefreshBookLists, Is.Null);
         }
 
         [Test]
@@ -211,6 +233,23 @@ namespace Chaptarr.Core.Test.Api
         }
 
         [Test]
+        public void repeated_edits_to_one_book_reload_the_latest_row_without_a_collection_sync()
+        {
+            var broadcaster = new RecordingSignalRBroadcaster();
+            var controller = new TestableBookController(broadcaster);
+
+            controller.Handle(new BookEditedEvent(new Book { Id = 101 }, new Book { Id = 101 }));
+            controller.StoredMonitored = true;
+            controller.Handle(new BookEditedEvent(new Book { Id = 101 }, new Book { Id = 101 }));
+            controller.FlushBookEdits();
+
+            Assert.That(controller.LoadedBookIds, Is.EqualTo(new[] { 101, 101 }));
+            Assert.That(broadcaster.Messages.Select(message => message.Action), Is.EqualTo(new[] { ModelAction.Updated, ModelAction.Updated }));
+            Assert.That(broadcaster.Messages.Select(message => ((ResourceChangeMessage<BookResource>)message.Body).Resource.Monitored),
+                Is.EqualTo(new[] { false, true }));
+        }
+
+        [Test]
         public void book_edit_burst_loads_one_row_then_sends_one_collection_sync()
         {
             var broadcaster = new RecordingSignalRBroadcaster();
@@ -228,6 +267,51 @@ namespace Chaptarr.Core.Test.Api
                 Assert.That(broadcaster.Messages[0].Action, Is.EqualTo(ModelAction.Updated));
                 Assert.That(broadcaster.Messages[1].Action, Is.EqualTo(ModelAction.Sync));
             });
+        }
+
+        [Test]
+        public void two_single_monitor_toggles_broadcast_their_rows_without_a_collection_sync()
+        {
+            var broadcaster = new RecordingSignalRBroadcaster();
+            TestableBookController controller = null;
+            var books = Proxy<IBookService>((method, args) =>
+            {
+                if (method.Name == nameof(IBookService.GetBooks))
+                {
+                    return new List<Book>();
+                }
+
+                Assert.That(method.Name, Is.EqualTo(nameof(IBookService.SetBookMonitored)));
+                var id = (int)args[0];
+                controller.Handle(new BookEditedEvent(new Book { Id = id }, new Book { Id = id }, isSingleMonitorToggle: true));
+                return null;
+            });
+            controller = new TestableBookController(broadcaster, bookService: books);
+
+            controller.SetBooksMonitored(new BooksMonitoredResource { BookIds = new List<int> { 101 }, Monitored = false });
+            controller.SetBooksMonitored(new BooksMonitoredResource { BookIds = new List<int> { 102 }, Monitored = true });
+            controller.FlushBookEdits();
+
+            Assert.That(controller.LoadedBookIds, Is.EqualTo(new[] { 101, 102 }));
+            Assert.That(broadcaster.Messages.Select(message => message.Action), Is.EqualTo(new[] { ModelAction.Updated, ModelAction.Updated }));
+            Assert.That(broadcaster.Messages.Select(message => ((ResourceChangeMessage<BookResource>)message.Body).Resource.Id), Is.EqualTo(new[] { 101, 102 }));
+        }
+
+        [Test]
+        public void monitoring_multiple_book_ids_uses_the_bulk_writer()
+        {
+            var calls = new List<string>();
+            var books = Proxy<IBookService>((method, args) =>
+            {
+                calls.Add(method.Name);
+                Assert.That(args[0], Is.EqualTo(new[] { 101, 102 }));
+                return method.Name == nameof(IBookService.GetBooks) ? new List<Book>() : null;
+            });
+            var controller = new TestableBookController(new RecordingSignalRBroadcaster(), bookService: books);
+
+            controller.SetBooksMonitored(new BooksMonitoredResource { BookIds = new List<int> { 101, 102 }, Monitored = false });
+
+            Assert.That(calls, Is.EqualTo(new[] { nameof(IBookService.SetMonitored), nameof(IBookService.GetBooks) }));
         }
     }
 }

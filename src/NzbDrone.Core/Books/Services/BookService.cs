@@ -152,6 +152,8 @@ namespace NzbDrone.Core.Books
             PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
             List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null, bool searchEligibleOnly = false, bool ordered = false, string sortKey = null, string sortDirection = null) => throw new NotImplementedException();
             List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null) => throw new NotImplementedException();
+            List<AuthorBookCount> GetBookshelfAuthorCounts(BookMediaType mediaType) => throw new NotImplementedException();
+            List<Book> GetBooksForBookshelf(IEnumerable<int> authorIds, BookMediaType mediaType) => throw new NotImplementedException();
         }
 
     public interface IWantedEditionCopyFinder
@@ -1657,7 +1659,7 @@ namespace NzbDrone.Core.Books
             return syncUpdates;
         }
 
-        private void PublishBookEditedEvents(IEnumerable<BookMonitoringSyncUpdate> updates)
+        private void PublishBookEditedEvents(IEnumerable<BookMonitoringSyncUpdate> updates, bool isSingleMonitorToggle = false)
         {
             var updateList = updates?.ToList() ?? new List<BookMonitoringSyncUpdate>();
             var authorsById = updateList
@@ -1695,7 +1697,7 @@ namespace NzbDrone.Core.Books
                     update.Stored.Author = author;
                 }
 
-                changes.Add(new BookEditedEvent(update.Book, update.Stored));
+                changes.Add(new BookEditedEvent(update.Book, update.Stored, isSingleMonitorToggle));
             }
 
             foreach (var change in changes)
@@ -2097,22 +2099,16 @@ namespace NzbDrone.Core.Books
 
         public void SetBookMonitored(int bookId, bool monitored)
         {
-            var book = _bookRepository.Get(bookId);
-            var storedBook = CloneStoredBook(book);
-            book.SetMonitored(monitored);
-            var syncUpdates = GetSyncUpdatesForMutations(new List<Book> { book }, new Dictionary<int, Book> { { book.Id, storedBook } });
-
-            _bookRepository.SetMonitoring(new[] { book }.Concat(syncUpdates.Select(update => update.Book)).ToList());
-
-            PublishBookEditedEvents(new[]
-            {
-                new BookMonitoringSyncUpdate { Book = book, Stored = storedBook }
-            }.Concat(syncUpdates));
-
+            SetMonitored(new[] { bookId }, monitored, isSingleMonitorToggle: true);
             _logger.Debug("Monitored flag for Book:{0} was set to {1}", bookId, monitored);
         }
 
         public void SetMonitored(IEnumerable<int> ids, bool monitored)
+        {
+            SetMonitored(ids, monitored, isSingleMonitorToggle: false);
+        }
+
+        private void SetMonitored(IEnumerable<int> ids, bool monitored, bool isSingleMonitorToggle)
         {
             var books = _bookRepository.Get(ids).ToList();
             var storedById = books.ToDictionary(book => book.Id, CloneStoredBook);
@@ -2138,7 +2134,7 @@ namespace NzbDrone.Core.Books
             {
                 Book = book,
                 Stored = storedById[book.Id]
-            }).Concat(syncUpdates));
+            }).Concat(syncUpdates), isSingleMonitorToggle && syncUpdates.Count == 0);
         }
 
         public void SetMonitoredForMediaType(IEnumerable<int> ids, string mediaType, bool monitored)
@@ -2339,6 +2335,39 @@ namespace NzbDrone.Core.Books
             // With dual-instance architecture, just return the filtered books
             _logger.Debug("[DISPLAY-DEBUG] Returning {0} books for display", allBooks.Count);
             return allBooks;
+        }
+
+        public List<AuthorBookCount> GetBookshelfAuthorCounts(BookMediaType mediaType)
+        {
+            return _bookRepository.GetBookCountsByAuthor(mediaType);
+        }
+
+        public List<Book> GetBooksForBookshelf(IEnumerable<int> authorIds, BookMediaType mediaType)
+        {
+            var books = _bookRepository.GetBooksByAuthorIds(authorIds, mediaType);
+            LoadBookListRelationships(books);
+            return books;
+        }
+
+        private void LoadBookListRelationships(List<Book> books)
+        {
+            if (books == null || books.Count == 0)
+            {
+                return;
+            }
+
+            LoadAuthorRelationships(books);
+            var bookIds = books.Select(book => book.Id).ToList();
+            var editions = _editionService.GetMonitoredEditionsForBookList(bookIds).ToLookup(edition => edition.BookId);
+            foreach (var book in books)
+            {
+                book.Editions = editions[book.Id].ToList();
+                book.BookFiles = new List<BookFile>();
+                foreach (var edition in book.Editions)
+                {
+                    edition.BookFiles = null;
+                }
+            }
         }
 
         public List<Book> GetBooksByBaseId(string baseBookId)
@@ -3001,32 +3030,8 @@ namespace NzbDrone.Core.Books
                 {
                     var books = _bookRepository.GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded, monitored, missing, wanted, library);
 
-                    // Load author relationships for the returned books
-                    if (books.Records != null && books.Records.Any())
-                    {
-                        LoadAuthorRelationships(books.Records);
-
-                        // Paged index responses are lean: the monitored edition is the display truth.
-                        var bookIds = books.Records.Select(b => b.Id).ToList();
-                        var allEditions = _editionService.GetMonitoredEditionsForBookList(bookIds);
-                        var editionsByBook = allEditions.GroupBy(e => e.BookId).ToDictionary(g => g.Key, g => g.ToList());
-
-                        foreach (var book in books.Records)
-                        {
-                            book.Editions = editionsByBook.TryGetValue(book.Id, out var eds) && eds != null
-                                ? eds
-                                : new List<Edition>();
-
-                        book.BookFiles = new List<BookFile>();
-
-                            foreach (var edition in book.Editions)
-                            {
-                                edition.BookFiles = null;
-                            }
-                        }
-                    }
-
-	                    return books;
+                    LoadBookListRelationships(books.Records);
+                    return books;
 	                }
 
                 public PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null)

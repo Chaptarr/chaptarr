@@ -7,7 +7,7 @@ import Alert from 'Components/Alert';
 import Button from 'Components/Link/Button';
 import { kinds } from 'Helpers/Props';
 import * as bookInfiniteScrollActions from 'Store/Actions/bookInfiniteScrollActions';
-import { registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
+import { bookLibraryRefreshReasons, registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
 import translate from 'Utilities/String/translate';
 import getBookIndexQuery from './getBookIndexQuery';
 
@@ -69,7 +69,7 @@ function withInfiniteBooks(WrappedComponent) {
     }
 
     componentDidMount() {
-      registerPagePopulator(this._refreshAfterChanges, ['bookSync', 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync', 'authorUpdated']);
+      registerPagePopulator(this._refreshAfterChanges, [...bookLibraryRefreshReasons, 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync']);
       this.startQuery();
     }
 

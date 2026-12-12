@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using Chaptarr.Http;
 using NzbDrone.Core.Books.Events;
@@ -27,6 +28,8 @@ using NzbDrone.Core.Configuration;
 using NzbDrone.Core.CustomFormats;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.MediaCover;
+using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Organizer;
@@ -344,6 +347,31 @@ namespace Chaptarr.Core.Test.Api
             });
         }
 
+        [Test]
+        public void author_update_only_requests_book_list_reload_when_the_batch_includes_a_file_change(
+            [Values(false, true)] bool postgres, [Values(false, true)] bool fileChanged)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database, ebook: false, generalLegacyProfile: false, connected: true);
+                var book = new Book { Id = 10, AuthorId = h.Author.Id };
+                h.Controller.Handle(new BookEditedEvent(book, book));
+                if (fileChanged)
+                {
+                    h.Controller.Handle(new BookFileAddedEvent(new BookFile { Author = h.Author }));
+                    h.Controller.Handle(new BookEditedEvent(book, book));
+                }
+
+                typeof(AuthorController).GetMethod("FlushPendingAuthorUpdates", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(h.Controller, null);
+
+                var message = (ResourceChangeMessage<AuthorResource>)h.Broadcasts.Single().Body;
+                Assert.That(message.Resource.Id, Is.EqualTo(h.Author.Id));
+                using var wire = System.Text.Json.JsonDocument.Parse(STJson.ToJson(message));
+                Assert.That(wire.RootElement.GetProperty("refreshBookLists").GetBoolean(), Is.EqualTo(fileChanged));
+            });
+        }
+
         private sealed class Harness
         {
             public AuthorController Controller { get; }
@@ -448,9 +476,12 @@ namespace Chaptarr.Core.Test.Api
                     nameof(IBookService.GetNextBooksByAuthorId) or nameof(IBookService.GetLastBooksByAuthorId) => new List<Book>(),
                     _ => throw new NotImplementedException(method.Name)
                 });
-                var statistics = Proxy<IAuthorStatisticsService>((method, args) =>
-                    method.Name == nameof(IAuthorStatisticsService.AuthorStatistics)
-                        ? new AuthorStatistics { AuthorId = Author.Id } : throw new NotImplementedException(method.Name));
+                var statistics = Proxy<IAuthorStatisticsService>((method, args) => method.Name switch
+                {
+                    nameof(IAuthorStatisticsService.AuthorStatistics) => new AuthorStatistics { AuthorId = Author.Id },
+                    nameof(IAuthorStatisticsService.InvalidateAuthorCache) => null,
+                    _ => throw new NotImplementedException(method.Name)
+                });
                 var covers = Proxy<IMapCoversToLocal>((method, args) =>
                 {
                     if (method.Name != nameof(IMapCoversToLocal.EnsureAuthorImage)) return null;
