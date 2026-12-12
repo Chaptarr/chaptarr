@@ -13,6 +13,7 @@ namespace NzbDrone.Core.Download
     {
         void MarkAsFailed(int historyId, bool skipRedownload = false);
         void MarkAsFailed(string downloadId, bool skipRedownload = false);
+        bool FailImport(TrackedDownload trackedDownload, string message) => false;
         void Check(TrackedDownload trackedDownload);
         void ProcessFailed(TrackedDownload trackedDownload);
     }
@@ -59,6 +60,32 @@ namespace NzbDrone.Core.Download
                 // Queue removal is a separate, explicit action; blocklisting is not deletion consent.
                 PublishDownloadFailedEvent(history, "Manually marked as failed", trackedDownload, skipRedownload, skipDownloadClientRemoval: true);
             }
+        }
+
+        // Fails a completed download whose content was rejected on import (wrong language or wrong
+        // media type). Publishing DownloadFailedEvent reuses the regular failed-download handling:
+        // the release is blocklisted, removed from the client if configured, and re-searched.
+        public bool FailImport(TrackedDownload trackedDownload, string message)
+        {
+            var downloadId = trackedDownload?.DownloadItem?.DownloadId;
+            if (downloadId.IsNullOrWhiteSpace())
+            {
+                return false;
+            }
+
+            var grabbedItems = _historyService.Find(downloadId, EntityHistoryEventType.Grabbed).ToList();
+            if (grabbedItems.Empty())
+            {
+                return false;
+            }
+
+            trackedDownload.State = TrackedDownloadState.DownloadFailed;
+
+            // Removal may have to wait (still seeding) or fail (client unreachable); the marker is kept
+            // until the item is removed or the settings rule removal out, and survives a restart via history.
+            trackedDownload.PendingFailedRemoval = !trackedDownload.DownloadItem.Removed;
+            PublishDownloadFailedEvent(grabbedItems, message, trackedDownload);
+            return true;
         }
 
         public void Check(TrackedDownload trackedDownload)

@@ -8,7 +8,8 @@ namespace NzbDrone.Core.Download
 {
     public class DownloadEventHub : IHandle<DownloadFailedEvent>,
                                     IHandle<DownloadCompletedEvent>,
-                                    IHandle<DownloadCanBeRemovedEvent>
+                                    IHandle<DownloadCanBeRemovedEvent>,
+                                    IHandle<DownloadFailedRemovalRetryEvent>
     {
         private readonly ICompletedDownloadService _completedDownloadService;
         private readonly IProvideDownloadClient _downloadClientProvider;
@@ -30,28 +31,61 @@ namespace NzbDrone.Core.Download
         {
             var trackedDownload = message.TrackedDownload;
 
-            if (message.SkipDownloadClientRemoval ||
-                trackedDownload == null ||
-                message.TrackedDownload.DownloadItem.Removed ||
-                !trackedDownload.DownloadItem.CanBeRemoved)
+            if (trackedDownload == null)
             {
                 return;
             }
 
-            var downloadClient = _downloadClientProvider.Get(message.TrackedDownload.DownloadClient);
+            if (message.SkipDownloadClientRemoval || trackedDownload.DownloadItem.Removed)
+            {
+                trackedDownload.PendingFailedRemoval = false;
+                return;
+            }
+
+            // Not removable yet (e.g. still seeding): a pending removal is retried by the processing pass.
+            if (!trackedDownload.DownloadItem.CanBeRemoved)
+            {
+                return;
+            }
+
+            RemoveFailedDownload(trackedDownload);
+        }
+
+        // Completes the client removal of a failed download that was deferred because the client still
+        // needed it (e.g. seeding). Blocklisting and redownload already happened with the original failure.
+        public void Handle(DownloadFailedRemovalRetryEvent message)
+        {
+            var trackedDownload = message.TrackedDownload;
+            if (trackedDownload.DownloadItem.Removed)
+            {
+                trackedDownload.PendingFailedRemoval = false;
+                return;
+            }
+
+            if (trackedDownload.DownloadItem.CanBeRemoved)
+            {
+                RemoveFailedDownload(trackedDownload);
+            }
+        }
+
+        // The pending marker only means "removal outstanding": it is cleared once the item is gone.
+        // Remove Failed and the preservation rules are evaluated on every attempt (as for completed
+        // downloads), so a settings change applies the same way before and after a restart.
+        private void RemoveFailedDownload(TrackedDownload trackedDownload)
+        {
+            var downloadClient = _downloadClientProvider.Get(trackedDownload.DownloadClient);
             var definition = downloadClient.Definition as DownloadClientDefinition;
 
-            if (!definition.RemoveFailedDownloads)
-            {
-                return;
-            }
-
-            if (ShouldPreserveDownloadClientItem(trackedDownload))
+            if (!definition.RemoveFailedDownloads || ShouldPreserveDownloadClientItem(trackedDownload))
             {
                 return;
             }
 
             RemoveFromDownloadClient(trackedDownload, downloadClient);
+            if (trackedDownload.DownloadItem.Removed)
+            {
+                trackedDownload.PendingFailedRemoval = false;
+            }
         }
 
         public void Handle(DownloadCompletedEvent message)
@@ -137,6 +171,7 @@ namespace NzbDrone.Core.Download
             }
             catch (NotSupportedException)
             {
+                trackedDownload.PendingFailedRemoval = false;
                 _logger.Warn("Removing item not supported by your download client ({0}).", downloadClient.Definition.Name);
             }
             catch (Exception e)

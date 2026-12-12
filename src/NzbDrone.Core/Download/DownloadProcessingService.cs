@@ -50,6 +50,19 @@ namespace NzbDrone.Core.Download
                 trackedDownloads.Count, cleanup.ParentProbes, cleanup.ReusedParentProbes, stopwatch.ElapsedMilliseconds);
         }
 
+        private void RetryFailedDownloadRemovals()
+        {
+            var trackedDownloads = _trackedDownloadService.GetTrackedDownloads()
+                                                          .Where(t => t.PendingFailedRemoval && t.State == TrackedDownloadState.DownloadFailed &&
+                                                                      !t.DownloadItem.Removed && t.DownloadItem.CanBeRemoved)
+                                                          .ToList();
+
+            foreach (var trackedDownload in trackedDownloads)
+            {
+                _eventAggregator.PublishEvent(new DownloadFailedRemovalRetryEvent(trackedDownload));
+            }
+        }
+
         public void Execute(ProcessMonitoredDownloadsCommand message)
         {
             var enableCompletedDownloadHandling = _configService.EnableCompletedDownloadHandling;
@@ -78,6 +91,7 @@ namespace NzbDrone.Core.Download
 
             // Imported downloads are no longer trackable so process them after processing trackable downloads
             RemoveCompletedDownloads();
+            RetryFailedDownloadRemovals();
 
             _eventAggregator.PublishEvent(new DownloadsProcessedEvent());
         }

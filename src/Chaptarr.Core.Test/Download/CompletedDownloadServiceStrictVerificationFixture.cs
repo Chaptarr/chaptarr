@@ -165,7 +165,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -219,7 +219,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Check(trackedDownload);
 
@@ -262,7 +262,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Check(trackedDownload);
 
@@ -320,7 +320,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 imported,
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             for (var attempt = 0; attempt < 6; attempt++)
             {
@@ -397,7 +397,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             for (var attempt = 0; attempt < 6; attempt++)
             {
@@ -475,7 +475,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             for (var attempt = 0; attempt < 6; attempt++)
             {
@@ -538,7 +538,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
             subject.Import(trackedDownload);
@@ -612,7 +612,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -664,7 +664,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             Assert.DoesNotThrow(() => subject.Import(trackedDownload));
 
@@ -714,7 +714,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             var importResults = new List<ImportResult>
             {
@@ -773,7 +773,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             var verified = subject.VerifyImport(trackedDownload, new List<ImportResult>
             {
@@ -849,7 +849,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -917,7 +917,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -995,7 +995,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -1065,7 +1065,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 
@@ -1084,7 +1084,7 @@ namespace Chaptarr.Core.Test.Download
             var subject = new CompletedDownloadService(events, history, new StubProvideImportItemService("/downloads"),
                 new RecordingDownloadedBooksImportService(), new PassthroughDownloadImportModeResolver(),
                 new StubTrackedDownloadAlreadyImported { Result = false },
-                LogManager.GetCurrentClassLogger(), NoopDownloadClientFileSnapshotService.Instance);
+                LogManager.GetCurrentClassLogger(), NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
             TrackedDownload Context() => new() { DownloadItem = new DownloadClientItem { DownloadId = "download-1", Title = "Captured alternatives" },
                 RemoteBook = new RemoteBook { AlternativeCopies = true, Author = new Author { Id = 7 },
                     Books = new List<Book> { new() { Id = 10, AuthorId = 7, AnyEditionOk = false, MediaType = media },

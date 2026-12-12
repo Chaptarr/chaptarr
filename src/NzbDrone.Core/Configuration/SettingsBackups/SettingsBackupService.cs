@@ -865,6 +865,8 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
                     CopyUsingHardlinks = _configService.CopyUsingHardlinks,
                     ImportExtraFiles = _configService.ImportExtraFiles,
                     ExtraFileExtensions = _configService.ExtraFileExtensions,
+                    VerifyContentLanguageOnImport = _configService.VerifyContentLanguageOnImport,
+                    FailDownloadOnContentMismatch = _configService.FailDownloadOnContentMismatch,
                     AudiobookConversionConcurrentConversions = _configService.AudiobookConversionConcurrentConversions,
                     AudiobookConversionMaxBitrate = _configService.AudiobookConversionMaxBitrate,
                     AudiobookConversionMaxCpuThreads = _configService.AudiobookConversionMaxCpuThreads,

@@ -472,7 +472,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return queued;
             });
             var importer = new DownloadedBooksImportService(disk, diskScan, matcher, tags, approved, bookService, authorService, editionService,
-                null, null, null, config, history, events, InterfaceProxy.Proxy<IRuntimeInfo>((_, _) => false), new StubMediaInfoExtractor(), logger, queueService: queue, conversionJobService: jobs ?? ImportLifecycleStubs.NoConversionJobs());
+                null, null, null, config, history, events, InterfaceProxy.Proxy<IRuntimeInfo>((_, _) => false), new StubMediaInfoExtractor(), logger, queueService: queue, conversionJobService: jobs ?? ImportLifecycleStubs.NoConversionJobs(), contentLanguageVerifier: null);
             var item = new DownloadClientItem { DownloadId = "MIXED-DOWNLOAD", Title = "Frank Herbert - Dune", OutputPath = new OsPath(source),
                 Status = DownloadItemStatus.Completed, FilePaths = new() { PathFor(requested), PathFor(other) }, DownloadForced = !requestedConversionOnly && !requestedSource,
                 FileListConfidence = DownloadClientFileListConfidence.Authoritative,
@@ -510,7 +510,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return method.Invoke(history, args);
             }) : history;
             var subject = new CompletedDownloadService(events, completionHistory, InterfaceProxy.Proxy<IProvideImportItemService>((_, args) => ((DownloadClientItem)args[0]).Clone()),
-                importer, InterfaceProxy.Proxy<IDownloadImportModeResolver>((_, _) => moving ? ImportMode.Move : ImportMode.Copy), new TrackedDownloadAlreadyImported(logger, media), logger, snapshots);
+                importer, InterfaceProxy.Proxy<IDownloadImportModeResolver>((_, _) => moving ? ImportMode.Move : ImportMode.Copy), new TrackedDownloadAlreadyImported(logger, media), logger, snapshots, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
             string acceptedBonusOutput = null;
             void PinAnotherEdition()
             {
