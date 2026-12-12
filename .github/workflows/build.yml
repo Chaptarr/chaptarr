@@ -95,6 +95,13 @@ jobs:
         TMPDIR: ${{ runner.temp }}
       run: yarn check-book-route-guards
 
+    - name: Check Book Studio live updates
+      if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        TMPDIR: ${{ runner.temp }}
+      run: yarn check-bookshelf-live
+
     - name: Check header-search
       if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
       timeout-minutes: 5
