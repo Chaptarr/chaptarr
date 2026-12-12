@@ -184,8 +184,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
                 catch (Exception ex)
                 {
-                    _logger.Error(ex, "Error processing file {0}", file.FullName);
-                    
+                    // The failure becomes a rejection the user sees, so it isn't an application error.
+                    _logger.Warn("Error processing file {0}: {1}", file.FullName, ex.Message);
+                    _logger.Debug(ex, "Error processing file {0}", file.FullName);
+
                     // Create a rejected decision for files we can't process
                     var failedBook = new LocalBook { Path = file.FullName };
                     var rejection = new Rejection("Failed to process file: " + ex.Message);
