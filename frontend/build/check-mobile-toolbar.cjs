@@ -220,6 +220,82 @@ async function assertPagedBookViews(page) {
   await held.fulfill({ json: { totalCount: 1, records: [{ id: 99001, title: 'Obsolete response' }] } }).catch(() => {});
   await page.waitForFunction(() => window.getPagedCache().ids.length > 0);
   assert(!(await page.evaluate(() => window.getPagedCache())).ids.includes('99001'));
+  const readsBeforeAuthorUpdate = requests.length;
+  await page.evaluate(() => window.bookIndexLive.updateAuthor(false));
+  await page.waitForTimeout(650);
+  assert.equal(requests.length, readsBeforeAuthorUpdate, 'A marked author update must not refresh paged Books');
+  await page.unroute('**/api/v1/book**');
+}
+
+async function assertCustomBooksLiveUpdates(page) {
+  const makeBook = (id, title) => ({
+    id, title, titleSlug: `custom-row-${id}`, filingTitle: `2${title.toLowerCase()}`, authorId: 71,
+    mediaType: 'audiobook', audiobookMonitored: true, ebookMonitored: false, images: [], tags: [], genres: [],
+    ratings: { value: 0, votes: 0 }, statistics: { bookFileCount: 1, sizeOnDisk: 0 }
+  });
+  const edited = makeBook(1, 'Custom first row');
+  const removed = makeBook(2, 'Custom second row');
+  const arrived = makeBook(3, 'Custom new row');
+  const refreshed = { ...edited, filingTitle: '2a new filing key' };
+  let reads = 0;
+  let holdRead = false;
+  let olderRead = null;
+  await page.route('**/api/v1/book**', (route) => {
+    const { pathname } = new URL(route.request().url());
+    const method = route.request().method();
+    if (pathname === '/api/v1/book' && method === 'GET') {
+      reads++;
+      if (holdRead) {
+        holdRead = false;
+        olderRead = route;
+        return;
+      }
+      return route.fulfill({ json: [edited, removed] });
+    }
+    if (pathname === `/api/v1/book/${edited.id}` && method === 'PUT') {
+      assert.equal(route.request().postDataJSON().audiobookMonitored, false);
+      return route.fulfill({ json: { id: edited.id, audiobookMonitored: false } });
+    }
+    if (pathname === `/api/v1/book/${removed.id}` && method === 'DELETE') {
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 400, body: 'Unexpected book endpoint' });
+  });
+
+  await page.evaluate(() => window.renderPagedBooks('table', 'audiobook', 17));
+  await page.waitForFunction(() => window.bookIndexLive.books().isPopulated);
+  await page.evaluate(() => window.bookIndexLive.updateAuthor(false));
+  await page.waitForTimeout(650);
+  assert.equal(reads, 1, 'A marked author update must not download the custom-filter list again');
+
+  holdRead = true;
+  await Promise.all([
+    page.waitForRequest('**/api/v1/book?*'),
+    page.evaluate(() => window.bookIndexLive.updateAuthor())
+  ]);
+  await page.evaluate(() => {
+    window.bookIndexLive.unmonitor(1);
+    window.bookIndexLive.delete(2);
+  });
+  await page.waitForFunction(() => {
+    const { items, isFetching } = window.bookIndexLive.books();
+    return isFetching && items.length === 1 && items[0].audiobookMonitored === false;
+  });
+  const stillDeleted = await page.evaluate((book) => {
+    window.bookIndexLive.updateBook(book);
+    return window.bookIndexLive.books().items.every(({ id }) => id !== book.id);
+  }, removed);
+  assert(stillDeleted, 'A late update must not re-add a deleted book while the list is loading');
+  assert(olderRead, 'The ordinary author update must start a full-list read');
+  assert.equal(new URL(olderRead.request().url()).searchParams.has('preserveLiveChanges'), false, 'Keep the live-change option out of the API query');
+  await olderRead.fulfill({ json: [refreshed, removed, arrived] });
+  await page.waitForFunction(() => !window.bookIndexLive.books().isFetching);
+
+  const rows = await page.evaluate(() => window.bookIndexLive.books().items);
+  assert.deepEqual(rows.map(({ id }) => id), [edited.id, arrived.id], 'Accept the full-list response and keep the deleted book out');
+  assert.equal(rows[0].audiobookMonitored, false, 'An older full-list response must preserve the completed save');
+  assert.equal(rows[0].filingTitle, refreshed.filingTitle, 'Apply the patch over the response without dropping its filing metadata');
+  assert.equal(reads, 2, 'Applying local changes to the response does not require another download');
   await page.unroute('**/api/v1/book**');
 }
 
@@ -667,6 +743,7 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
         await page.goto('http://toolbar.test/');
         if (pagingOnly || (width === 1440 && theme === 'dark')) {
           await assertPagedBookViews(page);
+          await assertCustomBooksLiveUpdates(page);
           await assertBookStoreFetchesFilingKeys(page);
           await assertBookOverviewOptions(page);
         }

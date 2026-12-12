@@ -2,6 +2,7 @@ import { createAction } from 'redux-actions';
 import bookInfiniteScrollReducer, { initialState, RETAIN_BOOK_PAGES } from 'Store/Reducers/bookInfiniteScrollReducer';
 import { createThunk, handleThunks } from 'Store/thunks';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
+import { detachRequests, trackRequest } from 'Utilities/trackRequests';
 
 //
 // Variables
@@ -163,12 +164,7 @@ export const actionHandlers = handleThunks({
       }
     });
 
-    inflightRequests.set(requestKey, { promise, abortRequest, type: 'buckets', queryKey, requestId });
-    promise.always(() => {
-      if (inflightRequests.get(requestKey)?.requestId === requestId) {
-        inflightRequests.delete(requestKey);
-      }
-    });
+    trackRequest(inflightRequests, requestKey, { promise, abortRequest, type: 'buckets', queryKey, requestId });
     return promise;
   },
 
@@ -251,12 +247,7 @@ export const actionHandlers = handleThunks({
       }
     });
 
-    inflightRequests.set(requestKey, { promise, abortRequest, type: 'page', queryKey, requestId, pageIndex });
-    promise.always(() => {
-      if (inflightRequests.get(requestKey)?.requestId === requestId) {
-        inflightRequests.delete(requestKey);
-      }
-    });
+    trackRequest(inflightRequests, requestKey, { promise, abortRequest, type: 'page', queryKey, requestId, pageIndex });
     return promise;
   },
 
@@ -268,8 +259,7 @@ export const actionHandlers = handleThunks({
     const requestId = ++nextRequestId;
     const requestKey = `ids:${queryKey}:${requestId}`;
     const { request: promise, abortRequest } = createAjaxRequest({ url: '/book/ids', data: params });
-    inflightRequests.set(requestKey, { promise, abortRequest, type: 'ids', queryKey, requestId });
-    promise.always(() => inflightRequests.delete(requestKey));
+    trackRequest(inflightRequests, requestKey, { promise, abortRequest, type: 'ids', queryKey, requestId });
     return promise;
   },
 
@@ -289,12 +279,9 @@ export const actionHandlers = handleThunks({
     const firstPage = startPage - 1;
     const lastPage = endPage + 1;
     if (Object.keys(query.pages).some((index) => index < firstPage || index > lastPage)) {
-      for (const [key, entry] of inflightRequests) {
-        if (entry.type === 'page' && entry.queryKey === queryKey && (entry.pageIndex < firstPage || entry.pageIndex > lastPage)) {
-          inflightRequests.delete(key);
-          entry.abortRequest();
-        }
-      }
+      detachRequests(inflightRequests, (entry) =>
+        entry.type === 'page' && entry.queryKey === queryKey && (entry.pageIndex < firstPage || entry.pageIndex > lastPage)
+      ).forEach(({ abortRequest }) => abortRequest());
       dispatch({ type: RETAIN_BOOK_PAGES, payload: { queryKey, firstPage, lastPage } });
     }
 
@@ -351,14 +338,9 @@ export const actionHandlers = handleThunks({
     } else {
       pendingRefreshes.clear();
     }
-    const affectedRequests = [];
-    for (const [requestKey, entry] of inflightRequests) {
-      const keep = payload?.keepIds && entry.type === 'ids';
-      if (!keep && (!payload?.queryKey || entry.queryKey === payload.queryKey)) {
-        inflightRequests.delete(requestKey);
-        affectedRequests.push(entry);
-      }
-    }
+    const affectedRequests = detachRequests(inflightRequests, (entry) =>
+      !(payload?.keepIds && entry.type === 'ids') && (!payload?.queryKey || entry.queryKey === payload.queryKey)
+    );
     dispatch({ type: ABORT_ALL_BOOK_REQUESTS, payload: { affectedRequests } });
     affectedRequests.forEach(({ abortRequest }) => abortRequest());
   }

@@ -1,13 +1,13 @@
 import { createAction } from 'redux-actions';
-import { batchActions } from 'redux-batched-actions';
 import { filterBuilderTypes, filterBuilderValueTypes, filterTypePredicates, sortDirections } from 'Helpers/Props';
 import { createThunk, handleThunks } from 'Store/thunks';
 import { isAuthorMonitoredForSelection } from 'Utilities/Author/getAuthorMediaTypeMonitoringStatus';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
 import translate from 'Utilities/String/translate';
+import { detachRequests, trackRequest } from 'Utilities/trackRequests';
 import { SET_SELECTED_MEDIA_TYPE } from './appActions';
 import { filterPredicates, filters } from './authorActions';
-import { set, update } from './baseActions';
+import { REMOVE_ITEM, set, UPDATE_ITEM } from './baseActions';
 import createHandleActions from './Creators/createHandleActions';
 import createSetClientSideCollectionFilterReducer from './Creators/Reducers/createSetClientSideCollectionFilterReducer';
 import createSetClientSideCollectionSortReducer from './Creators/Reducers/createSetClientSideCollectionSortReducer';
@@ -23,10 +23,14 @@ const BOOK_BATCH_DELAY_MS = 50;
 const MAX_AUTHORS_PER_BOOK_REQUEST = 50;
 
 let pendingAuthorIds = { audiobook: new Set(), ebook: new Set() };
-let requestedBookKeys = new Set();
+const requestedBookKeys = new Map();
 let pendingFlushTimeout = null;
 let bookRequestGeneration = 0;
-let abortAuthorCountsRequest = null;
+const inflightRequests = new Map();
+const countsRequestKey = 'counts';
+let pendingRefresh = null;
+const changedShelfAuthors = new Map();
+let refreshAllShelfAuthors = false;
 
 //
 // State
@@ -39,7 +43,13 @@ export const defaultState = {
   error: null,
   authorBookCounts: {},
   authorBookCountsMediaType: null,
+  countsGeneration: 0,
+  bookLoadGeneration: 0,
+  changeVersion: 0,
   loadedBookKeys: {},
+  errorsByBookKey: {},
+  booksByKey: {},
+  pendingBookUpdates: {},
   sortKey: 'sortName',
   sortDirection: sortDirections.ASCENDING,
   secondarySortKey: 'sortName',
@@ -113,6 +123,7 @@ export const SAVE_BOOKSHELF = 'bookshelf/saveBookshelf';
 export const FETCH_BOOKSHELF_AUTHORS = 'bookshelf/fetchBookshelfAuthors';
 export const FETCH_BOOKSHELF_BOOKS = 'bookshelf/fetchBookshelfBooks';
 export const CLEAR_BOOKSHELF = 'bookshelf/clearBookshelf';
+export const REFRESH_BOOKSHELF = 'bookshelf/refreshBookshelf';
 
 //
 // Action Creators
@@ -123,6 +134,7 @@ export const saveBookshelf = createThunk(SAVE_BOOKSHELF);
 export const fetchBookshelfAuthors = createThunk(FETCH_BOOKSHELF_AUTHORS);
 export const fetchBookshelfBooks = createThunk(FETCH_BOOKSHELF_BOOKS);
 export const clearBookshelf = createThunk(CLEAR_BOOKSHELF);
+export const refreshBookshelf = createThunk(REFRESH_BOOKSHELF);
 
 //
 // Helpers
@@ -131,8 +143,13 @@ export function getBookshelfBookKey(mediaType, authorId) {
   return `${mediaType}-${authorId}`;
 }
 
+function getBookRowKey(state, { authorId, id }) {
+  return authorId ? getBookshelfBookKey(state.selectedMediaType, authorId) :
+    Object.keys(state.booksByKey).find((key) => state.booksByKey[key].some((book) => book.id === id));
+}
+
 function requestBookshelfBooks(getState, dispatch, authorIds, mediaType, generation) {
-  const { request } = createAjaxRequest({
+  const { request: promise, abortRequest } = createAjaxRequest({
     url: '/book/shelf',
     data: {
       authorIds,
@@ -141,38 +158,61 @@ function requestBookshelfBooks(getState, dispatch, authorIds, mediaType, generat
     traditional: true
   });
 
-  request.done((data) => {
-    if (generation !== bookRequestGeneration) {
+  const entry = { promise, abortRequest };
+  const keys = authorIds.map((id) => getBookshelfBookKey(mediaType, id));
+  keys.forEach((key) => requestedBookKeys.set(key, entry));
+  const currentKeys = () => keys.filter((key) => requestedBookKeys.get(key) === entry);
+  dispatch(set({
+    section,
+    pendingBookUpdates: { ...getState().bookshelf.pendingBookUpdates, ...Object.fromEntries(keys.map((key) => [key, {}])) }
+  }));
+
+  promise.done((data) => {
+    const ownedKeys = new Set(currentKeys());
+    if (generation !== bookRequestGeneration || !ownedKeys.size) {
       return;
     }
 
-    // Replace these authors' books for this media type, and keep everything else.
-    const authorIdSet = new Set(authorIds);
-    const otherBooks = getState().books.items.filter((book) => {
-      return !(authorIdSet.has(book.authorId) && book.mediaType === mediaType);
+    const { bookshelf } = getState();
+    const booksByKey = { ...bookshelf.booksByKey };
+    const loadedBookKeys = { ...bookshelf.loadedBookKeys };
+    const pendingBookUpdates = { ...bookshelf.pendingBookUpdates };
+    ownedKeys.forEach((key) => {
+      booksByKey[key] = [];
+      loadedBookKeys[key] = true;
+      delete pendingBookUpdates[key];
+      requestedBookKeys.set(key, null);
+    });
+    data.forEach((book) => {
+      const key = getBookshelfBookKey(mediaType, book.authorId);
+      if (!ownedKeys.has(key)) {
+        return;
+      }
+      const update = bookshelf.pendingBookUpdates[key]?.[book.id];
+      booksByKey[key].push(update ? { ...book, ...update } : book);
     });
 
-    const loadedBookKeys = { ...getState().bookshelf.loadedBookKeys };
-    authorIds.forEach((authorId) => {
-      loadedBookKeys[getBookshelfBookKey(mediaType, authorId)] = true;
-    });
-
-    dispatch(batchActions([
-      update({ section: 'books', data: otherBooks.concat(data) }),
-      set({ section, loadedBookKeys })
-    ]));
+    dispatch(set({ section, booksByKey, loadedBookKeys, pendingBookUpdates }));
   });
 
-  request.fail(() => {
-    if (generation !== bookRequestGeneration) {
+  promise.fail((xhr) => {
+    const ownedKeys = currentKeys();
+    if (generation !== bookRequestGeneration || !ownedKeys.length || xhr.aborted) {
       return;
     }
 
-    // Let the rows ask again the next time they render.
-    authorIds.forEach((authorId) => {
-      requestedBookKeys.delete(getBookshelfBookKey(mediaType, authorId));
+    const { bookshelf } = getState();
+    const errorsByBookKey = { ...bookshelf.errorsByBookKey };
+    const pendingBookUpdates = { ...bookshelf.pendingBookUpdates };
+    ownedKeys.forEach((key) => {
+      requestedBookKeys.delete(key);
+      errorsByBookKey[key] = xhr;
+      delete pendingBookUpdates[key];
     });
+    dispatch(set({ section, errorsByBookKey, pendingBookUpdates }));
   });
+
+  trackRequest(inflightRequests, entry, entry);
 }
 
 function flushBookshelfBookRequests(getState, dispatch) {
@@ -189,17 +229,57 @@ function flushBookshelfBookRequests(getState, dispatch) {
   });
 }
 
+function invalidateBookshelfBookRequests(includeCounts = false) {
+  bookRequestGeneration++;
+  clearTimeout(pendingFlushTimeout);
+  pendingFlushTimeout = null;
+  pendingAuthorIds = { audiobook: new Set(), ebook: new Set() };
+  requestedBookKeys.clear();
+  detachRequests(inflightRequests, (entry) => includeCounts || entry.type !== countsRequestKey)
+    .forEach(({ abortRequest }) => abortRequest());
+}
+
+function reconcileShelfRows(previous, authorBookCounts, mediaType, changedAuthors, refreshAll) {
+  const booksByKey = {};
+  const loadedBookKeys = {};
+  const errorsByBookKey = {};
+  const pendingBookUpdates = {};
+  Object.entries(previous.authorBookCounts).forEach(([authorId, previousCount]) => {
+    const key = getBookshelfBookKey(mediaType, authorId);
+    const loaded = previous.loadedBookKeys[key];
+    // The loaded row can already reflect a deletion that the previous counts did not include.
+    const cachedCount = loaded ? previous.booksByKey[key].length : previousCount;
+    if (!refreshAll && cachedCount === authorBookCounts[authorId] && !changedAuthors.has(Number(authorId))) {
+      if (loaded) {
+        booksByKey[key] = previous.booksByKey[key];
+        loadedBookKeys[key] = true;
+      }
+      if (previous.errorsByBookKey[key]) {
+        errorsByBookKey[key] = previous.errorsByBookKey[key];
+      }
+      if (requestedBookKeys.get(key)) {
+        pendingBookUpdates[key] = previous.pendingBookUpdates[key];
+      }
+    } else {
+      requestedBookKeys.delete(key);
+      pendingAuthorIds[mediaType].delete(Number(authorId));
+    }
+  });
+  return { booksByKey, loadedBookKeys, errorsByBookKey, pendingBookUpdates };
+}
+
 //
 // Action Handlers
 
 export const actionHandlers = handleThunks({
   [FETCH_BOOKSHELF_AUTHORS]: function(getState, payload, dispatch) {
     const { mediaType } = payload;
+    const generation = bookRequestGeneration;
+    const changedAuthors = new Map(changedShelfAuthors);
+    const refreshAll = refreshAllShelfAuthors;
 
-    if (abortAuthorCountsRequest) {
-      abortAuthorCountsRequest();
-      abortAuthorCountsRequest = null;
-    }
+    detachRequests(inflightRequests, (entry) => entry.type === countsRequestKey)
+      .forEach(({ abortRequest }) => abortRequest());
 
     // Counts for the other media type would list the wrong authors while this loads.
     const isSameMediaType = getState().bookshelf.authorBookCountsMediaType === mediaType;
@@ -210,33 +290,47 @@ export const actionHandlers = handleThunks({
       isPopulated: isSameMediaType && getState().bookshelf.isPopulated
     }));
 
-    const { request, abortRequest } = createAjaxRequest({
+    const { request: promise, abortRequest } = createAjaxRequest({
       url: '/book/shelf/authors',
       data: { mediaType }
     });
 
-    abortAuthorCountsRequest = abortRequest;
+    const entry = { promise, abortRequest, type: countsRequestKey };
 
-    request.done((data) => {
-      abortAuthorCountsRequest = null;
+    promise.done((data) => {
+      if (inflightRequests.get(countsRequestKey) !== entry || generation !== bookRequestGeneration) {
+        return;
+      }
 
       const authorBookCounts = {};
       data.forEach((count) => {
         authorBookCounts[count.authorId] = count.bookCount;
       });
 
+      const previous = getState().bookshelf;
+      changedAuthors.forEach((change, authorId) => {
+        if (changedShelfAuthors.get(authorId) === change) {
+          changedShelfAuthors.delete(authorId);
+        }
+      });
+      refreshAllShelfAuthors = false;
       dispatch(set({
         section,
         isFetching: false,
         isPopulated: true,
         error: null,
         authorBookCounts,
-        authorBookCountsMediaType: mediaType
+        authorBookCountsMediaType: mediaType,
+        countsGeneration: generation,
+        bookLoadGeneration: previous.bookLoadGeneration + 1,
+        ...reconcileShelfRows(previous, authorBookCounts, mediaType, changedAuthors, refreshAll)
       }));
     });
 
-    request.fail((xhr) => {
-      abortAuthorCountsRequest = null;
+    promise.fail((xhr) => {
+      if (inflightRequests.get(countsRequestKey) !== entry || generation !== bookRequestGeneration) {
+        return;
+      }
 
       dispatch(set({
         section,
@@ -245,17 +339,27 @@ export const actionHandlers = handleThunks({
         error: xhr.aborted ? null : xhr
       }));
     });
+
+    trackRequest(inflightRequests, countsRequestKey, entry);
   },
 
   [FETCH_BOOKSHELF_BOOKS]: function(getState, payload, dispatch) {
     const { authorId, mediaType } = payload;
     const key = getBookshelfBookKey(mediaType, authorId);
+    const { authorBookCounts, authorBookCountsMediaType, countsGeneration } = getState().bookshelf;
 
-    if (requestedBookKeys.has(key)) {
+    if (countsGeneration !== bookRequestGeneration || authorBookCountsMediaType !== mediaType ||
+        !authorBookCounts[authorId] || requestedBookKeys.has(key)) {
       return;
     }
 
-    requestedBookKeys.add(key);
+    requestedBookKeys.set(key, null);
+    if (getState().bookshelf.errorsByBookKey[key]) {
+      const errorsByBookKey = { ...getState().bookshelf.errorsByBookKey };
+      delete errorsByBookKey[key];
+      dispatch(set({ section, errorsByBookKey }));
+    }
+
     pendingAuthorIds[mediaType].add(authorId);
 
     if (!pendingFlushTimeout) {
@@ -265,27 +369,55 @@ export const actionHandlers = handleThunks({
     }
   },
 
-  [CLEAR_BOOKSHELF]: function(getState, payload, dispatch) {
-    // Responses from before the clear are dropped by the generation check.
-    bookRequestGeneration++;
-    clearTimeout(pendingFlushTimeout);
-    pendingFlushTimeout = null;
-    pendingAuthorIds = { audiobook: new Set(), ebook: new Set() };
-    requestedBookKeys = new Set();
-
-    if (abortAuthorCountsRequest) {
-      abortAuthorCountsRequest();
-      abortAuthorCountsRequest = null;
+  [REFRESH_BOOKSHELF]: function(getState, { mediaType, authorId, refreshAll }, dispatch) {
+    if (authorId) {
+      changedShelfAuthors.set(authorId, {});
+    } else {
+      refreshAllShelfAuthors ||= !!refreshAll;
+      // A delete or unscoped sync can change any row. A named author update leaves other requests valid.
+      invalidateBookshelfBookRequests();
     }
+    if (pendingRefresh) {
+      return;
+    }
+
+    const scheduled = {};
+    pendingRefresh = scheduled;
+    scheduled.timeout = setTimeout(() => {
+      const refreshCounts = () => {
+        if (pendingRefresh === scheduled) {
+          pendingRefresh = null;
+          dispatch(fetchBookshelfAuthors({ mediaType }));
+        }
+      };
+      const counts = inflightRequests.get(countsRequestKey);
+      if (counts) {
+        counts.promise.always(refreshCounts);
+      } else {
+        refreshCounts();
+      }
+    }, 250);
+  },
+
+  [CLEAR_BOOKSHELF]: function(getState, payload, dispatch) {
+    invalidateBookshelfBookRequests(true);
+    clearTimeout(pendingRefresh?.timeout);
+    pendingRefresh = null;
+    changedShelfAuthors.clear();
+    refreshAllShelfAuthors = false;
 
     dispatch(set({
       section,
-      isFetching: false,
       isPopulated: false,
-      error: null,
       authorBookCounts: {},
       authorBookCountsMediaType: null,
-      loadedBookKeys: {}
+      booksByKey: {},
+      pendingBookUpdates: {},
+      countsGeneration: bookRequestGeneration,
+      isFetching: false,
+      error: null,
+      loadedBookKeys: {},
+      errorsByBookKey: {}
     }));
   },
 
@@ -338,6 +470,48 @@ export const actionHandlers = handleThunks({
 // Reducers
 
 export const reducers = createHandleActions({
+
+  [UPDATE_ITEM]: function(state, { payload }) {
+    const { section: bookSection, updateOnly, ...changes } = payload;
+    const [baseSection, rowKey] = bookSection.split('.');
+    let key = rowKey;
+    if (baseSection === 'books') {
+      if (changes.mediaType && changes.mediaType !== state.selectedMediaType) {
+        return state;
+      }
+      key = getBookRowKey(state, changes);
+    } else if (baseSection !== section) {
+      return state;
+    }
+
+    const pending = state.pendingBookUpdates[key];
+    const pendingBookUpdates = pending ? {
+      ...state.pendingBookUpdates,
+      [key]: { ...pending, [changes.id]: { ...pending[changes.id], ...changes } }
+    } : state.pendingBookUpdates;
+    const books = state.booksByKey[key];
+    const index = books?.findIndex((book) => book.id === changes.id) ?? -1;
+    if (index < 0) {
+      return pending ? { ...state, pendingBookUpdates } : state;
+    }
+
+    const nextBooks = [...books];
+    nextBooks[index] = { ...books[index], ...changes };
+    return { ...state, pendingBookUpdates, booksByKey: { ...state.booksByKey, [key]: nextBooks } };
+  },
+
+  [REMOVE_ITEM]: function(state, { payload }) {
+    if (payload.section !== 'books' || (payload.mediaType && payload.mediaType !== state.selectedMediaType)) {
+      return state;
+    }
+
+    const key = getBookRowKey(state, payload);
+    const books = state.booksByKey[key];
+    const remaining = books?.filter((book) => book.id !== payload.id);
+    const booksByKey = remaining?.length === books?.length ? state.booksByKey : { ...state.booksByKey, [key]: remaining };
+
+    return { ...state, booksByKey, changeVersion: state.changeVersion + 1 };
+  },
 
   [SET_BOOKSHELF_SORT]: createSetClientSideCollectionSortReducer(section),
   [SET_BOOKSHELF_FILTER]: createSetClientSideCollectionFilterReducer(section),

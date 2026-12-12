@@ -118,7 +118,7 @@ namespace Chaptarr.Api.V1.Author
 	        private readonly Logger _logger;
 	        private readonly object _importStateLock = new object();
 	        private readonly HashSet<int> _activeImportCommands = new HashSet<int>();
-            private readonly ConcurrentDictionary<int, byte> _pendingAuthorUpdates = new ConcurrentDictionary<int, byte>();
+            private readonly ConcurrentDictionary<int, bool> _pendingAuthorUpdates = new ConcurrentDictionary<int, bool>();
             private readonly Debouncer _authorUpdateDebouncer;
 
 	        public AuthorController(IBroadcastSignalRMessage signalRBroadcaster,
@@ -289,14 +289,14 @@ namespace Chaptarr.Api.V1.Author
                 return mediaType;
             }
 
-            private void QueueAuthorUpdate(int authorId)
+            private void QueueAuthorUpdate(int authorId, bool refreshBookLists = true)
             {
                 if (authorId <= 0)
                 {
                     return;
                 }
 
-                _pendingAuthorUpdates.TryAdd(authorId, 0);
+                _pendingAuthorUpdates.AddOrUpdate(authorId, refreshBookLists, (_, due) => due || refreshBookLists);
                 if (!IsImportActive())
                 {
                     _authorUpdateDebouncer.Execute();
@@ -315,7 +315,7 @@ namespace Chaptarr.Api.V1.Author
                     var authorIds = _pendingAuthorUpdates.Keys.ToArray();
                     foreach (var id in authorIds)
                     {
-                        if (!_pendingAuthorUpdates.TryRemove(id, out _))
+                        if (!_pendingAuthorUpdates.TryRemove(id, out var refreshBookLists))
                         {
                             continue;
                         }
@@ -327,7 +327,7 @@ namespace Chaptarr.Api.V1.Author
                         }
 
                         _authorStatisticsService.InvalidateAuthorCache(id);
-                        BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(author));
+                        BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(author), refreshBookLists);
                     }
                 }
                 catch (Exception ex)
@@ -1421,7 +1421,7 @@ namespace Chaptarr.Api.V1.Author
             // Monitoring an author can edit hundreds of child books in one operation.
             // Reuse the existing author-update coalescer instead of loading and broadcasting
             // the same fully populated author once for every edited book.
-            QueueAuthorUpdate(message.Book.AuthorId);
+            QueueAuthorUpdate(message.Book.AuthorId, refreshBookLists: false);
         }
 
         [NonAction]

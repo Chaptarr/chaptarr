@@ -73,7 +73,9 @@ namespace Chaptarr.Api.V1.Books
 	        private readonly HashSet<int> _activeImportCommands = new HashSet<int>();
             private readonly object _bookEditBroadcastLock = new object();
             private readonly HashSet<int> _pendingBookEditIds = new HashSet<int>();
+            private bool _hasRepeatedBookEdit;
             private readonly Debouncer _bookEditBroadcastDebouncer;
+            private readonly Debouncer _bookCatalogBroadcastDebouncer;
 
 	        public BookController(IAuthorService authorService,
 	                          IBookService bookService,
@@ -109,6 +111,7 @@ namespace Chaptarr.Api.V1.Books
             _providerAliasService = providerAliasService;
             _qualityProfileService = qualityProfileService;
             _bookEditBroadcastDebouncer = new Debouncer(FlushPendingBookEdits, TimeSpan.FromMilliseconds(500), executeRestartsTimer: true);
+            _bookCatalogBroadcastDebouncer = new Debouncer(() => BroadcastResourceChange(ModelAction.Sync), TimeSpan.FromMilliseconds(250));
 
             PostValidator.RuleFor(s => s.Author).Must(author =>
             {
@@ -253,7 +256,7 @@ namespace Chaptarr.Api.V1.Books
             lock (_bookEditBroadcastLock)
             {
                 firstInBurst = _pendingBookEditIds.Count == 0;
-                _pendingBookEditIds.Add(bookId);
+                _hasRepeatedBookEdit |= !_pendingBookEditIds.Add(bookId);
             }
 
             // Preserve an immediate row update for ordinary single-book edits. If more
@@ -272,15 +275,22 @@ namespace Chaptarr.Api.V1.Books
             try
             {
                 int pendingCount;
+                int repeatedBookId;
                 lock (_bookEditBroadcastLock)
                 {
                     pendingCount = _pendingBookEditIds.Count;
+                    repeatedBookId = pendingCount == 1 && _hasRepeatedBookEdit ? _pendingBookEditIds.Single() : 0;
                     _pendingBookEditIds.Clear();
+                    _hasRepeatedBookEdit = false;
                 }
 
                 if (pendingCount > 1)
                 {
                     BroadcastResourceChange(ModelAction.Sync);
+                }
+                else if (repeatedBookId > 0)
+                {
+                    BroadcastResourceChange(ModelAction.Updated, repeatedBookId);
                 }
             }
             catch (Exception ex)
@@ -2026,8 +2036,14 @@ namespace Chaptarr.Api.V1.Books
         [HttpPut("monitor")]
         public IActionResult SetBooksMonitored([FromBody] BooksMonitoredResource resource)
         {
-            // Use the new simplified approach - no mediaType needed
-            _bookService.SetMonitored(resource.BookIds, resource.Monitored);
+            if (resource.BookIds is { Count: 1 })
+            {
+                _bookService.SetBookMonitored(resource.BookIds[0], resource.Monitored);
+            }
+            else
+            {
+                _bookService.SetMonitored(resource.BookIds, resource.Monitored);
+            }
 
             return Accepted(MapToResource(_bookService.GetBooks(resource.BookIds), false));
         }
@@ -2072,6 +2088,13 @@ namespace Chaptarr.Api.V1.Books
         [NonAction]
         public void Handle(BookEditedEvent message)
         {
+            if (message.IsSingleMonitorToggle)
+            {
+                // Independent monitor clicks can publish their exact rows without invalidating a collection.
+                BroadcastResourceChange(ModelAction.Updated, message.Book.Id);
+                return;
+            }
+
             QueueBookEditBroadcast(message.Book.Id);
         }
 
@@ -2085,18 +2108,34 @@ namespace Chaptarr.Api.V1.Books
         [NonAction]
         public void Handle(LibraryIdentityChangedEvent message)
         {
-            foreach (var id in message.RemovedBookIds)
-                BroadcastResourceChange(ModelAction.Deleted, new BookResource { Id = id });
-            var survivors = message.BookIds.Except(message.RemovedBookIds).ToList();
-            if (survivors.Count > 0)
-                foreach (var resource in MapToResource(_bookService.GetBooks(survivors), false, includeIndexMetadata: true))
-                    BroadcastResourceChange(ModelAction.Updated, resource);
+            try
+            {
+                foreach (var id in message.RemovedBookIds)
+                    BroadcastResourceChange(ModelAction.Deleted, new BookResource { Id = id });
+                var survivors = message.BookIds.Except(message.RemovedBookIds).ToList();
+                if (survivors.Count > 0)
+                    foreach (var resource in MapToResource(_bookService.GetBooks(survivors), false, includeIndexMetadata: true))
+                        BroadcastResourceChange(ModelAction.Updated, resource);
+            }
+            finally
+            {
+                QueueBookCatalogSync();
+            }
         }
 
         [NonAction]
         public void Handle(BookDeletedEvent message)
         {
             BroadcastResourceChange(ModelAction.Deleted, message.Book.ToResource());
+        }
+
+        private void QueueBookCatalogSync()
+        {
+            // The import completion and command cleanup paths already send a collection sync.
+            if (!IsImportActive())
+            {
+                _bookCatalogBroadcastDebouncer.Execute();
+            }
         }
 
 	        [NonAction]

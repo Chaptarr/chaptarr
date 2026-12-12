@@ -1659,7 +1659,7 @@ namespace NzbDrone.Core.Books
             return syncUpdates;
         }
 
-        private void PublishBookEditedEvents(IEnumerable<BookMonitoringSyncUpdate> updates)
+        private void PublishBookEditedEvents(IEnumerable<BookMonitoringSyncUpdate> updates, bool isSingleMonitorToggle = false)
         {
             var updateList = updates?.ToList() ?? new List<BookMonitoringSyncUpdate>();
             var authorsById = updateList
@@ -1697,7 +1697,7 @@ namespace NzbDrone.Core.Books
                     update.Stored.Author = author;
                 }
 
-                changes.Add(new BookEditedEvent(update.Book, update.Stored));
+                changes.Add(new BookEditedEvent(update.Book, update.Stored, isSingleMonitorToggle));
             }
 
             foreach (var change in changes)
@@ -2099,22 +2099,16 @@ namespace NzbDrone.Core.Books
 
         public void SetBookMonitored(int bookId, bool monitored)
         {
-            var book = _bookRepository.Get(bookId);
-            var storedBook = CloneStoredBook(book);
-            book.SetMonitored(monitored);
-            var syncUpdates = GetSyncUpdatesForMutations(new List<Book> { book }, new Dictionary<int, Book> { { book.Id, storedBook } });
-
-            _bookRepository.SetMonitoring(new[] { book }.Concat(syncUpdates.Select(update => update.Book)).ToList());
-
-            PublishBookEditedEvents(new[]
-            {
-                new BookMonitoringSyncUpdate { Book = book, Stored = storedBook }
-            }.Concat(syncUpdates));
-
+            SetMonitored(new[] { bookId }, monitored, isSingleMonitorToggle: true);
             _logger.Debug("Monitored flag for Book:{0} was set to {1}", bookId, monitored);
         }
 
         public void SetMonitored(IEnumerable<int> ids, bool monitored)
+        {
+            SetMonitored(ids, monitored, isSingleMonitorToggle: false);
+        }
+
+        private void SetMonitored(IEnumerable<int> ids, bool monitored, bool isSingleMonitorToggle)
         {
             var books = _bookRepository.Get(ids).ToList();
             var storedById = books.ToDictionary(book => book.Id, CloneStoredBook);
@@ -2140,7 +2134,7 @@ namespace NzbDrone.Core.Books
             {
                 Book = book,
                 Stored = storedById[book.Id]
-            }).Concat(syncUpdates));
+            }).Concat(syncUpdates), isSingleMonitorToggle && syncUpdates.Count == 0);
         }
 
         public void SetMonitoredForMediaType(IEnumerable<int> ids, string mediaType, bool monitored)

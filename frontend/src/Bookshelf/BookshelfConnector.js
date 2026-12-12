@@ -3,9 +3,10 @@ import React, { Component } from 'react';
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import { setSelectedMediaType } from 'Store/Actions/appActions';
-import { clearBookshelf, fetchBookshelfAuthors, saveBookshelf, setBookshelfFilter, setBookshelfSort } from 'Store/Actions/bookshelfActions';
+import { clearBookshelf, fetchBookshelfAuthors, refreshBookshelf, saveBookshelf, setBookshelfFilter, setBookshelfSort } from 'Store/Actions/bookshelfActions';
 import createAuthorClientSideCollectionItemsSelector from 'Store/Selectors/createAuthorClientSideCollectionItemsSelector';
 import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
+import { bookLibraryRefreshReasons, registerPagePopulator, unregisterPagePopulator } from 'Utilities/pagePopulator';
 import Bookshelf from './Bookshelf';
 
 function createMapStateToProps() {
@@ -16,7 +17,7 @@ function createMapStateToProps() {
     createDimensionsSelector(),
     (bookshelf, selectedMediaType, author, dimensionsState) => {
       const { authorBookCounts } = bookshelf;
-      const isPopulated = bookshelf.isPopulated && author.isPopulated;
+      const isPopulated = bookshelf.isPopulated && bookshelf.authorBookCountsMediaType === selectedMediaType && author.isPopulated;
       const isFetching = author.isFetching || bookshelf.isFetching;
       const items = author.items.filter((item) => authorBookCounts.hasOwnProperty(item.id));
 
@@ -32,6 +33,8 @@ function createMapStateToProps() {
         isPopulated,
         isFetching,
         error: author.error || bookshelf.error,
+        canRetryCounts: !!bookshelf.error,
+        changeVersion: bookshelf.changeVersion,
         bookCount,
         selectedMediaType,
         isSmallScreen: dimensionsState.isSmallScreen
@@ -46,6 +49,7 @@ const mapDispatchToProps = {
   setSelectedMediaType,
   clearBookshelf,
   fetchBookshelfAuthors,
+  refreshBookshelf,
   saveBookshelf
 };
 
@@ -55,26 +59,34 @@ class BookshelfConnector extends Component {
   // Lifecycle
 
   componentDidMount() {
-    // Other pages can replace the books store, so rows reload their books on every visit.
+    registerPagePopulator(this.onLibraryChanged, bookLibraryRefreshReasons);
     this.props.clearBookshelf();
     this.fetchAuthorBookCounts();
   }
 
   componentDidUpdate(prevProps) {
     if (prevProps.selectedMediaType !== this.props.selectedMediaType) {
+      this.props.clearBookshelf();
       this.fetchAuthorBookCounts();
+    } else if (prevProps.changeVersion !== this.props.changeVersion) {
+      this.props.refreshBookshelf({ mediaType: this.props.selectedMediaType });
     }
   }
 
   componentWillUnmount() {
+    unregisterPagePopulator(this.onLibraryChanged);
     this.props.clearBookshelf();
   }
 
-  fetchAuthorBookCounts() {
+  onLibraryChanged = (authorId) => {
+    this.props.refreshBookshelf({ mediaType: this.props.selectedMediaType, authorId, refreshAll: !authorId });
+  };
+
+  fetchAuthorBookCounts = () => {
     this.props.fetchBookshelfAuthors({
       mediaType: this.props.selectedMediaType
     });
-  }
+  };
 
   //
   // Listeners
@@ -102,6 +114,7 @@ class BookshelfConnector extends Component {
     return (
       <Bookshelf
         {...this.props}
+        onRetryCounts={this.props.canRetryCounts ? this.fetchAuthorBookCounts : undefined}
         onSortPress={this.onSortPress}
         onFilterSelect={this.onFilterSelect}
         onMediaTypeChange={this.onMediaTypeChange}
@@ -112,12 +125,15 @@ class BookshelfConnector extends Component {
 }
 
 BookshelfConnector.propTypes = {
+  canRetryCounts: PropTypes.bool.isRequired,
+  changeVersion: PropTypes.number.isRequired,
   selectedMediaType: PropTypes.oneOf(['audiobook', 'ebook']).isRequired,
   setBookshelfSort: PropTypes.func.isRequired,
   setBookshelfFilter: PropTypes.func.isRequired,
   setSelectedMediaType: PropTypes.func.isRequired,
   clearBookshelf: PropTypes.func.isRequired,
   fetchBookshelfAuthors: PropTypes.func.isRequired,
+  refreshBookshelf: PropTypes.func.isRequired,
   saveBookshelf: PropTypes.func.isRequired
 };
 

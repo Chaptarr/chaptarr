@@ -319,7 +319,9 @@ class SignalRConnector extends Component {
     } else if (action === 'deleted') {
       this.props.dispatchRemoveItem({
         section,
-        id: body.resource.id
+        id: body.resource.id,
+        authorId: body.resource.authorId,
+        mediaType: body.resource.mediaType
       });
     }
   };
@@ -381,6 +383,7 @@ class SignalRConnector extends Component {
 
     if (action === 'sync') {
       this.props.dispatchFetchAuthor();
+      repopulatePage('authorUpdated');
       return;
     }
 
@@ -398,7 +401,9 @@ class SignalRConnector extends Component {
       }
 
       this.props.dispatchUpdateItem({ section, ...body.resource });
-      repopulatePage('authorUpdated');
+      if (body.refreshBookLists !== false) {
+        repopulatePage('authorUpdated', body.resource.id);
+      }
     } else if (action === 'deleted') {
       // Deleted broadcasts may be sent without a resource (informational only)
       if (!body.resource || !body.resource.id) {
@@ -407,6 +412,7 @@ class SignalRConnector extends Component {
 
       this.props.dispatchRemoveItem({ section, id: body.resource.id });
       this.props.dispatchDeleteAuthorBooks({ authorId: body.resource.id });
+      repopulatePage('authorUpdated', body.resource.id);
     }
   };
 

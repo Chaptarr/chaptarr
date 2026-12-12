@@ -38,13 +38,14 @@ import PageToolbar from 'Components/Page/Toolbar/PageToolbar';
 import PageToolbarButton from 'Components/Page/Toolbar/PageToolbarButton';
 import PageToolbarSection from 'Components/Page/Toolbar/PageToolbarSection';
 import PageToolbarSeparator from 'Components/Page/Toolbar/PageToolbarSeparator';
+import SignalRConnector from 'Components/SignalRConnector';
 import SwipeHeader from 'Components/Swipe/SwipeHeader';
 import Table from 'Components/Table/Table';
 import TableOptionsModalWrapper from 'Components/Table/TableOptions/TableOptionsModalWrapper';
 import { icons } from 'Helpers/Props';
 import { setSelectedMediaType } from 'Store/Actions/appActions';
-import { set, update as updateData } from 'Store/Actions/baseActions';
-import { fetchBooks, filterPredicates as bookFilterPredicates, filters as bookFilters, sortPredicates as bookSortPredicates } from 'Store/Actions/bookActions';
+import { set, update as updateData, updateItem } from 'Store/Actions/baseActions';
+import { deleteBook, fetchBooks, filterPredicates as bookFilterPredicates, filters as bookFilters, saveBook, setBookValue, sortPredicates as bookSortPredicates } from 'Store/Actions/bookActions';
 import { defaultState as bookIndexDefaultState, setBookFilter, setBookSort, setBookView } from 'Store/Actions/bookIndexActions';
 import { buildQueryParams } from 'Store/Actions/bookInfiniteScrollActions';
 import createAppStore from 'Store/createAppStore';
@@ -780,12 +781,27 @@ window.getDescendingAuthorFilingOrder = () => {
   }).items.map(({ id }) => id);
 };
 
-window.renderPagedBooks = (view, mediaType = 'audiobook') => {
+window.renderPagedBooks = (view, mediaType = 'audiobook', filter = 'library') => {
   const root = document.getElementById('root');
   ReactDOM.unmountComponentAtNode(root);
   const history = createMemoryHistory();
   history.push('/books');
   const appStore = createAppStore(history);
+  const signalR = new SignalRConnector.WrappedComponent({
+    dispatchUpdateItem: (payload) => appStore.dispatch(updateItem(payload))
+  });
+  window.bookIndexLive = {
+    updateAuthor: (refreshBookLists) => signalR.handleAuthor({ action: 'updated', resource: { id: 71 }, refreshBookLists }),
+    updateBook: (resource) => signalR.handleBook({ action: 'updated', resource }),
+    unmonitor: (id) => {
+      appStore.dispatch(setBookValue({ name: 'audiobookMonitored', value: false }));
+      appStore.dispatch(saveBook({ id }));
+    },
+    delete: (id) => {
+      appStore.dispatch(deleteBook({ id }));
+    },
+    books: () => appStore.getState().books
+  };
   window.changePagedSort = (sortKey) => appStore.dispatch(setBookSort({ sortKey }));
   window.getPagedCache = () => {
     const { activeQueryKey, queries, entities } = appStore.getState().bookInfiniteScroll;
@@ -795,7 +811,10 @@ window.renderPagedBooks = (view, mediaType = 'audiobook') => {
   appStore.dispatch(updateData({ section: 'settings.qualityProfiles', data: [{ id: 31, name: 'Paging Profile' }] }));
   appStore.dispatch(set({ section: 'authors', isPopulated: true }));
   appStore.dispatch(setSelectedMediaType({ mediaType }));
-  appStore.dispatch(setBookFilter({ selectedFilterKey: 'library' }));
+  if (filter === 17) {
+    appStore.dispatch(updateData({ section: 'customFilters', data: [{ id: 17, type: 'books', name: 'Custom Library', filters: bookFilters.find(({ key }) => key === 'library').filters }] }));
+  }
+  appStore.dispatch(setBookFilter({ selectedFilterKey: filter }));
   appStore.dispatch(setBookView({ view }));
   ReactDOM.render(h(Provider, { store: appStore }, h(MemoryRouter, null, h(BookIndexConnector, { history }))), root);
 };
