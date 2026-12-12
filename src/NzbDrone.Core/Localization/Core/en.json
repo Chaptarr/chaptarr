@@ -1007,7 +1007,6 @@
   "ImportedTo": "Imported To",
   "Importing": "Importing",
   "InClient": "In Client",
-  "InLibrary": "In Library",
   "IncludeCustomFormatWhenRenamingHelpText": "Only applies when your naming pattern contains {Custom Formats}.",
   "IncludeHealthWarningsHelpText": "Include Health Warnings",
   "IncludeUnknownAuthorItemsHelpText": "Show items without a author in the queue, this could include removed authors, books or anything else in Chaptarr's category",

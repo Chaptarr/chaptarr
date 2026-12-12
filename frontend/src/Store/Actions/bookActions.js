@@ -38,7 +38,7 @@ export const filters = [
   },
   {
     key: 'library',
-    label: () => translate('InLibrary'),
+    label: () => translate('Library'),
     title: () => translate('LibraryFilterHelpText'),
     filters: [
       {
