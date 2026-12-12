@@ -95,6 +95,7 @@ class CheckInput extends Component {
     const {
       className,
       containerClassName,
+      'aria-label': ariaLabel,
       name,
       value,
       checkedValue,
@@ -120,6 +121,7 @@ class CheckInput extends Component {
             ref={this.setRef}
             className={styles.checkbox}
             type="checkbox"
+            aria-label={ariaLabel}
             name={name}
             checked={isChecked}
             disabled={isDisabled}
@@ -168,6 +170,7 @@ class CheckInput extends Component {
 }
 
 CheckInput.propTypes = {
+  'aria-label': PropTypes.string,
   className: PropTypes.string.isRequired,
   containerClassName: PropTypes.string.isRequired,
   name: PropTypes.string.isRequired,

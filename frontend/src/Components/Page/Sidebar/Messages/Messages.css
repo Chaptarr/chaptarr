@@ -2,15 +2,25 @@
   position: fixed;
   bottom: 0;
   left: 0;
-  width: $sidebarWidth;
-  padding: 20px 0;
-  background-color: var(--sidebarBackgroundColor);
   z-index: 1;
+  padding: 20px 0;
+  width: $sidebarWidth;
+  background-color: var(--sidebarBackgroundColor);
+}
+
+.addItemStatus {
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+
+  width: 1px;
+  height: 1px;
+  white-space: nowrap;
 }
 
 @media only screen and (max-width: $breakpointSmall) {
   .messages {
-    width: 100%;
     padding: 10px 0;
+    width: 100%;
   }
 }

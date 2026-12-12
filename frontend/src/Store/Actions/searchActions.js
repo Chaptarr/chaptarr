@@ -111,6 +111,16 @@ export const UPDATE_SERIES_ENRICHMENT = 'search/UPDATE_SERIES_ENRICHMENT';
 export const getSearchResults = createThunk(GET_SEARCH_RESULTS);
 export const addAuthor = createThunk(ADD_AUTHOR);
 export const addBook = createThunk(ADD_BOOK);
+
+function bookAddedMessage(title) {
+  return showMessage({
+    id: `book-added-${Date.now()}`,
+    name: 'BookAdded',
+    message: translate('SearchItemAdded', { name: title }),
+    type: 'success',
+    hideAfter: 8
+  });
+}
 export const clearSearchResults = createAction(CLEAR_SEARCH_RESULTS);
 export const resetAddState = createAction(RESET_ADD_STATE);
 export const setAuthorAddDefault = createAction(SET_AUTHOR_ADD_DEFAULT);
@@ -146,9 +156,7 @@ function getMediaTypeLabel(mediaType) {
   return mediaType === 'ebook' ? 'eBook' : 'audiobook';
 }
 
-const pendingBookRequestMessage = 'The author and requested book are being prepared by the metadata server. Chaptarr saved your request and will add it automatically when it becomes available.';
-
-function getPendingBookRequest(data, xhr) {
+function getPendingBookRequest(data, xhr, title) {
   const status = (xhr && xhr.status) || (data && data.pendingId ? 202 : null);
 
   if (status !== 202) {
@@ -157,7 +165,7 @@ function getPendingBookRequest(data, xhr) {
 
   return {
     pendingId: (data && data.pendingId) || null,
-    message: (data && data.message) || pendingBookRequestMessage
+    message: translate('SearchItemQueued', { name: title || translate('Book') })
   };
 }
 
@@ -357,6 +365,7 @@ export const actionHandlers = handleThunks({
     dispatch(set({ section, isAdding: true }));
 
     const foreignAuthorId = payload.foreignAuthorId;
+    const authorName = payload.authorName || translate('Author');
 
     // Build V5 import payload based on selected settings
     const monitor = normalizeMonitorOption(payload.monitor);
@@ -467,7 +476,7 @@ export const actionHandlers = handleThunks({
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
-              message: 'Author added to your library',
+              message: translate('SearchItemAdded', { name: authorName }),
               type: 'success',
               hideAfter: 8
             }),
@@ -489,7 +498,7 @@ export const actionHandlers = handleThunks({
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
-              message: 'Author added to your library',
+              message: translate('SearchItemAdded', { name: authorName }),
               type: 'success',
               hideAfter: 8
             }),
@@ -509,7 +518,7 @@ export const actionHandlers = handleThunks({
 
       // 202 Accepted: provider queued the author for import
       if (status === 202) {
-        const message = (data && data.message) ? data.message : 'Author queued for import';
+        const message = translate('SearchItemQueued', { name: authorName });
         const pendingId = (data && data.pendingId) || null;
 
         dispatch(batchActions([
@@ -539,7 +548,7 @@ export const actionHandlers = handleThunks({
         showMessage({
           id: `author-add-${Date.now()}`,
           name: 'AuthorAdded',
-          message: 'Author added to your library',
+          message: translate('SearchItemAdded', { name: authorName }),
           type: 'success',
           hideAfter: 8
         }),
@@ -623,7 +632,7 @@ export const actionHandlers = handleThunks({
         const second = postBookForMediaType(currentItem, payload, 'ebook', payload.searchForNewBook);
 
         second.done((ebookData, textStatus, xhr) => {
-          const ebookPending = getPendingBookRequest(ebookData, xhr);
+          const ebookPending = getPendingBookRequest(ebookData, xhr, itemToAdd.book.title);
           const pendingRequest = ebookPending || audiobookPending;
           if (pendingRequest) {
             const ebookUpdate = ebookPending ? { actions: [] } : getBookUpdateActions(currentItem, ebookData, 'ebook');
@@ -678,6 +687,7 @@ export const actionHandlers = handleThunks({
 
           dispatch(batchActions([
             ...ebookUpdate.actions,
+            bookAddedMessage(itemToAdd.book.title),
             set({
               section,
               isAdding: false,
@@ -730,7 +740,7 @@ export const actionHandlers = handleThunks({
       const first = postBookForMediaType(itemToAdd, payload, 'audiobook', payload.searchForNewBook);
 
       first.done((audiobookData, textStatus, xhr) => {
-        const audiobookPending = getPendingBookRequest(audiobookData, xhr);
+        const audiobookPending = getPendingBookRequest(audiobookData, xhr, itemToAdd.book.title);
         if (audiobookPending) {
           addEbook(itemToAdd, null, audiobookPending);
           return;
@@ -764,7 +774,7 @@ export const actionHandlers = handleThunks({
     const promise = postBookForMediaType(itemToAdd, payload, mediaType, payload.searchForNewBook);
 
     promise.done((data, textStatus, xhr) => {
-      const pendingRequest = getPendingBookRequest(data, xhr);
+      const pendingRequest = getPendingBookRequest(data, xhr, itemToAdd.book.title);
       if (pendingRequest) {
         dispatch(batchActions(getQueuedBookActions(pendingRequest)));
         return;
@@ -773,6 +783,7 @@ export const actionHandlers = handleThunks({
       const updateResult = getBookUpdateActions(itemToAdd, data, mediaType);
       dispatch(batchActions([
         ...updateResult.actions,
+        bookAddedMessage(itemToAdd.book.title),
         set({
           section,
           isAdding: false,

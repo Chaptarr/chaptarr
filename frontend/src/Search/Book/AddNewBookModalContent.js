@@ -226,11 +226,11 @@ class AddNewBookModalContent extends Component {
       'Could not add this book.';
     const addErrorMessage = addError ? getErrorMessage(addError, addError.message || addErrorFallback) : null;
 
+    const dialogTitle = translate('AddItemDialogTitle', { action: translate('AddNewBook'), name: bookTitle });
+
     return (
-      <ModalContent onModalClose={onModalClose}>
-        <ModalHeader>
-          {translate('AddNewBook')}
-        </ModalHeader>
+      <ModalContent onModalClose={onModalClose} dialogTitle={dialogTitle}>
+        <ModalHeader>{dialogTitle}</ModalHeader>
 
         <ModalBody>
           <div className={styles.container}>
@@ -296,22 +296,24 @@ class AddNewBookModalContent extends Component {
                   />
               }
 
-              {
-                isQueued && addNotice ?
-                  <Alert
-                    className={styles.addError}
-                    kind={kinds.SUCCESS}
-                  >
-                    {addNotice}
-                  </Alert> :
-                  null
-              }
+              <div role="status">
+                {
+                  isQueued && addNotice &&
+                    <Alert
+                      className={styles.addError}
+                      kind={kinds.SUCCESS}
+                    >
+                      {addNotice}
+                    </Alert>
+                }
+              </div>
 
               {
                 addErrorMessage ?
                   <Alert
                     className={styles.addError}
                     kind={kinds.DANGER}
+                    role="alert"
                   >
                     {addErrorMessage}
                   </Alert> :
@@ -331,6 +333,7 @@ class AddNewBookModalContent extends Component {
               containerClassName={styles.searchForNewBookContainer}
               className={styles.searchForNewBookInput}
               name="searchForNewBook"
+              aria-label={translate('StartSearchForNewBook')}
               value={this.state.searchForNewBook}
               onChange={this.onSearchForNewBookChange}
             />

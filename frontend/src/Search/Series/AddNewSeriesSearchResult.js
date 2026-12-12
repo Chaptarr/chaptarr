@@ -4,6 +4,7 @@ import Icon from 'Components/Icon';
 import Label from 'Components/Label';
 import Link from 'Components/Link/Link';
 import { icons, sizes } from 'Helpers/Props';
+import getUniqueElementId from 'Utilities/getUniqueElementId';
 import translate from 'Utilities/String/translate';
 import AddNewSeriesModal from './AddNewSeriesModal';
 import styles from './AddNewSeriesSearchResult.css';
@@ -15,6 +16,7 @@ class AddNewSeriesSearchResult extends Component {
 
   constructor(props, context) {
     super(props, context);
+    this.resultActionId = getUniqueElementId();
 
     this.state = {
       isNewAddSeriesModalOpen: false
@@ -61,6 +63,8 @@ class AddNewSeriesSearchResult extends Component {
       <div className={styles.searchResult}>
         <Link
           className={styles.underlay}
+          id={this.resultActionId}
+          aria-label={translate(isExistingSeries ? 'ViewSearchSeries' : 'AddSearchSeries', { name: title })}
           {...linkProps}
         />
 
@@ -109,6 +113,7 @@ class AddNewSeriesSearchResult extends Component {
 
                 <Link
                   className={styles.mbLink}
+                  aria-label={translate('SearchResultProviderLink', { name: title, provider: 'Hardcover' })}
                   to={`https://hardcover.app/series/${titleSlug}`}
                   onPress={(e) => e.stopPropagation()}
                 >
@@ -152,6 +157,7 @@ class AddNewSeriesSearchResult extends Component {
           primaryWorkCount={primaryWorkCount}
           images={images}
           books={this.props.books || []}
+          focusReturnId={this.resultActionId}
           onModalClose={this.onAddSeriesModalClose}
         />
       </div>

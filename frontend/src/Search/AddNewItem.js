@@ -188,6 +188,21 @@ class AddNewItem extends Component {
     const filteredItems = this.getFilteredResults();
     const showSeriesFilter = selectedProvider !== 'goodreads';
     const isHardcoverConfigured = this.props.isHardcoverConfigured !== false;
+    let searchStatus = '';
+
+    if (isFetching) {
+      searchStatus = translate('ItemSearchInProgress');
+    } else if (term.trim()) {
+      if (error) {
+        searchStatus = translate('FailedLoadingSearchResults');
+      } else if (items.length) {
+        searchStatus = filteredItems.length === 1 ?
+          translate('ItemSearchSingleResult') :
+          translate('ItemSearchResults', { count: filteredItems.length });
+      } else {
+        searchStatus = translate('CouldntFindAnyResultsForTerm', [term]);
+      }
+    }
 
     // Provider options - structured for future expansion
     const metadataProviders = [
@@ -213,6 +228,7 @@ class AddNewItem extends Component {
             <TextInput
               className={styles.searchInput}
               name="searchBox"
+              aria-label={translate('SearchNameOrTitle')}
               value={term}
               placeholder={translate('SearchBoxPlaceHolder')}
               autoFocus={true}
@@ -222,6 +238,7 @@ class AddNewItem extends Component {
 
             <Button
               className={styles.clearLookupButton}
+              aria-label={translate('ClearItemSearch')}
               onPress={this.onClearSearchPress}
             >
               <Icon
@@ -234,6 +251,8 @@ class AddNewItem extends Component {
               <SelectInput
                 className={styles.providerSelect}
                 name="provider"
+                aria-label={translate('ItemSearchProvider')}
+                aria-describedby={showSeriesFilter ? undefined : 'add-new-provider-note'}
                 value={selectedProvider}
                 values={metadataProviders}
                 onChange={this.onProviderChange}
@@ -244,6 +263,13 @@ class AddNewItem extends Component {
               />
             </div>
           </div>
+
+          {
+            !showSeriesFilter &&
+              <p className={styles.searchStatus} id="add-new-provider-note">{translate('ItemSearchNoSeries')}</p>
+          }
+
+          <div className={styles.searchStatus} role="status">{searchStatus}</div>
 
           {
             !isHardcoverConfigured &&
@@ -280,18 +306,21 @@ class AddNewItem extends Component {
                 <div className={styles.filterButtons}>
                   <Button
                     className={activeFilter === 'all' ? styles.activeFilter : ''}
+                    aria-pressed={activeFilter === 'all'}
                     onPress={() => this.onFilterChange('all')}
                   >
                     {translate('SearchFilterAllCount', { count: items.length })}
                   </Button>
                   <Button
                     className={activeFilter === 'authors' ? styles.activeFilter : ''}
+                    aria-pressed={activeFilter === 'authors'}
                     onPress={() => this.onFilterChange('authors')}
                   >
                     {translate('SearchFilterAuthorsCount', { count: items.filter((item) => item.author).length })}
                   </Button>
                   <Button
                     className={activeFilter === 'books' ? styles.activeFilter : ''}
+                    aria-pressed={activeFilter === 'books'}
                     onPress={() => this.onFilterChange('books')}
                   >
                     {translate('SearchFilterBooksCount', { count: items.filter((item) => item.book).length })}
@@ -300,6 +329,7 @@ class AddNewItem extends Component {
                     showSeriesFilter ?
                       <Button
                         className={activeFilter === 'series' ? styles.activeFilter : ''}
+                        aria-pressed={activeFilter === 'series'}
                         onPress={() => this.onFilterChange('series')}
                       >
                         {translate('SearchFilterSeriesCount', { count: items.filter((item) => item.series).length })}

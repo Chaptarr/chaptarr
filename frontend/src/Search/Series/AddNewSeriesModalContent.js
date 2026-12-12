@@ -166,10 +166,7 @@ class AddNewSeriesModalContent extends Component {
 
   render() {
     const {
-      foreignSeriesId,
       title,
-      titleSlug,
-      description,
       workCount,
       primaryWorkCount,
       isAdding,
@@ -230,11 +227,11 @@ class AddNewSeriesModalContent extends Component {
     const displayWorkCount = seriesWorkCount != null ? seriesWorkCount : workCount;
     const displayPrimaryWorkCount = seriesPrimaryWorkCount != null ? seriesPrimaryWorkCount : primaryWorkCount;
 
+    const dialogTitle = translate('AddItemDialogTitle', { action: translate('AddNewSeries'), name: title });
+
     return (
-      <ModalContent onModalClose={onModalClose}>
-        <ModalHeader>
-          {translate('AddNewSeries')} - {title}
-        </ModalHeader>
+      <ModalContent onModalClose={onModalClose} dialogTitle={dialogTitle}>
+        <ModalHeader>{dialogTitle}</ModalHeader>
 
         <ModalBody>
           <div className={styles.container}>
@@ -349,6 +346,7 @@ class AddNewSeriesModalContent extends Component {
                           <div className={styles.bookSelect}>
                             <input
                               type="checkbox"
+                              aria-label={book.title}
                               checked={selectedBookIds.includes(book.foreignBookId)}
                               onChange={() => this.onBookToggle(book.foreignBookId)}
                               onClick={(e) => e.stopPropagation()}
@@ -401,7 +399,7 @@ class AddNewSeriesModalContent extends Component {
               )}
 
               {error && (
-                <Alert kind={kinds.DANGER}>
+                <Alert kind={kinds.DANGER} role="alert">
                   {translate('SeriesAddError')}
                   {error.message || error}
                 </Alert>
@@ -421,7 +419,7 @@ class AddNewSeriesModalContent extends Component {
         </ModalFooter>
       </ModalContent>
     );
-	  }
+  }
 }
 
 AddNewSeriesModalContent.propTypes = {
