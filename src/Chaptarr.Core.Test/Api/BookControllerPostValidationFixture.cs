@@ -154,6 +154,90 @@ namespace Chaptarr.Core.Test.Api
             Assert.That(result.Errors, Has.Some.Matches<ValidationFailure>(f => f.ErrorMessage == "At least one quality profile must be selected"));
         }
 
+        [Test]
+        public void should_allow_author_id_without_author_object()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(authorId => authorId == 381 ? new Author { Id = 381 } : null, (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895",
+                AuthorId = 381,
+                Author = null
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.True, () => string.Join(Environment.NewLine, result.Errors));
+        }
+
+        [TestCase(null)]
+        [TestCase("gr")]
+        [TestCase("hc")]
+        public void author_id_reference_keeps_native_provider_id_behind_any_facade(string dialect)
+        {
+            // Only a Hardcover id: the /readarr/gr projection would blank it.
+            var author = new Author { Id = 381, Name = "Pierce Brown", HardcoverAuthorId = "hc:123" };
+            var facade = dialect == null ? null : new Chaptarr.Http.Middleware.ReadarrFacadeContext(dialect, "ebook", $"/readarr/{dialect}/ebook");
+
+            var reference = BookController.BuildAuthorReference(author, facade);
+
+            Assert.That(reference.Id, Is.EqualTo(381));
+            Assert.That(reference.ForeignAuthorId, Is.EqualTo("hc:123"));
+        }
+
+        [Test]
+        public void resolved_local_author_skips_provider_id_disambiguation()
+        {
+            // hc:123 may also be another author's alias; the local id already names the author.
+            var author = new AuthorResource { Id = 381, ForeignAuthorId = "hc:123" };
+
+            Assert.That(BookController.AuthorProviderIdToDisambiguate(author, resolvesToLocalAuthor: true, null), Is.Null);
+            Assert.That(BookController.AuthorProviderIdToDisambiguate(author, resolvesToLocalAuthor: false, null), Is.EqualTo("hc:123"));
+        }
+
+        [Test]
+        public void should_reject_unknown_author_id_without_author_object()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(authorId => throw new NzbDrone.Core.Datastore.ModelNotFoundException(typeof(Author), authorId), (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895",
+                AuthorId = 999,
+                Author = null
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.False);
+            Assert.That(result.Errors, Has.Some.Matches<ValidationFailure>(f => f.PropertyName == "AuthorId"));
+        }
+
+        [Test]
+        public void should_reject_missing_author_and_author_id_without_throwing()
+        {
+            var controller = new TestableBookController(
+                new StubAuthorService(getAuthor: null, findByProviderId: (_, _) => null),
+                new MetadataProfileExistsValidator(new TestMetadataProfileService()),
+                LogManager.GetCurrentClassLogger());
+
+            var resource = new BookResource
+            {
+                ForeignBookId = "gr:257368895"
+            };
+
+            ValidationResult result = null;
+            Assert.DoesNotThrow(() => result = controller.ValidatePost(resource));
+            Assert.That(result.IsValid, Is.False);
+        }
+
         [TestCase("30643037")]
         [TestCase("B000TEST01")]
         public void should_reject_native_book_import_with_bare_foreign_edition_id(string foreignEditionId)

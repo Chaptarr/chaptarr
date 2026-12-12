@@ -129,7 +129,7 @@ namespace Chaptarr.Api.V1.Books
                 // Allow the add to proceed so the stored author profiles can be used.
                 if (author.Id > 0)
                 {
-                    if (_authorService.GetAuthor(author.Id) != null)
+                    if (TryGetAuthorById(author.Id) != null)
                     {
                         return true;
                     }
@@ -163,8 +163,16 @@ namespace Chaptarr.Api.V1.Books
 
                 return false;
             })
-		                         .WithMessage("At least one quality profile must be selected");
-	            PostValidator.RuleFor(s => s.Author.MetadataProfileId).SetValidator(metadataProfileExistsValidator);
+		                         .WithMessage("At least one quality profile must be selected")
+                                 .When(s => s.Author != null || s.AuthorId <= 0);
+
+            // API clients may post only an authorId (no author object) for an author already in the library.
+            PostValidator.RuleFor(s => s.AuthorId)
+                         .Must(authorId => TryGetAuthorById(authorId) != null)
+                         .WithMessage("Author with the given authorId does not exist")
+                         .When(s => s.Author == null && s.AuthorId > 0);
+	            PostValidator.RuleFor(s => s.Author.MetadataProfileId).SetValidator(metadataProfileExistsValidator)
+                         .When(s => s.Author != null);
 	            PostValidator.RuleFor(s => s.Author.AudiobookQualityProfileId)
 	                         .SetValidator(qualityProfileExistsValidator.ForType(ProfileType.Audiobook))
 	                         .When(s => s.Author?.AudiobookQualityProfileId.HasValue == true && s.Author.AudiobookQualityProfileId.Value > 0);
@@ -178,9 +186,9 @@ namespace Chaptarr.Api.V1.Books
 	                         .SetValidator(metadataProfileExistsValidator.ForType(MetadataProfileType.Ebook))
 	                         .When(s => s.Author?.EbookMetadataProfileId.HasValue == true && s.Author.EbookMetadataProfileId.Value > 0);
             PostValidator.RuleFor(s => s.Author.AudiobookRootFolderPath).IsValidPath()
-		                         .When(s => s.Author.Path.IsNullOrWhiteSpace() && !s.Author.AudiobookRootFolderPath.IsNullOrWhiteSpace());
+		                         .When(s => s.Author != null && s.Author.Path.IsNullOrWhiteSpace() && !s.Author.AudiobookRootFolderPath.IsNullOrWhiteSpace());
             PostValidator.RuleFor(s => s.Author.EbookRootFolderPath).IsValidPath()
-	                         .When(s => s.Author.Path.IsNullOrWhiteSpace() && !s.Author.EbookRootFolderPath.IsNullOrWhiteSpace());
+	                         .When(s => s.Author != null && s.Author.Path.IsNullOrWhiteSpace() && !s.Author.EbookRootFolderPath.IsNullOrWhiteSpace());
             PostValidator.RuleFor(s => s.Author.RootFolderPath).IsValidPath()
                              .When(s => s.Author != null && s.Author.Path.IsNullOrWhiteSpace() && !s.Author.RootFolderPath.IsNullOrWhiteSpace());
 	        }
@@ -1206,6 +1214,7 @@ namespace Chaptarr.Api.V1.Books
 
 			                var requestedMediaType = !string.IsNullOrWhiteSpace(mediaType) ? mediaType : bookResource?.MediaType;
                             var facadeContext = HttpContext.GetReadarrFacadeContext();
+                            PopulateAuthorFromAuthorId(bookResource, facadeContext);
                             var prefixFailures = GetNativePrefixFailures(bookResource, facadeContext);
                             if (prefixFailures.Any())
                             {
@@ -1347,7 +1356,8 @@ namespace Chaptarr.Api.V1.Books
 	                    return BadRequest($"Invalid mediaType parameter: '{requestedMediaType}'. Valid values are: audiobook, ebook");
 	                }
 
-	                var addBookAuthorAmbiguity = GetAuthorProviderAmbiguityResult(ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(bookResource?.Author?.ForeignAuthorId, facadeContext), "author.foreignAuthorId", "adding book");
+	                var resolvedLocalAuthor = bookResource?.Author?.Id > 0 ? TryGetAuthorById(bookResource.Author.Id) : null;
+	                var addBookAuthorAmbiguity = GetAuthorProviderAmbiguityResult(AuthorProviderIdToDisambiguate(bookResource?.Author, resolvedLocalAuthor != null, facadeContext), "author.foreignAuthorId", "adding book");
 	                if (addBookAuthorAmbiguity != null)
 	                {
 	                    return addBookAuthorAmbiguity;
@@ -1486,6 +1496,65 @@ namespace Chaptarr.Api.V1.Books
 			                _logger.Debug(ex, "Failed to ensure book cover for BookId={0} (reason={1})", bookId, reason ?? "unknown");
 			            }
 			        }
+
+        private NzbDrone.Core.Books.Author TryGetAuthorById(int authorId)
+        {
+            if (authorId <= 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                return _authorService.GetAuthor(authorId);
+            }
+            catch (NzbDrone.Core.Datastore.ModelNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        // Clients may identify an existing author by authorId alone. Give the rest of the add
+        // flow the same minimal author object it already accepts from search results.
+        private void PopulateAuthorFromAuthorId(BookResource bookResource, ReadarrFacadeContext facadeContext)
+        {
+            if (bookResource == null || bookResource.Author != null || bookResource.AuthorId <= 0)
+            {
+                return;
+            }
+
+            var existingAuthor = TryGetAuthorById(bookResource.AuthorId);
+            if (existingAuthor == null)
+            {
+                return;
+            }
+
+            bookResource.Author = BuildAuthorReference(existingAuthor, facadeContext);
+        }
+
+        // A local author id already names the author, and the add flow resolves by id before any
+        // provider id, so a provider id shared across authors' aliases must not reject the request.
+        internal static string AuthorProviderIdToDisambiguate(global::Chaptarr.Api.V1.Author.AuthorResource author, bool resolvesToLocalAuthor, ReadarrFacadeContext facadeContext)
+        {
+            return resolvesToLocalAuthor
+                ? null
+                : ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author?.ForeignAuthorId, facadeContext);
+        }
+
+        // This resource only feeds the add flow, so it carries the stored provider identity in its
+        // native prefixed form. A facade projection would blank it when the author has no id in that
+        // facade's dialect (e.g. only hc:123 behind /readarr/gr), and the add flow's fallbacks need it.
+        internal static global::Chaptarr.Api.V1.Author.AuthorResource BuildAuthorReference(NzbDrone.Core.Books.Author existingAuthor, ReadarrFacadeContext facadeContext)
+        {
+            var existingResource = existingAuthor.ToResource(facadeContext);
+
+            return new global::Chaptarr.Api.V1.Author.AuthorResource
+            {
+                Id = existingAuthor.Id,
+                ForeignAuthorId = NzbDrone.Core.Books.AuthorIdentity.GetPreferredProviderId(existingAuthor) ?? existingResource.ForeignAuthorId,
+                AuthorName = existingResource.AuthorName
+            };
+        }
 
 			        private NzbDrone.Core.Books.Author TryGetExistingAuthor(global::Chaptarr.Api.V1.Author.AuthorResource authorResource)
 			        {
