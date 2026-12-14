@@ -165,6 +165,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
     {
         public FileMatch[] MatchedFiles { get; set; } = new FileMatch[0];
         public UnmatchedFile[] UnmatchedFiles { get; set; } = new UnmatchedFile[0];
+        internal bool HasContradictoryEmbeddedEvidence { get; set; }
 
         // Convenience properties
         public FileMatch[] Matched => MatchedFiles;
