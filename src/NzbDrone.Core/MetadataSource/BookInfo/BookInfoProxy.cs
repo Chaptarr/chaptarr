@@ -10,9 +10,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using LazyCache;
-using LazyCache.Providers;
-using Microsoft.Extensions.Caching.Memory;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NLog;
@@ -65,7 +62,6 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
         private readonly IMetadataRequestBuilder _requestBuilder;
         private readonly IMetadataServerHealthGate _metadataServerHealthGate;
         private readonly ICached<List<object>> _hardcoverSearchCache;
-        private readonly CachingService _authorCache;
 
         public BookInfoProxy(IHttpClient httpClient,
                              IGoodreadsSearchProxy goodreadsSearchProxy,
@@ -92,12 +88,6 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
             _hardcoverSearchCache = cacheManager.GetCache<List<object>>(GetType(), "hardcoverSearch");
             _logger = logger;
             _metadataServerHealthGate = metadataServerHealthGate ?? throw new ArgumentNullException(nameof(metadataServerHealthGate));
-
-            _authorCache = new CachingService(new MemoryCacheProvider(new MemoryCache(new MemoryCacheOptions { SizeLimit = 150 })));
-            _authorCache.DefaultCachePolicy = new CacheDefaults
-            {
-                DefaultCacheDurationSeconds = 60
-            };
         }
 
         public V5.V5AuthorChangesResponse GetBulkAuthorChanges(List<V5.V5AuthorETag> authorsWithETags)
@@ -4003,85 +3993,72 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
             return results;
             }
 
-            private void ApplyAuthorSearchSummaries(IEnumerable<Author> authors, string searchProvider)
-            {
-            var candidates = authors?.ToList() ?? new List<Author>();
+        private void ApplyAuthorSearchSummaries(IEnumerable<Author> authors, string searchProvider)
+        {
             var stopwatch = Stopwatch.StartNew();
+            var requested = 0;
+            var received = 0;
+            var stopped = "complete";
 
-            foreach (var author in candidates)
+            foreach (var author in authors)
             {
+                var authorId = GetAuthorMetadataKey(author);
+                if (string.IsNullOrWhiteSpace(authorId) || !authorId.Contains(':'))
+                {
+                    continue;
+                }
+
                 if (stopwatch.Elapsed >= V5AuthorSearchSummaryRequestTimeout)
                 {
-                    _logger.Debug("V5 author summary enrichment reached its time budget for {0}", searchProvider);
+                    stopped = "time budget";
                     break;
                 }
 
+                // Optional search cards must neither take the recovery probe nor open the circuit.
                 if (!_metadataServerHealthGate.CanAttemptWithoutProbe(out _))
                 {
-                    _logger.Debug("Skipping optional V5 author summary enrichment while the metadata server circuit is open");
+                    stopped = "circuit open";
                     break;
                 }
 
-                var authorId = GetAuthorMetadataKey(author);
-                ApplyAuthorSearchSummary(author, TryGetAuthorSummaryFromV5ForSearch(authorId), searchProvider);
-            }
-            }
-
-            private V5.V5AuthorSearchSummary TryGetAuthorSummaryFromV5ForSearch(string prefixedAuthorId)
-            {
-            if (string.IsNullOrWhiteSpace(prefixedAuthorId) || !prefixedAuthorId.Contains(":"))
-            {
-                return null;
+                requested++;
+                var summary = TryGetAuthorSummaryFromV5ForSearch(authorId);
+                if (summary != null)
+                {
+                    ApplyAuthorSearchSummary(author, summary, searchProvider);
+                    received++;
+                }
             }
 
-            var cacheKey = $"v5-search-author-summary:{prefixedAuthorId}";
+            _logger.Debug("V5 author summaries for {0}: requested={1}, received={2}, elapsed={3}ms, status={4}",
+                searchProvider, requested, received, stopwatch.ElapsedMilliseconds, stopped);
+        }
 
+        private V5.V5AuthorSearchSummary TryGetAuthorSummaryFromV5ForSearch(string authorId)
+        {
             try
             {
-                return _authorCache.GetOrAdd(cacheKey,
-                    () =>
-                    {
-                        var metadataServerUrl = _configService.MetadataServerUrl;
-                        var url = $"{metadataServerUrl}/api/v5/author/summary/{Uri.EscapeDataString(prefixedAuthorId)}";
-                        var request = new HttpRequestBuilder(url)
-                            .SetHeader("User-Agent", "Chaptarr/2.0")
-                            .Accept(HttpAccept.Json)
-                            .Build();
-                        request.RequestTimeout = V5AuthorSearchSummaryRequestTimeout;
+                var url = $"{_configService.MetadataServerUrl}/api/v5/author/summary/{Uri.EscapeDataString(authorId)}";
+                var request = new HttpRequestBuilder(url)
+                {
+                    SuppressHttpErrorStatusCodes = new[] { HttpStatusCode.NotFound }
+                }.SetHeader("User-Agent", "Chaptarr/2.0").Accept(HttpAccept.Json).Build();
+                request.RequestTimeout = V5AuthorSearchSummaryRequestTimeout;
 
-                        // Search-card enrichment is optional. It observes the shared circuit
-                        // before starting, but must not open it and block author refreshes,
-                        // book lookups, or import-list sync when this cosmetic request fails.
-                        var response = _httpClient.Get(request);
-                        if (response.StatusCode != HttpStatusCode.OK || response.HasHttpError)
-                        {
-                            throw new AuthorNotFoundException(prefixedAuthorId);
-                        }
-
-                        return JsonConvert.DeserializeObject<V5.V5AuthorSearchSummary>(response.Content, SerializerSettings)
-                            ?? throw new AuthorNotFoundException(prefixedAuthorId);
-                    },
-                    new LazyCacheEntryOptions
-                    {
-                        AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10),
-                        ImmediateAbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10),
-                        Size = 1,
-                        SlidingExpiration = TimeSpan.FromMinutes(2)
-                    });
+                var response = _httpClient.Get(request);
+                return response.StatusCode == HttpStatusCode.OK && !response.HasHttpError
+                    ? JsonConvert.DeserializeObject<V5.V5AuthorSearchSummary>(response.Content, SerializerSettings)
+                    : null;
             }
             catch (Exception ex)
             {
-                _logger.Debug(ex, "V5 author cache lookup failed for {0}", prefixedAuthorId);
+                _logger.Debug(ex, "V5 author summary lookup failed for {0}", authorId);
                 return null;
             }
-            }
+        }
 
-            private static void ApplyAuthorSearchSummary(Author author, V5.V5AuthorSearchSummary summary, string searchProvider)
-            {
-            if (author == null || summary == null)
-            {
-                return;
-            }
+        private static void ApplyAuthorSearchSummary(Author author, V5.V5AuthorSearchSummary summary, string searchProvider)
+        {
 
             if (!string.IsNullOrWhiteSpace(summary.Name))
             {
@@ -4150,7 +4127,7 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
             }
 
             author.RemoteProviderIds = remoteProviderIds.Count > 0 ? remoteProviderIds : null;
-            }
+        }
 
             private static bool IsPhotoFromSearchProvider(string photoProvider, string searchProvider)
             {
