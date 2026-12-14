@@ -5991,7 +5991,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             FieldQueries = BuildStagedFtsFieldQueries(occurrences, group.ToList(), rejectionPhase, filePath),
                             GroupFields = BuildCandidateRelativeGroupFields(groupMemberTags, names),
                             Tokens = tags.Values.SelectMany(values => values).SelectMany(TokenizeForLeftoverGate).ToHashSet(StringComparer.OrdinalIgnoreCase),
-                            Year = TryExtractYearFromTags(tags),
                             DurationComparable = !LooksLikeMultipartAudiobookTrack(tags),
                             BookIds = group.Select(book => book.BookId).ToHashSet()
                         };
@@ -6112,6 +6111,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 var workKeys = BuildMatchingWorkKeys(ftsResults, booksById);
+                var dateFor = BuildEditionDateLookup(originalTags, ftsResults, workKeys, groupMemberTags);
                 var numericAliasAuthorCatalogs = new Dictionary<int, List<Book>>();
                 List<Book> GetNumericAliasAuthorCatalog(int candidateAuthorId)
                 {
@@ -6632,6 +6632,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         EvidenceFor,
                         booksById,
                         workKeys,
+                        dateFor,
                         GetCorroboratedAudiobookBaseTitle,
                         GetNumericAliasAuthorCatalog,
                         fileDurationSeconds,
@@ -6644,13 +6645,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         stagedPreferredWorkKey = stagedDecision.WorkKey;
                     }
                 }
-
-                // fileDurationSeconds comes from the parameter (computed during discovery, not re-extracted from tags)
-                var useGroupedSelection =
-                    (mediaType == BookMediaType.Audiobook &&
-                     fileDurationSeconds.HasValue &&
-                     ftsResults.Any(result => result?.DurationSeconds.HasValue == true)) ||
-                    (mediaType == BookMediaType.Ebook && ftsResults.Any(result => EvidenceFor(result).Year.HasValue));
 
                 var titleEvidenceCandidateCount = 0;
                 var strictSeriesPositionRejectedCount = 0;
@@ -7086,7 +7080,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         result,
                         evidence,
                         ownerEvidence.Tokens,
-                        ownerEvidence.Year,
+                        dateFor(result),
                         fileDurationSeconds,
                         mediaType,
                         leftovers,
@@ -7181,8 +7175,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     try
                     {
                         var editionRankingPriority = mediaType == BookMediaType.Ebook
-                            ? "titleEvidenceTier,exactYear,closestYear,publisherMatches,author,seriesName,seriesPosition,readingFormat,fewerLeftovers,ftsScore,monitoredEdition"
-                            : "titleEvidenceTier,audiobookProofTier,durationProof,representativeRank,narratorTier,narratorMatches,independentNarratorMatches,completeNarratorEvidence,author,seriesName,seriesPosition,readingFormat,closestDurationOutsideTolerance,exactYear,closestYear,fewerLeftovers,ftsScore,monitoredEdition,providerIdentityTie";
+                            ? "titleEvidenceTier,dateMatch,publisherMatches,author,seriesName,seriesPosition,readingFormat,fewerLeftovers,ftsScore,monitoredEdition"
+                            : "titleEvidenceTier,audiobookProofTier,durationProof,representativeRank,narratorTier,narratorMatches,independentNarratorMatches,completeNarratorEvidence,author,seriesName,seriesPosition,readingFormat,closestDurationOutsideTolerance,dateMatch,fewerLeftovers,ftsScore,monitoredEdition,providerIdentityTie";
                         var rankingPriority = string.Equals(selectionScope, "global-stage2-selected-provider-book", StringComparison.OrdinalIgnoreCase)
                             ? "stage2ProviderBookScore," + editionRankingPriority
                             : selectionScope?.StartsWith("global-", StringComparison.OrdinalIgnoreCase) == true
@@ -7203,9 +7197,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             var durationDiff = scored.DurationDiff == int.MaxValue
                                 ? "unknown"
                                 : scored.DurationDiff.ToString(CultureInfo.InvariantCulture);
-                            var yearDiff = scored.YearDiff == int.MaxValue
-                                ? "unknown"
-                                : scored.YearDiff.ToString(CultureInfo.InvariantCulture);
                             var evidenceFields = scored.TitleEvidenceFields == null
                                 ? string.Empty
                                 : string.Join(",", scored.TitleEvidenceFields.OrderBy(field => field, StringComparer.OrdinalIgnoreCase));
@@ -7225,7 +7216,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                             // Series position can break a tie between works only, after sibling editions were sorted.
                             var position = selectionScope == "winning-work-editions" ? "n/a" : scored.SeriesPositionMatch.ToString();
-                            var detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={position}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; yearDiff={yearDiff}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}";
+                            var detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={position}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; dateMatch={scored.DateMatch}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}";
                             if (traceRanks && i < traceLimit)
                             {
                                 _logger.Trace("[MATCH-RANK] {0} {1} {2} {3}/{4} edition={5} monitored={6} {7}",
@@ -7270,7 +7261,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     ["seriesPositionMatch"] = scored.SeriesPositionMatch.ToString(CultureInfo.InvariantCulture),
                                     ["readingFormatMatch"] = scored.ReadingFormatMatch.ToString(CultureInfo.InvariantCulture),
                                     ["durationDiffSeconds"] = durationDiff,
-                                    ["yearDiff"] = yearDiff,
+                                    ["dateMatch"] = scored.DateMatch.ToString(),
                                     ["publisherMatchCount"] = scored.PublisherMatchCount.ToString(CultureInfo.InvariantCulture),
                                     ["leftoverCount"] = scored.LeftoverCount.ToString(CultureInfo.InvariantCulture),
                                     ["leftovers"] = leftovers,
@@ -7355,6 +7346,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             "contradictory");
                     }
 
+                    var useGroupedSelection = mediaType == BookMediaType.Ebook
+                        ? scoredCandidates.Any(candidate => candidate.DateEvidence != null)
+                        : fileDurationSeconds.HasValue && ftsResults.Any(result => result?.DurationSeconds.HasValue == true);
                     var selectionCandidates = stagedPreferredBookIds == null
                         ? new List<ScoredCandidate>()
                         : occurrenceSelection.Works
@@ -7469,7 +7463,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         EvidenceFor(winner).Tags,
                         mediaType,
                         fileDurationSeconds,
-                        EvidenceFor(winner).Year,
                         strictness,
                         phase,
                         booksById),
@@ -7537,7 +7530,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 public bool UndistinguishedAudiobookEditionFallback { get; set; }
                 public string MatchedVia { get; set; }
                 public int DurationDiff { get; set; } = int.MaxValue;
-                public int YearDiff { get; set; } = int.MaxValue;
+                public EditionDateEvidence DateEvidence { get; set; }
+                public DateAgreement DateMatch => DateEvidence?.Agreement ?? DateAgreement.None;
                 public double Bm25Score { get; set; }
                 public IReadOnlyList<TitleOccurrenceExplanation> TitleOccurrenceExplanations { get; set; } = Array.Empty<TitleOccurrenceExplanation>();
             }
@@ -7569,7 +7563,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 EditionFtsMatch candidate,
                 IReadOnlyList<EditionTitleEvidence> evidence,
                 HashSet<string> tagTokens,
-                int? fileYear,
+                EditionDateEvidence dateEvidence,
                 int? fileDurationSeconds,
                 BookMediaType mediaType,
                 IReadOnlyList<string> leftovers,
@@ -7588,6 +7582,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 var scored = new ScoredCandidate
                 {
                     Match = candidate,
+                    DateEvidence = dateEvidence,
                     LeftoverCount = leftovers?.Count ?? 0,
                     Leftovers = leftovers ?? Array.Empty<string>(),
                     TitleEvidenceTier = evidence != null && evidence.Any(e => !e.IsNearExact) ? 1 : 0,
@@ -7636,12 +7631,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     candidate.DurationSeconds.Value > 0)
                 {
                     scored.DurationDiff = Math.Abs(candidate.DurationSeconds.Value - fileDurationSeconds.Value);
-                }
-
-                // Year signal
-                if (fileYear.HasValue && candidate.ReleaseDate.HasValue)
-                {
-                    scored.YearDiff = Math.Abs(candidate.ReleaseDate.Value.Year - fileYear.Value);
                 }
 
                 // Publisher signal (ebooks only)
@@ -8290,7 +8279,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 IDictionary<string, List<string>> evidenceTags,
                 BookMediaType mediaType,
                 int? observedDurationSeconds,
-                int? observedYear,
                 BookMatchingStrictness strictness,
                 string phase,
                 IDictionary<int, Book> booksById)
@@ -8558,55 +8546,35 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     }
                 }
 
-                if (mediaType == BookMediaType.Ebook)
+                var observedDate = selected.DateEvidence;
+                if (observedDate != null || mediaType == BookMediaType.Ebook)
                 {
-                    if (observedYear.HasValue && candidate.ReleaseDate.HasValue)
+                    var day = selected.DateMatch == DateAgreement.Day;
+                    AddSignal(observedDate != null ? provenance.SupportingSignals : provenance.NeutralSignals, new MatchSignal
                     {
-                        var yearSignal = new MatchSignal
-                        {
-                            Type = "publication_year",
-                            Scope = "edition",
-                            Source = source,
-                            Observed = observedYear.Value.ToString(CultureInfo.InvariantCulture),
-                            Expected = candidate.ReleaseDate.Value.Year.ToString(CultureInfo.InvariantCulture),
-                            Detail = observedYear.Value == candidate.ReleaseDate.Value.Year
-                                ? "Publication year corroborated this edition."
-                                : "Publication year conflicted with this edition; stronger book identity evidence won."
-                        };
-                        AddSignal(
-                            observedYear.Value == candidate.ReleaseDate.Value.Year
-                                ? provenance.SupportingSignals
-                                : provenance.ConflictingSignals,
-                            yearSignal);
-                    }
-                    else
-                    {
-                        AddSignal(provenance.NeutralSignals, new MatchSignal
-                        {
-                            Type = "publication_year",
-                            Scope = "edition",
-                            Source = source,
-                            Observed = observedYear?.ToString(CultureInfo.InvariantCulture),
-                            Expected = candidate.ReleaseDate?.Year.ToString(CultureInfo.InvariantCulture),
-                            Detail = observedYear.HasValue
-                                ? "The catalog edition has no usable publication year."
-                                : "No usable publication year was found in the matchable metadata."
-                        });
-                    }
-
-                    if (selected.PublisherMatchCount > 0)
-                    {
-                        AddSignal(provenance.SupportingSignals, new MatchSignal
-                        {
-                            Type = "publisher",
-                            Scope = "edition",
-                            Source = source,
-                            Expected = candidate.Publisher,
-                            Detail = "Publisher tokens corroborated this edition."
-                        });
-                    }
+                        Type = day ? "publication_date" : "publication_year",
+                        Scope = "edition",
+                        Source = SourceForField(observedDate?.Field),
+                        Field = observedDate?.Field,
+                        Observed = observedDate?.Value,
+                        Expected = candidate.ReleaseDate?.ToString(day ? "yyyy-MM-dd" : "yyyy", CultureInfo.InvariantCulture),
+                        Detail = day ? "The file date matched this edition's release day."
+                            : observedDate != null ? "The file year matched this edition's release year."
+                            : "No usable file date matched this edition's release year."
+                    });
                 }
 
+                if (mediaType == BookMediaType.Ebook && selected.PublisherMatchCount > 0)
+                {
+                    AddSignal(provenance.SupportingSignals, new MatchSignal
+                    {
+                        Type = "publisher",
+                        Scope = "edition",
+                        Source = source,
+                        Expected = candidate.Publisher,
+                        Detail = "Publisher tokens corroborated this edition."
+                    });
+                }
 
                 if (candidate.ReadingFormatId.HasValue)
                 {
@@ -8922,9 +8890,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             continue;
                         }
 
-                        if ((string.Equals(signal.Type, "publication_year", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(signal.Type, "provider_identifier", StringComparison.OrdinalIgnoreCase)) &&
-                            !string.IsNullOrWhiteSpace(signal.Observed))
+                        if (signal.Type == "provider_identifier" && !string.IsNullOrWhiteSpace(signal.Observed))
                         {
                             foreach (var pair in evidenceTags ?? new Dictionary<string, List<string>>())
                             {
@@ -9226,7 +9192,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 /// <summary>
                 /// Compare two scored candidates for sorting (higher = better).
-            /// Audiobooks prioritize narrator-aware sibling selection; ebooks prioritize year/publisher.
+            /// Audiobooks prioritize narrator-aware sibling selection; ebooks prioritize date/publisher.
             /// </summary>
             private int CompareScoredCandidates(ScoredCandidate a, ScoredCandidate b, BookMediaType mediaType)
             {
@@ -9290,14 +9256,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     if (cmp != 0) return cmp;
                 }
 
-                cmp = (a.YearDiff == 0).CompareTo(b.YearDiff == 0);
+                cmp = a.DateMatch.CompareTo(b.DateMatch);
                 if (cmp != 0) return cmp;
-
-                if (a.YearDiff != int.MaxValue || b.YearDiff != int.MaxValue)
-                {
-                    cmp = b.YearDiff.CompareTo(a.YearDiff);
-                    if (cmp != 0) return cmp;
-                }
 
                 cmp = b.LeftoverCount.CompareTo(a.LeftoverCount);
                 if (cmp != 0) return cmp;
@@ -9340,14 +9300,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 if (cmp != 0) return cmp;
 
 
-                cmp = (a.YearDiff == 0).CompareTo(b.YearDiff == 0);
+                cmp = a.DateMatch.CompareTo(b.DateMatch);
                 if (cmp != 0) return cmp;
-
-                if (a.YearDiff != int.MaxValue || b.YearDiff != int.MaxValue)
-                {
-                    cmp = b.YearDiff.CompareTo(a.YearDiff);
-                    if (cmp != 0) return cmp;
-                }
 
                 cmp = a.PublisherMatchCount.CompareTo(b.PublisherMatchCount);
                 if (cmp != 0) return cmp;
@@ -10194,56 +10148,68 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     seriesPositionEvidence.GetField(evidence?.FieldName)?.Disposition == SeriesPositionDisposition.Mismatch);
             }
 
-                private static readonly Regex YearRegex = new Regex(@"\b(1[0-9]{3}|20[0-9]{2})\b", RegexOptions.Compiled);
-
-            private static int? TryExtractYearFromTags(Dictionary<string, List<string>> tags)
+            // A timestamp and a calendar date both describe a day. Time zone and fractional
+            // second precision don't make a library timestamp better publication evidence.
+            private static readonly string[] CalendarDates =
             {
-                if (tags == null || tags.Count == 0)
-                {
-                    return null;
-                }
+                "yyyy-MM-dd", "yyyy/MM/dd", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK", "yyyy-MM-dd HH:mm:ss.FFFFFFFK"
+            };
 
-                int? TryExtract(IEnumerable<string> values)
-                {
-                    if (values == null)
-                    {
-                        return null;
-                    }
+            private enum DateAgreement { None, Year, Day }
 
-                    foreach (var v in values)
+            private sealed record EditionDateEvidence(string Field, string Value, DateAgreement Agreement);
+
+            private static Func<EditionFtsMatch, EditionDateEvidence> BuildEditionDateLookup(
+                IDictionary<string, List<string>> tags,
+                IReadOnlyList<EditionFtsMatch> candidates,
+                IReadOnlyDictionary<int, string> workKeys,
+                IReadOnlyList<Dictionary<string, List<string>>> groupMemberTags)
+            {
+                var days = new Dictionary<DateTime, EditionDateEvidence>();
+                var years = new Dictionary<int, EditionDateEvidence>();
+                foreach (var (field, values) in tags)
+                {
+                    if (values == null || TagExclusionPolicy.IsExcludedFromMatching(field)) continue;
+                    foreach (var value in values)
                     {
-                        if (string.IsNullOrWhiteSpace(v)) continue;
-                        foreach (Match m in YearRegex.Matches(v))
+                        var text = value?.Trim();
+                        if (text == null || text.Length < 4 || text.Length > 34 ||
+                            !int.TryParse(text.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year) ||
+                            year < 1000) continue;
+
+                        // A group substring must also exist as a whole value on a physical file.
+                        if (groupMemberTags?.Count > 1 && !groupMemberTags.Any(member =>
+                                member.TryGetValue(field, out var raw) && raw != null && raw.Contains(value))) continue;
+
+                        if (text.Length >= 10 && DateTimeOffset.TryParseExact(text, CalendarDates,
+                                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
                         {
-                            if (int.TryParse(m.Value, out var y) && y >= 1000 && y <= 2100)
-                            {
-                                return y;
-                            }
+                            // Use the calendar day as written, without converting to UTC.
+                            days.TryAdd(date.Date, new(field, value, DateAgreement.Day));
                         }
-                    }
+                        else if (text.Length != 4 && !(text.Length == 7 && text[4] == '-' &&
+                                 int.TryParse(text.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var month) &&
+                                 month is >= 1 and <= 12)) continue;
 
-                    return null;
-                }
-
-                // Preferred keys first (when present).
-                var preferredKeys = new[] { "YEAR", "DATE", "ORIGINALYEAR", "ORIGINALDATE", "ORIGINALRELEASEYEAR", "RELEASEDATE" };
-                foreach (var key in preferredKeys)
-                {
-                    if (tags.TryGetValue(key, out var vals))
-                    {
-                        var y = TryExtract(vals);
-                        if (y.HasValue) return y;
+                        if (!years.TryGetValue(year, out var existing) || (existing.Value.Trim().Length == 4 && text.Length > 4))
+                            years[year] = new(field, value, DateAgreement.Year);
                     }
                 }
 
-                // Fallback: scan all values.
-                foreach (var kv in tags)
-                {
-                    var y = TryExtract(kv.Value);
-                    if (y.HasValue) return y;
-                }
+                // A bare numeric title (1984) cannot prove its own year, including on another copy of the work.
+                string Work(EditionFtsMatch c) => GetProviderOccurrenceWorkKey(c, workKeys) ?? $"local-book-row:{c.BookId}";
+                var numericTitles = years.Values.Any(v => v.Value.Trim().Length == 4)
+                    ? candidates.Where(c => c?.EditionTitle?.Trim().Length == 4).Select(c => (Work(c), c.EditionTitle.Trim())).ToHashSet()
+                    : null;
 
-                return null;
+                return candidate =>
+                {
+                    if (candidate.ReleaseDate is not DateTime release) return null;
+                    if (days.TryGetValue(release.Date, out var day)) return day;
+                    if (!years.TryGetValue(release.Year, out var year)) return null;
+                    var text = year.Value.Trim();
+                    return text.Length == 4 && numericTitles?.Contains((Work(candidate), text)) == true ? null : year;
+                };
             }
 
                 private static int? ResolveGroupedMatchDurationSeconds(
@@ -11201,6 +11167,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             Func<EditionFtsMatch, OwnerResidualEvidence> evidenceFor,
             IDictionary<int, Book> booksById,
             IReadOnlyDictionary<int, string> workKeys,
+            Func<EditionFtsMatch, EditionDateEvidence> dateFor,
             Func<EditionFtsMatch, string> corroboratedBaseTitle,
             Func<int, List<Book>> authorCatalogLoader,
             int? fileDurationSeconds,
@@ -11730,9 +11697,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 if (mediaType == BookMediaType.Ebook)
                 {
-                    work.YearExact = work.Candidates.Any(candidate =>
-                        candidate.ReleaseDate.HasValue &&
-                        candidate.ReleaseDate.Value.Year == evidenceFor(candidate).Year);
+                    work.YearExact = work.Candidates.Any(candidate => dateFor(candidate) != null);
                 }
 
                 RecordTrace(
@@ -11875,7 +11840,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public List<GroupPhysicalField> GroupFields { get; set; }
             public HashSet<string> Tokens { get; set; }
             public HashSet<string> ContainmentTokens { get; set; }
-            public int? Year { get; set; }
             public bool DurationComparable { get; set; }
         }
 

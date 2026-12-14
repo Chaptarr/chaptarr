@@ -4397,7 +4397,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             var logger = LogManager.GetCurrentClassLogger();
             var containment = new ContainmentValidator(new TagNormalizer(), logger);
 
-            // Same narrator match; year should pick the closer ReleaseDate.
+            // Same narrator match. Only an exact release year breaks the tie.
             var fts = new StubEditionFtsRepository(new List<EditionFtsMatch>
             {
                 new EditionFtsMatch
