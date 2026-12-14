@@ -819,9 +819,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                 }
 
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // A stored spelling alone cannot authorize backfilling another persona's catalog.
                 foreach (var name in new[] { author.Name, author.NameLastFirst }
-                             .Concat(author.Aliases ?? Enumerable.Empty<string>())
-                             .Concat(author.Pseudonyms ?? Enumerable.Empty<string>()))
+                             // .Concat(author.Pseudonyms ?? Enumerable.Empty<string>())
+                             .Concat(author.Aliases ?? Enumerable.Empty<string>()))
                 {
                     if (!string.IsNullOrWhiteSpace(name) && seen.Add(name.Trim()))
                     {

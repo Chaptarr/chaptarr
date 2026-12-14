@@ -156,8 +156,10 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             });
         }
 
-        [Test]
-        public async Task known_author_missing_media_catalog_should_backfill_by_stored_provider_id_without_v5_rediscovery()
+        [TestCase("Frank Herbert", true, true)]
+        [TestCase("Other Writer", false, false)]
+        [TestCase("Other Writer", true, false)]
+        public async Task backfill_by_provider_id_requires_the_local_authors_own_credit(string credit, bool usePathFallback, bool backfill)
         {
             var worker = (DiscoveryWorker)FormatterServices.GetUninitializedObject(typeof(DiscoveryWorker));
             var method = typeof(DiscoveryWorker).GetMethod("TryResolveAuthorUnitCandidateAsync", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -168,6 +170,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Id = 10,
                 Name = "Frank Herbert",
                 NameLastFirst = "Herbert, Frank",
+                Pseudonyms = new List<string> { "Other Writer" },
                 HardcoverAuthorId = "hc:author-10"
             };
             var matching = new RecordingFileMatchingService
@@ -232,7 +235,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
             {
                 ["TITLE"] = new List<string> { "Dune Messiah" },
-                ["ODD_FIELD"] = new List<string> { "Frank Herbert" },
+                ["ODD_FIELD"] = new List<string> { credit },
                 ["COMMENT"] = new List<string> { "For readers of Stephen King" }
             };
             var task = (Task<bool>)method.Invoke(worker, new object[]
@@ -245,14 +248,26 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 "/library/Frank Herbert",
                 null,
                 "/library",
-                true,
+                usePathFallback,
                 false,
                 true
             });
 
-            Assert.That(await task, Is.True);
-            Assert.That(v5.Calls, Is.Empty, "known author identity must use its stored provider ID");
-            Assert.That(addCalled, Is.True);
+            Assert.That(await task, Is.EqualTo(backfill));
+            Assert.That(addCalled, Is.EqualTo(backfill));
+            if (backfill)
+            {
+                Assert.That(v5.Calls, Is.Empty);
+                return;
+            }
+
+            Assert.That(v5.Calls, Has.Count.EqualTo(usePathFallback ? 2 : 1));
+            Assert.That(v5.Calls[0].ContainsKey("AUTHOR"), Is.False);
+            Assert.That(v5.Calls.All(call => call["ODD_FIELD"].SequenceEqual(new[] { credit })), Is.True);
+            if (usePathFallback)
+            {
+                Assert.That(v5.Calls[1]["AUTHOR"], Is.EquivalentTo(new[] { author.Name }));
+            }
         }
 
         [Test]

@@ -117,7 +117,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
         [TestCase(false)]
         [TestCase(true)]
-        public void only_explicit_pseudonym_should_supply_an_alternate_persona(bool sortName)
+        public void neither_sort_name_nor_pseudonym_should_claim_another_personas_folder(bool sortName)
         {
             var root = @"C:\books".AsOsAgnostic();
             var alternate = Path.Combine(root, "Richard Bachman");
@@ -134,8 +134,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 author.Pseudonyms.Add("Richard Bachman");
             }
 
-            Assert.That(service.FindAuthorFolders(root, author).Select(match => match.Path),
-                Is.EqualTo(sortName ? Array.Empty<string>() : new[] { alternate }));
+            Assert.That(service.FindAuthorFolders(root, author), Is.Empty);
+            Assert.That(service.FindAuthorFolders(root, new Author { Name = "Richard Bachman" }).Single().Path, Is.EqualTo(alternate));
         }
     }
 }

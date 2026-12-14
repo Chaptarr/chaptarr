@@ -5801,14 +5801,15 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     names.Add(author.Name);
                                 }
 
-                                names.AddRange(author.Pseudonyms ?? new List<string>());
+                                // Stored spellings can belong to a different credited persona.
+                                // names.AddRange(author.Pseudonyms ?? new List<string>());
                             }
                         }
                         catch (Exception ex)
                         {
                             _logger.Debug(
                                 ex,
-                                "[HOLY-GRAIL][{0}] Could not load pseudonyms for recalled author {1}; using the recalled canonical name",
+                                "[HOLY-GRAIL][{0}] Could not load author {1}, using the name from book recall",
                                 phase,
                                 recalledBook.AuthorId);
                         }
@@ -5859,12 +5860,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         var authors = _authorService?.GetAllAuthors() ?? new List<Author>();
                         foreach (var author in authors)
                         {
-                            if (author == null || author.Id <= 0)
+                            if (author == null || author.Id <= 0 || string.IsNullOrWhiteSpace(author.Name))
                             {
                                 continue;
                             }
 
-                            var names = NormalizeIdentityNames((author.Pseudonyms ?? new List<string>()).Prepend(author.Name));
+                            // Only the credited persona may open its catalog and spend a name in the query.
+                            // var names = NormalizeIdentityNames((author.Pseudonyms ?? new List<string>()).Prepend(author.Name));
+                            var names = new[] { author.Name.Trim() };
                             var evidence = EvaluateEmbeddedAuthorNames(names);
                             if (evidence.ProvenName == null && !evidence.HasPossibleSpan)
                             {
@@ -13074,7 +13077,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     identityNames.Add(book.Author.Name);
                 }
 
-                identityNames.AddRange(book.Author?.Pseudonyms ?? new List<string>());
+                // Even an exact edition identifier needs the credited persona's own name.
+                // identityNames.AddRange(book.Author?.Pseudonyms ?? new List<string>());
                 provenAuthorName = identityNames
                     .Where(name => !string.IsNullOrWhiteSpace(name))
                     .Select(name => name.Trim())

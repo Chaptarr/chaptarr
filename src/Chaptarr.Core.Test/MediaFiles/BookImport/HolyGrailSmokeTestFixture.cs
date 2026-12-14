@@ -1715,7 +1715,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             {
                 new Author { Id = 1, Name = "Steve Smith" },
                 new Author { Id = 2, Name = "Original Writer", Pseudonyms = new List<string> { "Alias Person" } },
-                new Author { Id = 3, Name = "Jim Dale" }
+                new Author { Id = 3, Name = "Jim Dale" },
+                new Author { Id = 4, Name = "Alias Person" }
             };
             var repository = new RecordingStagedEditionFtsRepository(Array.Empty<BookFtsMatch>(), Array.Empty<EditionFtsMatch>());
             var logger = LogManager.GetCurrentClassLogger();
@@ -1739,7 +1740,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             await matcher.MatchFilesToLibraryAsync(new[] { file }, null, context);
             Assert.That(repository.ScopedRecalls, Has.Count.EqualTo(1));
             Assert.That(repository.ScopedRecalls[0].Limit, Is.EqualTo(20));
-            Assert.That(repository.ScopedRecalls[0].AuthorIds, Is.EqualTo(new[] { 2, 3 }));
+            Assert.That(repository.ScopedRecalls[0].AuthorIds, Is.EqualTo(new[] { 3, 4 }));
             Assert.That(repository.RecallCalls, Is.EqualTo(1));
 
             await matcher.MatchFilesToLibraryAsync(new[] { file }, 1, context);
@@ -1749,7 +1750,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             await matcher.MatchFilesToLibraryAsync(new[] { file }, null, MatchingContextPresets.ForScanLocal(false));
             Assert.That(repository.RecallCalls, Is.EqualTo(3));
             Assert.That(repository.ScopedRecalls, Has.Count.EqualTo(2), "Every untrusted embedded request uses the production scope.");
-            Assert.That(repository.ScopedRecalls[1].AuthorIds, Is.EqualTo(new[] { 2, 3 }));
+            Assert.That(repository.ScopedRecalls[1].AuthorIds, Is.EqualTo(new[] { 3, 4 }));
         }
 
         [TestCase(true)]
@@ -1831,7 +1832,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         HardcoverBookId = "hc:644",
                         MediaType = BookMediaType.Audiobook
                     },
-                    new Author { Id = authorId, Name = "George R.R. Martin" },
+                    // A deliberately incorrect stored spelling must not consume a narrator credit.
+                    new Author { Id = authorId, Name = "George R.R. Martin", Pseudonyms = new List<string> { "Roy Dotrice" } },
                     scope);
             }
 
@@ -1839,6 +1841,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(scoped.Match?.EditionId, Is.EqualTo(editionId));
             Assert.That(scoped.Repository.GatedBooks, Has.Count.EqualTo(1));
             Assert.That(scoped.Repository.RankCalls, Is.EqualTo(1));
+            var narrator = scoped.Repository.ResidualQueries.Single(query => query.Key == "COMPOSER[0]");
+            Assert.That(narrator.ResidualValue, Is.EqualTo("Roy Dotrice"));
+            Assert.That(narrator.Terms, Is.EqualTo(new[] { "roy", "dotrice" }));
 
             var unscoped = Run(null);
             Assert.That(unscoped.Match, Is.Null);
@@ -1846,20 +1851,21 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(unscoped.Repository.RankCalls, Is.Zero);
         }
 
-        [Test]
-        public void staged_author_gate_should_prove_and_consume_real_pseudonyms_only()
+        [TestCase("Jack Sharp")]
+        [TestCase("gr:6540057")]
+        public void stored_pseudonyms_and_provider_ids_must_not_prove_an_author_name(string credit)
         {
             const int authorId = 901;
             const int bookId = 902;
             const int editionId = 903;
             const string title = "The Martian";
             var run = RunStagedAuthorGateScenario(
-                "pseudonym-proof",
+                "stored-alias",
                 new Dictionary<string, List<string>>
                 {
                     ["TITLE"] = new() { title },
                     ["ALBUM"] = new() { title },
-                    ["ARTIST"] = new() { "Jack Sharp" }
+                    ["ARTIST"] = new() { credit }
                 },
                 new BookFtsMatch
                 {
@@ -1898,70 +1904,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 },
                 restrictToAuthorId: null);
 
-            Assert.That(run.Match?.EditionId, Is.EqualTo(editionId));
-            Assert.That(run.Repository.GatedBooks, Has.Count.EqualTo(1));
-            Assert.That(
-                run.Repository.ResidualQueries.SelectMany(query => query.Terms),
-                Has.None.Matches<string>(term =>
-                    string.Equals(term, "jack", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(term, "sharp", StringComparison.OrdinalIgnoreCase)));
-        }
-
-        [Test]
-        public void staged_author_gate_should_not_treat_provider_id_aliases_as_author_names()
-        {
-            const int authorId = 901;
-            const int bookId = 902;
-            const string title = "The Martian";
-            var run = RunStagedAuthorGateScenario(
-                "provider-alias-is-not-a-name",
-                new Dictionary<string, List<string>>
-                {
-                    ["TITLE"] = new() { title },
-                    ["ALBUM"] = new() { title },
-                    ["ARTIST"] = new() { "gr:6540057" }
-                },
-                new BookFtsMatch
-                {
-                    BookId = bookId,
-                    AuthorId = authorId,
-                    AuthorName = "Andy Weir",
-                    BookTitle = title,
-                    MatchScore = 10
-                },
-                new EditionFtsMatch
-                {
-                    EditionId = 903,
-                    BookId = bookId,
-                    AuthorId = authorId,
-                    AuthorName = "Andy Weir",
-                    BookTitle = title,
-                    EditionTitle = title,
-                    MatchingTitle = title,
-                    ReadingFormatId = 2,
-                    DurationSeconds = 36000
-                },
-                new Book
-                {
-                    Id = bookId,
-                    AuthorId = authorId,
-                    Title = title,
-                    HardcoverBookId = "hc:the-martian",
-                    MediaType = BookMediaType.Audiobook
-                },
-                new Author
-                {
-                    Id = authorId,
-                    Name = "Andy Weir",
-                    Pseudonyms = new List<string> { "Jack Sharp" },
-                    Aliases = new List<string> { "gr:6540057", "hc:16706" }
-                },
-                restrictToAuthorId: null);
-
             Assert.That(run.Match, Is.Null);
+            Assert.That(run.Repository.ScopedRecalls.Single().AuthorIds, Is.Empty);
             Assert.That(run.Repository.GatedBooks, Is.Empty);
             Assert.That(run.Repository.RankCalls, Is.Zero);
         }
+
         [Test]
         public void staged_fields_should_not_let_wizarding_world_beat_sorcerers_stone()
         {
@@ -3134,17 +3082,18 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(match.Provenance.Route, Does.Contain("filename_identifier"));
         }
 
-        [Test]
-        public void provider_identifier_must_not_bypass_author_and_title_proof()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void provider_identifier_must_not_bypass_author_and_title_proof(bool sameTitle)
         {
             var logger = LogManager.GetCurrentClassLogger();
-            var wrongAuthor = new Author { Id = 101, Name = "May Dawson" };
+            var wrongAuthor = new Author { Id = 101, Name = "May Dawson", Pseudonyms = new List<string> { "C.R. Jane" } };
             var wrongBook = new Book
             {
                 Id = 1001,
                 AuthorId = wrongAuthor.Id,
                 Author = wrongAuthor,
-                Title = "Resurrection",
+                Title = sameTitle ? "Pucking Wrong Date" : "Resurrection",
                 MediaType = BookMediaType.Audiobook
             };
             var wrongIdentifierEdition = new Edition
