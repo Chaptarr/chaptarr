@@ -12,6 +12,7 @@ using NzbDrone.Core.Configuration;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.BookImport;
 using NzbDrone.Core.MediaFiles.BookImport.Services;
+using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.MetadataSource.BookInfo;
 using NzbDrone.Core.RootFolders;
 
@@ -224,26 +225,26 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     {
                         EditionId = 1001,
                         BookId = 500,
-                        EditionTitle = "The Serkis Recording",
-                        BookTitle = "The Serkis Recording",
+                        EditionTitle = "The Hobbit",
+                        BookTitle = "The Hobbit",
                         AuthorId = 50,
                         AuthorName = "J.R.R. Tolkien",
                         NarratorNames = "Andy Serkis",
                         ReadingFormatId = 2,
-                        DurationSeconds = 3600,
+                        DurationSeconds = 37500,
                         MatchScore = 12
                     },
                     new EditionFtsMatch
                     {
                         EditionId = 1002,
                         BookId = 500,
-                        EditionTitle = "The Hobbit",
+                        EditionTitle = "There and Back Again",
                         BookTitle = "The Hobbit",
                         AuthorId = 50,
                         AuthorName = "J.R.R. Tolkien",
                         NarratorNames = "Rob Inglis",
                         ReadingFormatId = 2,
-                        DurationSeconds = 3600,
+                        DurationSeconds = 39966,
                         MatchScore = 11
                     }
                 };
@@ -505,17 +506,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 mediaInfoExtractor: null,
                 logger: logger);
 
-            var file = new DiscoveredFileWithMetadata
-            {
-                Path = "/audiobooks/J.R.R. Tolkien/The Hobbit/The Hobbit.m4b",
-                DurationSeconds = 3600,
-                AllTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
-                {
-                    { "TITLE", new List<string> { "The Hobbit" } },
-                    { "AUTHOR", new List<string> { "J.R.R. Tolkien" } },
-                    { "NARRATOR", new List<string> { "Andy Serkis" } }
-                }
-            };
+            var file = HobbitFile("/audiobooks/J.R.R. Tolkien/The Hobbit/The Hobbit.m4b");
 
             var result = await svc.MatchFilesToLibraryAsync(new[] { file }, null, new MatchingContext
             {
@@ -532,59 +523,116 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         }
 
         [Test]
-        public async Task local_narrator_contradiction_should_also_block_the_v5_path_retry()
+        public void local_narrator_contradiction_should_also_block_the_v5_path_retry()
         {
-            var logger = LogManager.GetCurrentClassLogger();
-            var containment = new ContainmentValidator(new TagNormalizer(), logger);
-            var fts = new NarratorConflictEditionFtsRepository();
-            var v5 = new RecordingV5MatchingService();
-            var svc = new FileMatchingService(
-                matchingLogger: new NullMatchingUploadLogger(),
-                v5MatchingService: v5,
-                containmentValidator: containment,
-                pendingAuthorImportService: null,
-                commandQueue: null,
-                authorFolderMatchingService: null,
-                rootFolderService: null,
-                configService: ConfigServiceTestProxy.Create(strictness: BookMatchingStrictness.Balanced, usePathAsTagsFallback: true),
-                authorService: new StubAuthorService(new Author { Id = 50, Name = "J.R.R. Tolkien", Path = "/audiobooks/J.R.R. Tolkien" }),
-                eventAggregator: null,
-                authorLibraryService: null,
-                editionFtsRepository: fts,
-                bookService: null,
-                editionService: null,
-                editionRepository: null,
-                mediaInfoExtractor: null,
-                logger: logger);
-
-            var file = new DiscoveredFileWithMetadata
+            var postgres = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CHAPTARR_TEST_POSTGRES_CONNECTION_STRING")) ||
+                string.Equals(Environment.GetEnvironmentVariable("CHAPTARR_REQUIRE_POSTGRES"), "true", StringComparison.OrdinalIgnoreCase);
+            foreach (var usePostgres in postgres ? new[] { false, true } : new[] { false })
             {
-                Path = "/audiobooks/J.R.R. Tolkien/The Hobbit/The Hobbit.m4b",
-                DurationSeconds = 3600,
-                AllTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                DualDatabaseFixture.Run(usePostgres, database =>
                 {
-                    ["TITLE"] = new List<string> { "The Hobbit" },
-                    ["AUTHOR"] = new List<string> { "J.R.R. Tolkien" },
-                    ["NARRATOR"] = new List<string> { "Andy Serkis" }
-                }
-            };
+                    var logger = LogManager.GetCurrentClassLogger();
+                    var events = InterfaceProxy.Proxy<IEventAggregator>((_, _) => null);
+                    var author = new AuthorRepository(database, events, logger).Insert(new Author
+                    {
+                        Name = "J. R. R. Tolkien", CleanName = "J R R Tolkien", SortName = "Tolkien, J. R. R.",
+                        TitleSlug = "j-r-r-tolkien", Path = "/audiobooks/J. R. R. Tolkien", Added = DateTime.UtcNow
+                    });
+                    var book = new BookRepository(database, events).Insert(new Book
+                    {
+                        AuthorId = author.Id, Title = "The Hobbit", CleanTitle = "the hobbit", TitleSlug = "the-hobbit",
+                        BaseBookId = "hc:123", AnyEditionOk = true, Added = DateTime.UtcNow, MediaType = BookMediaType.Audiobook
+                    });
+                    var editions = new EditionRepository(database, events);
+                    var serkis = editions.Insert(new Edition
+                    {
+                        BookId = book.Id, Title = "The Hobbit", MatchingTitle = "the hobbit", ForeignEditionId = "hc:1231",
+                        NarratorNames = new() { "Andy Serkis" }, DurationSeconds = 37500, ReadingFormatId = 2, Language = "eng", Monitored = true
+                    });
+                    book.Editions = new List<Edition> { serkis };
+                    var fts = new EditionFtsRepository(database, logger);
+                    var v5 = new RecordingV5MatchingService();
+                    var books = InterfaceProxy.Proxy<IBookService>((method, _) => method.Name == nameof(IBookService.GetBook) ?
+                        book : new List<Book> { book });
+                    var svc = new FileMatchingService(new NullMatchingUploadLogger(), v5, new ContainmentValidator(new TagNormalizer(), logger),
+                        null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: true), new StubAuthorService(author),
+                        null, null, fts, books, null, null, null, logger);
+                    var file = HobbitFile(author.Path + "/The Hobbit.m4b");
+                    var trace = new List<MatchingTraceEvent>();
+                    var context = new MatchingContext
+                    {
+                        AllowUnscopedFallback = true,
+                        PerFileMatching = true,
+                        TraceSink = InterfaceProxy.Proxy<IMatchingTraceSink>((_, args) =>
+                        {
+                            trace.Add((MatchingTraceEvent)args[0]);
+                            return null;
+                        })
+                    };
 
-            var result = await svc.MatchFilesToLibraryAsync(new[] { file }, null, new MatchingContext
-            {
-                AllowV5Identification = true,
-                AllowAuthorImport = false,
-                DeferUnmatchedToAuthorReady = false,
-                AllowUnscopedFallback = false,
-                PerFileMatching = true
-            });
+                    fts.RebuildIndex();
+                    var control = svc.MatchFilesToLibraryAsync(new[] { file }, author.Id, context).GetAwaiter().GetResult();
+                    Assert.That(trace.Any(item => item.EditionId == serkis.Id), Is.True, "The single-edition control must evaluate the Serkis row.");
+                    Assert.That(control.HasContradictoryEmbeddedEvidence, Is.False, "A catalog with only Serkis cannot prove Inglis is another narrator for this work.");
 
-            Assert.That(result.MatchedFiles, Is.Empty);
-            Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(1));
-            Assert.That(fts.CallCount, Is.EqualTo(1));
-            Assert.That(v5.Requests, Has.Count.EqualTo(1), "The embedded V5 attempt may run, but local contradiction must suppress its path retry.");
-            Assert.That(v5.Requests[0].ContainsKey("ALBUM"), Is.False, "No path-derived book-folder value may be sent.");
-            Assert.That(v5.FilePaths[0], Is.Null, "A suppressed path fallback must also suppress the basename hint sent to V5.");
+                    book.Editions.Add(editions.Insert(new Edition
+                    {
+                        BookId = book.Id, Title = "There and Back Again", MatchingTitle = "there and back again", ForeignEditionId = "hc:1232",
+                        NarratorNames = new() { "Rob Inglis" }, DurationSeconds = 39966, ReadingFormatId = 2, Language = "eng"
+                    }));
+                    fts.RebuildIndex();
+                    trace.Clear();
+                    context.AllowV5Identification = true;
+                    var result = svc.MatchFilesToLibraryAsync(new[] { file }, author.Id, context).GetAwaiter().GetResult();
+                    var conflicts = trace.Count(item => item.EditionId == serkis.Id && item.Reason == "NARRATOR_CONFLICT");
+
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(result.MatchedFiles, Is.Empty);
+                        Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(1));
+                        Assert.That(result.HasContradictoryEmbeddedEvidence, Is.True);
+                        Assert.That(conflicts, Is.GreaterThan(0));
+                        Assert.That(trace.Any(item => item.EventType == "fts_author_scope"), Is.True, "The miss must reach the unscoped embedded retry.");
+                        Assert.That(v5.Requests, Is.EqualTo(new[] { file.AllTags }), "V5 should get exactly the original tags in one request.");
+                        Assert.That(v5.FilePaths, Is.EqualTo(new string[] { null }), "A suppressed path fallback also suppresses the basename hint sent to V5.");
+                    });
+
+                    v5.Requests.Clear();
+                    v5.FilePaths.Clear();
+                    var first = HobbitFile(author.Path + "/Session/01.mp3");
+                    var second = new DiscoveredFileWithMetadata
+                    {
+                        Path = author.Path + "/Session/02.mp3",
+                        AllTags = new() { ["ARTIST"] = new() { author.Name } }
+                    };
+                    var group = svc.MatchFilesToLibraryAsync(new[] { first, second }, author.Id, context).GetAwaiter().GetResult();
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(group.UnmatchedFiles, Has.Length.EqualTo(2));
+                        Assert.That(group.HasContradictoryEmbeddedEvidence, Is.True);
+                        Assert.That(v5.Requests, Has.Count.EqualTo(1));
+                        Assert.That(v5.Requests.All(request => !request.ContainsKey("COMPOSER")), Is.True, "The chapter-only narrator value is absent from the shared query.");
+                        Assert.That(v5.FilePaths, Is.EqualTo(new string[] { null }), "The shared query must retain the blocked path decision from its member.");
+                    });
+                    TestContext.Progress.WriteLine($"Hobbit V5 guard ({database.DatabaseType}): Serkis-only control selected {control.MatchedFiles.FirstOrDefault()?.EditionId.ToString() ?? "none"}; positive conflicts {conflicts}; single and grouped path hints excluded.");
+                });
+            }
         }
+
+        private static DiscoveredFileWithMetadata HobbitFile(string path) => new()
+        {
+            Path = path,
+            DurationSeconds = 39966,
+            AllTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["TITLE"] = new() { "The Hobbit" },
+                ["ALBUM"] = new() { "The Hobbit" },
+                ["ARTIST"] = new() { "J. R. R. Tolkien" },
+                ["ALBUMARTIST"] = new() { "J. R. R. Tolkien" },
+                ["COMPOSER"] = new() { "Rob Inglis" },
+                ["GROUPING"] = new() { "The Lord of the Rings #0.5" }
+            }
+        };
 
         private sealed class SameAuthorDuplicateTitleEditionFtsRepository : StagedEditionFtsStub
         {

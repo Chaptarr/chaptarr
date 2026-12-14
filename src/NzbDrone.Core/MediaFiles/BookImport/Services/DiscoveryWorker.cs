@@ -555,7 +555,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
 
                 // Existing-library matching is authoritative whenever the local catalog can explain
                 // the file. Discovery only needs V5 when local evidence cannot identify a book.
-                if (await MatchesExistingLibraryAsync(candidate, tags, unitFiles).ConfigureAwait(false))
+                var local = await MatchExistingLibraryAsync(candidate, tags, unitFiles).ConfigureAwait(false);
+                if (local.Matched)
                 {
                     return true;
                 }
@@ -585,19 +586,19 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                     authorFolder,
                     commandId,
                     rootPath,
-                    usePathAsTagsFallback,
+                    usePathAsTagsFallback && !local.ContradictoryEmbeddedEvidence,
                     discoveredAudiobookFiles,
                     discoveredEbookFiles);
             }
 
-            private async Task<bool> MatchesExistingLibraryAsync(
+            private async Task<(bool Matched, bool ContradictoryEmbeddedEvidence)> MatchExistingLibraryAsync(
                 IngestQueueItem candidate,
                 Dictionary<string, List<string>> tags,
                 IReadOnlyList<DiscoveredFileWithMetadata> unitFiles)
             {
                 if (candidate == null || string.IsNullOrWhiteSpace(candidate.Path) || _fileMatchingService == null)
                 {
-                    return false;
+                    return default;
                 }
 
                 try
@@ -626,10 +627,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                         .ConfigureAwait(false);
 
                     var matches = result?.MatchedFiles ?? Array.Empty<FileMatch>();
+                    var contradictoryEmbeddedEvidence = result?.HasContradictoryEmbeddedEvidence == true;
                     var match = matches.FirstOrDefault();
                     if (match == null || matches.Length != discovered.Length)
                     {
-                        return false;
+                        return (false, contradictoryEmbeddedEvidence);
                     }
 
                     if (discovered.Length > 1)
@@ -642,7 +644,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                             _logger.Debug(
                                 "[DISCOVERY] Local matches for unit '{0}' did not prove the same author+title in consistent fields; trying another unit",
                                 candidate.Path);
-                            return false;
+                            return (false, contradictoryEmbeddedEvidence);
                         }
                     }
 
@@ -652,14 +654,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                         match.BookTitle,
                         match.AuthorName,
                         match.EditionId);
-                    return true;
+                    return (true, contradictoryEmbeddedEvidence);
                 }
                 catch (Exception ex)
                 {
                     // A local matcher failure must not prevent server discovery. Drain will also retry
                     // local matching before it assigns a terminal outcome.
                     _logger.Debug(ex, "[DISCOVERY] Local-first match failed for '{0}'; continuing to V5", candidate.Path);
-                    return false;
+                    return default;
                 }
             }
 

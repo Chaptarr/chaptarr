@@ -91,7 +91,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public Dictionary<int, Book> BooksById { get; set; }
             public bool PathFallbackUsed { get; set; }
             public string PathFallbackSuppressedReason { get; set; }
+            public bool HasContradictoryEmbeddedEvidence { get; set; }
         }
+
+        private static bool AllowsV5PathEvidence(bool enabled, bool contradictoryEmbeddedEvidence) =>
+            enabled && !contradictoryEmbeddedEvidence;
 
         private enum EmbeddedEvidenceDisposition
         {
@@ -107,6 +111,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public Dictionary<string, List<string>> ProofTags { get; set; }
             public bool PathFallbackUsed { get; set; }
             public string PathFallbackSuppressedReason { get; set; }
+            public bool HasContradictoryEmbeddedEvidence { get; set; }
             public bool MatchedPinnedFirstCrack { get; set; }
             public string MatchedNarrator { get; set; }
             public string PinnedTargetResult { get; set; }
@@ -842,7 +847,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                             }
 
-                        MatchDecision TryMatchOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags, Dictionary<string, List<string>> v5Tags, bool recover = true)
+                        MatchDecision TryMatchOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags, Dictionary<string, List<string>> v5Tags,
+                            bool recover = true, bool memberContradiction = false)
                         {
                             string pinnedFailure = null;
                             // If this import was grabbed for a specific book with a pinned edition (ManualAdd / AnyEditionOk=false),
@@ -908,6 +914,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 match = holyGrailEvaluation?.Match;
                             }
 
+                            var contradictoryEmbeddedEvidence = memberContradiction || holyGrailEvaluation?.HasContradictoryEmbeddedEvidence == true;
                             var triedUnscopedFallback = false;
                             if (match == null && allowUnscopedFallback)
                             {
@@ -925,8 +932,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     }, mediaType, restrictToAuthorId: null, disablePathFallback: isRestrictedAuthorRootFolder || disablePathFallback, inferAuthorFromPathDuringPathFallback: false, unscoped: true, hardAllowedBookIds: hardAllowedBookIds, useSharedGroupText: useSharedGroupText),
                                     rejections);
                                 match = holyGrailEvaluation?.Match;
+                                contradictoryEmbeddedEvidence |= holyGrailEvaluation?.HasContradictoryEmbeddedEvidence == true;
                             }
 
+                            result.HasContradictoryEmbeddedEvidence |= contradictoryEmbeddedEvidence;
                             AuthorSuggestion potentialAuthor = null;
                             string unmatchedReason = null;
                             var matchedViaV5Recovery = false;
@@ -948,7 +957,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     v5Tags,
                                     mediaType,
                                     allowAuthorImport,
-                                    usePathAsTagsFallback,
+                                    AllowsV5PathEvidence(usePathAsTagsFallback, contradictoryEmbeddedEvidence),
                                     v5QuestionsWithoutSuggestion,
                                     hardAllowedBookIds);
                                 if (recovery.match != null)
@@ -981,6 +990,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 BooksById = holyGrailEvaluation?.BooksById,
                                 PathFallbackUsed = holyGrailEvaluation?.PathFallbackUsed ?? false,
                                 PathFallbackSuppressedReason = holyGrailEvaluation?.PathFallbackSuppressedReason,
+                                HasContradictoryEmbeddedEvidence = contradictoryEmbeddedEvidence,
                                 MatchedPinnedFirstCrack = false,
                                 PinnedTargetResult = pinnedFirstCrack != null ? "failed" : null,
                                 PinnedTargetFailure = pinnedFirstCrack != null ? pinnedFailure : null,
@@ -1088,7 +1098,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags, recover: false);
                             if (decision.Match == null && allowV5Identification)
                             {
-                                decision = TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags);
+                                var memberContradiction = decision.HasContradictoryEmbeddedEvidence || unit.Files.Any(file =>
+                                    probeCache.TryGetValue(file.Path, out var probe) && probe.HasContradictoryEmbeddedEvidence);
+                                decision = TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags, memberContradiction: memberContradiction);
                             }
 
                             foreach (var file in unit.Files)
@@ -1354,10 +1366,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 // This aligns with "match first, group after" behavior and prevents flat-folder collapse.
                 if (perFileMatching && files.Count > 1)
                 {
-                    (FileMatch match, List<CandidateRejection> rejections) TryMatchUnscopedOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags)
+                    (FileMatch match, List<CandidateRejection> rejections, bool contradictoryEmbeddedEvidence) TryMatchUnscopedOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags)
                     {
                         var rejections = new List<CandidateRejection>();
-                        var match = RunWithRejectionCapture(
+                        var evaluation = RunWithRejectionCapture(
                             "unrestricted",
                             () => EvaluateHolyGrailMatchFileInternal(new DiscoveredFileWithMetadata
                             {
@@ -1366,10 +1378,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 Modified = f.Modified,
                                 AllTags = tags,
                                 DurationSeconds = f.DurationSeconds
-                            }, mediaType, null, disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds)?.Match,
+                            }, mediaType, null, disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds),
                             rejections);
 
-                        return (match, match != null ? null : NullIfEmpty(rejections));
+                        var contradictoryEmbeddedEvidence = evaluation?.HasContradictoryEmbeddedEvidence == true;
+                        result.HasContradictoryEmbeddedEvidence |= contradictoryEmbeddedEvidence;
+                        return (evaluation?.Match, evaluation?.Match != null ? null : NullIfEmpty(rejections), contradictoryEmbeddedEvidence);
                     }
 
                     Dictionary<string, List<string>> GetTagsForUnscopedMatch(DiscoveredFileWithMetadata f)
@@ -1383,14 +1397,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                     }
 
-                    var probeCache = new Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections)>(PathEqualityComparer.Instance);
+                    var probeCache = new Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections, bool ContradictoryEmbeddedEvidence)>(PathEqualityComparer.Instance);
                     FileMatch ProbeForGrouping(DiscoveredFileWithMetadata file)
                     {
                         if (!probeCache.TryGetValue(file.Path, out var cached))
                         {
                             var tags = GetTagsForUnscopedMatch(file);
                             var decision = TryMatchUnscopedOne(file, tags);
-                            cached = (tags, decision.match, decision.rejections);
+                            cached = (tags, decision.match, decision.rejections, decision.contradictoryEmbeddedEvidence);
                             probeCache[file.Path] = cached;
                         }
 
@@ -1433,7 +1447,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         isDirectChildOfRootFolder = false;
                     }
 
-                    void MatchPerFile(IEnumerable<DiscoveredFileWithMetadata> subset, Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections)> cachedMatches = null)
+                    void MatchPerFile(IEnumerable<DiscoveredFileWithMetadata> subset, Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections, bool ContradictoryEmbeddedEvidence)> cachedMatches = null)
                     {
                         foreach (var file in subset)
                         {
@@ -1447,12 +1461,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             Dictionary<string, List<string>> tags;
                             FileMatch m;
                             List<CandidateRejection> rejections;
+                            bool contradictoryEmbeddedEvidence;
 
                             if ((cachedMatches ?? probeCache).TryGetValue(file.Path, out var cached))
                             {
                                 tags = cached.Tags ?? GetTagsForUnscopedMatch(file);
                                 m = cached.Match;
                                 rejections = cached.Rejections;
+                                contradictoryEmbeddedEvidence = cached.ContradictoryEmbeddedEvidence;
                             }
                             else
                             {
@@ -1460,6 +1476,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 var res = TryMatchUnscopedOne(file, tags);
                                 m = res.match;
                                 rejections = res.rejections;
+                                contradictoryEmbeddedEvidence = res.contradictoryEmbeddedEvidence;
                             }
 
                             if (m != null)
@@ -1489,9 +1506,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                             tags,
                                             mediaType,
                                             file.Path,
-                                            usePathAsTagsFallback &&
-                                            !disablePathFallback &&
-                                            !HasContradictoryFallbackDisposition(rejections),
+                                            AllowsV5PathEvidence(usePathAsTagsFallback && !disablePathFallback &&
+                                                !HasContradictoryFallbackDisposition(rejections), contradictoryEmbeddedEvidence),
                                             v5QuestionsWithoutSuggestion);
                                         if (v5Suggested != null)
                                         {
@@ -1573,7 +1589,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 cancellationToken.ThrowIfCancellationRequested();
                                 var tags = GetTagsForUnscopedMatch(sample);
                                 var result = TryMatchUnscopedOne(sample, tags);
-                                sampleMatchCache[sample.Path] = (tags, result.match, result.rejections);
+                                sampleMatchCache[sample.Path] = (tags, result.match, result.rejections, result.contradictoryEmbeddedEvidence);
                             }
                         }
 
@@ -1600,6 +1616,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         var groupMatchResult = subgroup.Files.Count == files.Count ? initialGroupResult :
                             TryMatchWithHolyGrail(subgroupFile, mediaType, disablePathFallback: true, hardAllowedBookIds);
                         var match = groupMatchResult?.Match;
+                        var groupHasContradictoryEmbeddedEvidence = groupMatchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                         if (match == null && usePathAsTagsFallback && !disablePathFallback)
                         {
                             PopulateSampleMatchCache();
@@ -1619,9 +1636,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     subgroup.Files.Count);
                                 groupMatchResult = TryMatchWithHolyGrail(subgroupFile, mediaType, disablePathFallback, hardAllowedBookIds);
                                 match = groupMatchResult?.Match;
+                                groupHasContradictoryEmbeddedEvidence |= groupMatchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                             }
                         }
 
+                        result.HasContradictoryEmbeddedEvidence |= groupHasContradictoryEmbeddedEvidence;
                         if (match != null)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -1709,8 +1728,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         {
                             try
                             {
-                                var subgroupHasContradictoryEvidence = sampleMatchCache.Values.Any(item =>
-                                    HasContradictoryFallbackDisposition(item.Rejections));
+                                var subgroupHasContradictoryEvidence = groupHasContradictoryEmbeddedEvidence ||
+                                    sampleMatchCache.Values.Any(item => item.ContradictoryEmbeddedEvidence || HasContradictoryFallbackDisposition(item.Rejections));
                                 var v5Suggested = TryV5SuggestionWithPathFallback(
                                     subgroupTags,
                                     mediaType,
@@ -1855,6 +1874,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 _logger.Debug("[NON-RESTRICT][HOLY-GRAIL-START] path='{0}' media={1}", representative.Path, mediaType);
                 var matchResult = TryMatchWithHolyGrail(groupFile, mediaType, disablePathFallback, hardAllowedBookIds);
+                result.HasContradictoryEmbeddedEvidence |= matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                 _logger.Debug("[NON-RESTRICT][HOLY-GRAIL-END] path='{0}' matched={1}", representative.Path, matchResult?.Match != null);
 
                 if (matchResult?.Match != null)
@@ -1910,17 +1930,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     V5SuggestionInfo v5Suggested = null;
                     if (allowV5Identification)
                     {
-                        var groupedPathFallbackWasContradictory = string.Equals(
-                            matchResult?.Evaluation?.PathFallbackSuppressedReason,
-                            "blocked_by_embedded_contradiction",
-                            StringComparison.OrdinalIgnoreCase);
                         v5Suggested = TryV5SuggestionWithPathFallback(
                             homogeneousTags,
                             mediaType,
                             representative.Path,
-                            usePathAsTagsFallback &&
-                            !disablePathFallback &&
-                            !groupedPathFallbackWasContradictory,
+                            AllowsV5PathEvidence(usePathAsTagsFallback && !disablePathFallback, matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true),
                             v5QuestionsWithoutSuggestion);
                     }
 
@@ -2326,6 +2340,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             "scoped",
                             () => EvaluateHolyGrailMatchFileInternal(file, mediaType, restrictToAuthorId.Value, disablePathFallback: disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds),
                             rejections);
+                        result.HasContradictoryEmbeddedEvidence |= evaluation?.HasContradictoryEmbeddedEvidence == true;
                         var match = evaluation?.Match;
                         if (match != null)
                         {
@@ -2360,7 +2375,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     embeddedTags,
                                     mediaType,
                                     allowAuthorImport,
-                                    usePathAsTagsFallback,
+                                    AllowsV5PathEvidence(usePathAsTagsFallback, evaluation?.HasContradictoryEmbeddedEvidence == true),
                                     v5QuestionsWithoutSuggestion,
                                     hardAllowedBookIds);
                                 if (recovery.match != null)
@@ -2425,6 +2440,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 // Unrestricted mode: search all authors
                 var matchResult = TryMatchWithHolyGrail(file, mediaType, disablePathFallback, hardAllowedBookIds);
+                result.HasContradictoryEmbeddedEvidence |= matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
 
                 if (matchResult?.Match != null)
                 {
@@ -2451,15 +2467,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         V5SuggestionInfo v5Suggested = null;
                         if (allowV5Identification)
                         {
-                            var localPathFallbackWasContradictory = string.Equals(
-                                matchResult?.Evaluation?.PathFallbackSuppressedReason,
-                                "blocked_by_embedded_contradiction",
-                                StringComparison.OrdinalIgnoreCase);
                             v5Suggested = TryV5SuggestionWithPathFallback(
                                 file.AllTags,
                                 mediaType,
                                 file.Path,
-                                usePathAsTagsFallback && !localPathFallbackWasContradictory,
+                                AllowsV5PathEvidence(usePathAsTagsFallback, matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true),
                                 v5QuestionsWithoutSuggestion);
                         }
 
@@ -4468,7 +4480,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         Match = null,
                         WinningTags = embeddedTags,
                         PathFallbackUsed = false,
-                        PathFallbackSuppressedReason = "blocked_by_embedded_contradiction"
+                        PathFallbackSuppressedReason = "blocked_by_embedded_contradiction",
+                        HasContradictoryEmbeddedEvidence = true
                     };
                 }
 
@@ -4543,7 +4556,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     Match = null,
                     WinningTags = embeddedTags,
                     PathFallbackUsed = false,
-                    PathFallbackSuppressedReason = usePathAsTagsFallback ? null : pathFallbackSuppressedReason
+                    PathFallbackSuppressedReason = usePathAsTagsFallback ? null : pathFallbackSuppressedReason,
+                    HasContradictoryEmbeddedEvidence = embeddedDisposition == EmbeddedEvidenceDisposition.ContradictoryEvidence
                 };
             }
 
