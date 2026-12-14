@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Data;
 using System.Diagnostics;
+using Dapper;
 using NzbDrone.Common.Disk;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.History;
@@ -29,14 +30,6 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
     [TestFixture]
     public class AlternativeCopyImportProofFixture
     {
-        private sealed class Candidates : StagedEditionFtsStub
-        {
-            public List<EditionFtsMatch> Rows;
-            public override bool FtsTableExists() => true;
-            public override void RebuildIndex() {}
-            protected override List<EditionFtsMatch> SelectEditions(int? authorId, IEnumerable<string> terms, BookMediaType media, int limit) => Rows;
-        }
-
         private static IEnumerable<TestCaseData> Cases()
         {
             foreach (var postgres in new[] { false, true })
@@ -118,12 +111,16 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var actualBooks = new BookService(readBooks, editionService, events, authorService, null, null, new SeriesBookLinkRepository(observed, events), null, logger, providerAliasService: readAliases);
                 var batches = 0;
                 var bookService = Proxy<IBookService>((method, args) => { if (method.Name == nameof(IBookService.GetExistingBooks)) batches++; return method.Invoke(actualBooks, args); });
-                var rows = new[] { a, b }.Select(book => new EditionFtsMatch { EditionId = book.Editions[0].Id, BookId = book.Id, AuthorId = author.Id,
-                    AuthorName = author.Name, BookTitle = book.Title, EditionTitle = book.Title, NarratorNames = book.Editions[0].Narrator }).ToList();
+                var fts = new EditionFtsRepository(observed, logger);
+                var ordinary = scenario.StartsWith("ordinary-", StringComparison.Ordinal);
+                if (ordinary) new EditionFtsRepository(database, logger).RebuildIndex();
+                // SQLite ranking uses temporary tables. Observe commits to the library from a separate connection.
+                using var watcher = ordinary && !postgres ? database.OpenConnection() : null;
+                var version = watcher?.ExecuteScalar<long>("PRAGMA main.data_version");
                 var logged=0;
                 var matchLog=Proxy<IMatchingUploadLogger>((method,args)=>{if(method.Name==nameof(IMatchingUploadLogger.LogFinalDecision))logged++;return null;});
                 var matcher = new FileMatchingService(matchLog, null, new ContainmentValidator(new TagNormalizer(), logger), null, null, null, null,
-                    ConfigServiceTestProxy.Create(), authorService, events, null, new Candidates { Rows = rows }, bookService, editionService, readEditions, null, logger);
+                    ConfigServiceTestProxy.Create(), authorService, events, null, fts, bookService, editionService, readEditions, null, logger);
                 DiscoveredFileWithMetadata File(string suffix, string identifiers, string cast, string extension = null)
                 {
                     var tags = new Dictionary<string, List<string>> { ["TITLE"] = new() { a.Title }, ["AUTHOR"] = new() { author.Name } };
@@ -163,7 +160,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     files.Add(following);
                 }
                 if (scenario == "batch-25") files = Enumerable.Range(1,25).Select(index => File("unit-" + index, "B000000002", null)).ToList();
-                if (scenario.StartsWith("ordinary-", StringComparison.Ordinal))
+                if (ordinary)
                 {
                     files.Add(new DiscoveredFileWithMetadata { Path = "/downloads/payload/following" + (media == BookMediaType.Audiobook ? ".m4b" : ".mobi"), AllTags = new() });
                     if (scenario == "ordinary-conflicting-book")
@@ -172,15 +169,15 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         files[1].AllTags = new() { ["AUTHOR"] = new() { "Another Writer" } };
                 }
                 var context = MatchingContextPresets.ForDownloaded(false, captured.Keys);
-                context.AlternativeCopies = !scenario.StartsWith("ordinary-", StringComparison.Ordinal); context.TargetEditionIds = captured;
-                if (scenario.StartsWith("ordinary-", StringComparison.Ordinal)) context.TargetBookIds = scenario == "ordinary-untracked" ? null :
+                context.AlternativeCopies = !ordinary; context.TargetEditionIds = captured;
+                if (ordinary) context.TargetBookIds = scenario == "ordinary-untracked" ? null :
                     scenario == "ordinary-multi" ? captured.Keys.ToList() : new() { b.Id };
                 var timer = Stopwatch.StartNew();
                 FileMatchResult result = null;
                 try
                 {
                 result = matcher.MatchFilesToLibraryAsync(files.ToArray(), author.Id, context).GetAwaiter().GetResult();
-                if (scenario.StartsWith("ordinary-", StringComparison.Ordinal))
+                if (ordinary)
                 {
                     if (scenario is "ordinary-conflicting-book" or "ordinary-conflicting-author")
                     {
@@ -199,7 +196,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         Assert.That(result.MatchedFiles.All(match => match.BookId == b.Id && match.EditionId == captured[b.Id]), Is.True);
                         Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(scenario == "ordinary-follow" ? 0 : 1));
                     }
-                    Assert.That(sql.Count(command => command != nameof(IDbCommand.ExecuteReader)), Is.Zero);
+                    if (postgres) Assert.That(sql.Count(command => command != nameof(IDbCommand.ExecuteReader)), Is.Zero);
+                    else Assert.That(watcher.ExecuteScalar<long>("PRAGMA main.data_version"), Is.EqualTo(version));
                     return;
                 }
                 var held = scenario is "neither" or "both-identifiers" or "both-casts" or "partial-cast" or "unknown-cast" or "equivalent-cast" or "raw-equivalent-cast" or "conflicting-parts" or "opposite-media" or "conflicting-book-tags" or "conflicting-author-tags" or "conflicting-narrator-tags";
