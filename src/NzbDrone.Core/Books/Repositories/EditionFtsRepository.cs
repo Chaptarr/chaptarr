@@ -64,6 +64,12 @@ namespace NzbDrone.Core.Books
         public string ResidualValue { get; set; }
         public IReadOnlyList<string> Terms { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> SourceFields { get; set; } = Array.Empty<string>();
+
+        // A physical field can have different residual text for different candidate owners.
+        // Null means the same query applies to the entire retained Book corpus.
+        public IReadOnlySet<int> CandidateBookIds { get; set; }
+
+        public bool AppliesToBook(int bookId) => CandidateBookIds == null || CandidateBookIds.Contains(bookId);
     }
 
     /// <summary>
@@ -519,11 +525,12 @@ namespace NzbDrone.Core.Books
                     Key = query.Key,
                     ResidualValue = query.ResidualValue,
                     Terms = NormalizeFtsTerms(query.Terms),
-                    SourceFields = query.SourceFields
+                    SourceFields = query.SourceFields,
+                    CandidateBookIds = query.CandidateBookIds
                 })
                 .Where(query => query.Terms.Count > 0)
                 .GroupBy(query => query.Key ?? string.Join(" ", query.Terms), StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
+                .SelectMany(group => group.Any(query => query.CandidateBookIds != null) ? group : group.Take(1))
                 .ToList();
 
             var results = _dbType == DatabaseType.PostgreSQL
@@ -964,14 +971,17 @@ namespace NzbDrone.Core.Books
                 Key = query.Key,
                 ResidualValue = query.ResidualValue,
                 Terms = query.Terms.DistinctBy(term => termKeys[term], StringComparer.Ordinal).ToList(),
-                SourceFields = query.SourceFields
+                SourceFields = query.SourceFields,
+                CandidateBookIds = query.CandidateBookIds
             }).ToList();
+            var bookIdsByEdition = editions.ToDictionary(edition => edition.EditionId, edition => edition.BookId);
             PrepareSqliteStage2Indexes(connection, recalls, mediaType);
             try
             {
                 AccumulateSqliteFieldScores(
                     connection,
                     queries,
+                    bookIdsByEdition,
                     "stage2_title_fts",
                     "MatchingTitle",
                     "MatchingTitle",
@@ -984,6 +994,7 @@ namespace NzbDrone.Core.Books
                 AccumulateSqliteFieldScores(
                     connection,
                     queries,
+                    bookIdsByEdition,
                     "stage2_detail_fts",
                     "Detail",
                     detailColumn,
@@ -1027,11 +1038,13 @@ namespace NzbDrone.Core.Books
                 ? @"COALESCE(e.""SearchPublisher"", '')"
                 : @"COALESCE(NULLIF(e.""SearchNarratorNames"", ''), e.""SearchNarrator"", '')";
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var bookIdsByEdition = editions.ToDictionary(edition => edition.EditionId, edition => edition.BookId);
 
             AccumulatePostgresFieldScores(
                 connection,
                 recalls,
                 queries,
+                bookIdsByEdition,
                 @"COALESCE(e.""MatchingTitle"", '')",
                 "MatchingTitle",
                 titleScores,
@@ -1044,6 +1057,7 @@ namespace NzbDrone.Core.Books
                 connection,
                 recalls,
                 queries,
+                bookIdsByEdition,
                 detailExpression,
                 mediaType == BookMediaType.Ebook ? "Publisher" : "Narrator",
                 detailScores,
@@ -1255,6 +1269,7 @@ namespace NzbDrone.Core.Books
         private static void AccumulateSqliteFieldScores(
             IDbConnection connection,
             IReadOnlyList<EditionFtsFieldQuery> fieldQueries,
+            IReadOnlyDictionary<int, int> bookIdsByEdition,
             string ftsTable,
             string ftsColumn,
             string traceColumn,
@@ -1282,11 +1297,10 @@ namespace NzbDrone.Core.Books
 
             var parameters = new DynamicParameters();
             var scoreSelects = new List<string>();
-            var queriesByKey = new Dictionary<string, EditionFtsFieldQuery>(StringComparer.OrdinalIgnoreCase);
+            var queriesByIndex = new Dictionary<int, EditionFtsFieldQuery>();
             for (var queryIndex = 0; queryIndex < preparedQueries.Count; queryIndex++)
             {
                 var prepared = preparedQueries[queryIndex];
-                var fieldKey = prepared.Query.Key ?? string.Join(" ", prepared.Terms);
                 var aliasGroups = titleColumn ? BuildTitleLookupAliasGroups(prepared.Terms) : new List<TitleLookupAliasGroup>();
                 var independentGroup = aliasGroups.FirstOrDefault(group => group.Language == null);
                 var ftsQuery = string.Join(" OR ", prepared.Terms.Select(term => $"{{{ftsColumn}}}:{TokenToFtsQueryTerm(term)}"));
@@ -1295,13 +1309,13 @@ namespace NzbDrone.Core.Books
                     ftsQuery += " OR " + BuildSqliteTitleAliasQuery(independentGroup.Terms);
                 }
 
-                parameters.Add($"fieldKey{queryIndex}", fieldKey);
+                parameters.Add($"queryIndex{queryIndex}", queryIndex);
                 parameters.Add($"ftsQuery{queryIndex}", ftsQuery);
-                queriesByKey[fieldKey] = prepared.Query;
+                queriesByIndex[queryIndex] = prepared.Query;
                 scoreSelects.Add($@"
                     SELECT
                         rowid AS EditionId,
-                        @fieldKey{queryIndex} AS FieldKey,
+                        @queryIndex{queryIndex} AS QueryIndex,
                         0 - bm25({ftsTable}) AS Score
                     FROM {ftsTable}
                     WHERE {ftsTable} MATCH @ftsQuery{queryIndex}");
@@ -1337,7 +1351,7 @@ namespace NzbDrone.Core.Books
                     scoreSelects.Add($@"
                         SELECT
                             {ftsTable}.rowid AS EditionId,
-                            @fieldKey{queryIndex} AS FieldKey,
+                            @queryIndex{queryIndex} AS QueryIndex,
                             0 - bm25({ftsTable}) AS Score
                         FROM {ftsTable}
                         INNER JOIN Editions alias_editions ON alias_editions.Id = {ftsTable}.rowid
@@ -1355,32 +1369,40 @@ namespace NzbDrone.Core.Books
                 }
             }
 
-            var sql = $@"
-                WITH field_scores AS MATERIALIZED (
-                    {string.Join(" UNION ALL ", scoreSelects)}
-                )
-                SELECT field_scores.EditionId, field_scores.FieldKey, field_scores.Score
-                FROM field_scores";
-            foreach (var row in connection.Query<Stage2ScoreRow>(sql, parameters))
+            // Owner variants can add compound SELECT terms. Keep SQLite below its
+            // compound-query bound, without changing the shared corpus or score order.
+            foreach (var batch in scoreSelects.Chunk(400))
             {
-                if (string.IsNullOrWhiteSpace(row.FieldKey) || !queriesByKey.TryGetValue(row.FieldKey, out var fieldQuery))
+                var sql = $@"
+                    WITH field_scores AS MATERIALIZED (
+                        {string.Join(" UNION ALL ", batch)}
+                    )
+                    SELECT field_scores.EditionId, field_scores.QueryIndex, field_scores.Score
+                    FROM field_scores";
+                foreach (var row in connection.Query<Stage2ScoreRow>(sql, parameters))
                 {
-                    continue;
-                }
+                    if (!queriesByIndex.TryGetValue(row.QueryIndex, out var fieldQuery) ||
+                        string.IsNullOrWhiteSpace(fieldQuery.Key ?? string.Join(" ", fieldQuery.Terms)) ||
+                        !bookIdsByEdition.TryGetValue(row.EditionId, out var bookId) ||
+                        !fieldQuery.AppliesToBook(bookId))
+                    {
+                        continue;
+                    }
 
-                if (!scores.TryGetValue(row.EditionId, out var existing) || row.Score > existing)
-                {
-                    scores[row.EditionId] = row.Score;
-                    winningSourceFields[row.EditionId] = string.Join(", ", fieldQuery.SourceFields ?? Array.Empty<string>());
-                }
-                if (!matchedFields.TryGetValue(row.EditionId, out var fields))
-                {
-                    fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    matchedFields[row.EditionId] = fields;
-                }
+                    if (!scores.TryGetValue(row.EditionId, out var existing) || row.Score > existing)
+                    {
+                        scores[row.EditionId] = row.Score;
+                        winningSourceFields[row.EditionId] = string.Join(", ", fieldQuery.SourceFields ?? Array.Empty<string>());
+                    }
+                    if (!matchedFields.TryGetValue(row.EditionId, out var fields))
+                    {
+                        fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        matchedFields[row.EditionId] = fields;
+                    }
 
-                fields.Add(fieldQuery.Key);
-                RecordStage2FieldHit(fieldHits, row.EditionId, fieldQuery, titleColumn, row.Score);
+                    fields.Add(fieldQuery.Key);
+                    RecordStage2FieldHit(fieldHits, row.EditionId, fieldQuery, titleColumn, row.Score);
+                }
             }
         }
 
@@ -1388,6 +1410,7 @@ namespace NzbDrone.Core.Books
             IDbConnection connection,
             IReadOnlyList<BookFtsMatch> recalls,
             IReadOnlyList<EditionFtsFieldQuery> fieldQueries,
+            IReadOnlyDictionary<int, int> bookIdsByEdition,
             string valueExpression,
             string column,
             IDictionary<int, double> scores,
@@ -1400,7 +1423,7 @@ namespace NzbDrone.Core.Books
             var parameters = new DynamicParameters();
             parameters.Add("bookIds", recalls.Select(recall => recall.BookId).ToArray());
             var scoreSelects = new List<string>();
-            var queriesByKey = new Dictionary<string, EditionFtsFieldQuery>(StringComparer.OrdinalIgnoreCase);
+            var queriesByIndex = new Dictionary<int, EditionFtsFieldQuery>();
             for (var queryIndex = 0; queryIndex < fieldQueries.Count; queryIndex++)
             {
                 var fieldQuery = fieldQueries[queryIndex];
@@ -1410,7 +1433,6 @@ namespace NzbDrone.Core.Books
                     continue;
                 }
 
-                var fieldKey = fieldQuery.Key ?? string.Join(" ", fieldQuery.Terms);
                 var aliasGroups = titleColumn ? BuildTitleLookupAliasGroups(fieldQuery.Terms) : new List<TitleLookupAliasGroup>();
                 var independentGroup = aliasGroups.FirstOrDefault(group => group.Language == null);
                 if (independentGroup != null)
@@ -1422,13 +1444,13 @@ namespace NzbDrone.Core.Books
                     }
                 }
 
-                parameters.Add($"fieldKey{queryIndex}", fieldKey);
+                parameters.Add($"queryIndex{queryIndex}", queryIndex);
                 parameters.Add($"tsQuery{queryIndex}", query);
-                queriesByKey[fieldKey] = fieldQuery;
+                queriesByIndex[queryIndex] = fieldQuery;
                 scoreSelects.Add($@"
                     SELECT
                         e.""Id"" AS EditionId,
-                        @fieldKey{queryIndex} AS FieldKey,
+                        @queryIndex{queryIndex} AS QueryIndex,
                         ts_rank(to_tsvector('simple', {valueExpression}), to_tsquery('simple', @tsQuery{queryIndex})) AS Score
                     FROM ""Editions"" e
                     WHERE e.""BookId"" = ANY(@bookIds)
@@ -1465,7 +1487,7 @@ namespace NzbDrone.Core.Books
                     scoreSelects.Add($@"
                         SELECT
                             e.""Id"" AS EditionId,
-                            @fieldKey{queryIndex} AS FieldKey,
+                            @queryIndex{queryIndex} AS QueryIndex,
                             ts_rank(to_tsvector('simple', {valueExpression}), to_tsquery('simple', @{queryParameter})) AS Score
                         FROM ""Editions"" e
                         WHERE e.""BookId"" = ANY(@bookIds)
@@ -1491,7 +1513,10 @@ namespace NzbDrone.Core.Books
             var sql = string.Join(" UNION ALL ", scoreSelects);
             foreach (var row in connection.Query<Stage2ScoreRow>(sql, parameters))
             {
-                if (string.IsNullOrWhiteSpace(row.FieldKey) || !queriesByKey.TryGetValue(row.FieldKey, out var fieldQuery))
+                if (!queriesByIndex.TryGetValue(row.QueryIndex, out var fieldQuery) ||
+                    string.IsNullOrWhiteSpace(fieldQuery.Key ?? string.Join(" ", fieldQuery.Terms)) ||
+                    !bookIdsByEdition.TryGetValue(row.EditionId, out var bookId) ||
+                    !fieldQuery.AppliesToBook(bookId))
                 {
                     continue;
                 }
@@ -1650,7 +1675,7 @@ namespace NzbDrone.Core.Books
         private sealed class Stage2ScoreRow
         {
             public int EditionId { get; set; }
-            public string FieldKey { get; set; }
+            public int QueryIndex { get; set; }
             public double Score { get; set; }
         }
 

@@ -266,6 +266,121 @@ namespace Chaptarr.Core.Test.Books
 
         [TestCase(DatabaseType.SQLite)]
         [TestCase(DatabaseType.PostgreSQL)]
+        public void owner_scoped_field_variants_keep_one_corpus_and_one_physical_vote(DatabaseType databaseType)
+        {
+            WithSeededFtsRepository(databaseType, (repository, connection) =>
+            {
+                connection.Execute("UPDATE \"Books\" SET \"MediaType\"=@media; " +
+                    "UPDATE \"Editions\" SET \"MatchingTitle\"=CASE WHEN \"Id\"=11 THEN 'alpha beta alpha' ELSE 'beta alpha beta' END, \"Publisher\"='alpha beta';",
+                    new { media = (int)BookMediaType.Ebook });
+                RefreshProjections(connection);
+                if (databaseType == DatabaseType.SQLite) repository.RebuildIndex();
+
+                var recalls = new[] { new BookFtsMatch { BookId = 1 }, new BookFtsMatch { BookId = 2 } };
+                // Same actual corpus for each reference query: an owner subset must not
+                // change SQLite's BM25 document frequencies.
+                EditionFtsFieldQuery Query(string key, string term, int? owner = null) => new()
+                {
+                    Key = key,
+                    ResidualValue = term,
+                    SourceFields = new[] { key },
+                    Terms = new[] { term },
+                    CandidateBookIds = owner.HasValue ? new HashSet<int> { owner.Value } : null
+                };
+                var alpha = repository.RankEditions(recalls, new[] { Query("FIELD[0]", "alpha") }, BookMediaType.Ebook);
+                var beta = repository.RankEditions(recalls, new[] { Query("FIELD[0]", "beta") }, BookMediaType.Ebook);
+                var scoped = repository.RankEditions(recalls, new[]
+                {
+                    Query("FIELD[0]", "alpha", 1),
+                    Query("FIELD[0]", "beta", 2),
+                    Query("OWN_ONLY[0]", "alpha", 1)
+                }, BookMediaType.Ebook);
+                foreach (var candidate in scoped)
+                {
+                    var expected = (candidate.BookId == 1 ? alpha : beta).Single(row => row.EditionId == candidate.EditionId);
+                    Assert.That(candidate.Stage2TitleScore, Is.EqualTo(expected.Stage2TitleScore));
+                    Assert.That(candidate.Stage2DetailScore, Is.EqualTo(expected.Stage2DetailScore));
+                    Assert.That(candidate.Stage2FieldHits.Count(hit => hit.FieldKey == "FIELD[0]"), Is.EqualTo(1));
+                    Assert.That(candidate.Stage2FieldHits.Any(hit => hit.FieldKey == "OWN_ONLY[0]"), Is.EqualTo(candidate.BookId == 1));
+                    Assert.That(candidate.Stage2MatchedFieldCount, Is.EqualTo(candidate.BookId == 1 ? 2 : 1));
+                }
+
+                // Two compatible residual variants can cross SQLite's 500 compound-term
+                // limit on an input the old globally-consumed query could handle.
+                if (databaseType == DatabaseType.SQLite)
+                {
+                    var many = Enumerable.Range(0, 499).Select(index => Query($"VALUE[{index}]", "alpha"))
+                        .Concat(new[] { Query("CREDIT[0]", "alpha", 1), Query("CREDIT[0]", "beta", 2) }).ToList();
+                    var ranked = repository.RankEditions(recalls, many, BookMediaType.Ebook);
+                    Assert.That(ranked.Select(row => row.Stage2MatchedFieldCount), Is.All.EqualTo(500));
+                    Assert.That(ranked.All(row => row.Stage2FieldHits.Count(hit => hit.FieldKey == "CREDIT[0]") == 1), Is.True);
+                }
+            });
+        }
+
+        [TestCase(DatabaseType.SQLite, false)]
+        [TestCase(DatabaseType.SQLite, true)]
+        [TestCase(DatabaseType.PostgreSQL, false)]
+        [TestCase(DatabaseType.PostgreSQL, true)]
+        public void actual_matcher_spends_each_owners_name_only_for_their_own_editions(DatabaseType databaseType, bool relabel)
+        {
+            WithSeededFtsRepository(databaseType, (repository, connection) =>
+            {
+                connection.Execute(@"DELETE FROM ""Editions""; DELETE FROM ""Books""; DELETE FROM ""Authors"";
+                    INSERT INTO ""Authors"" (""Id"", ""Name"") VALUES (1, 'Frank Herbert'), (2, 'Jim Dale');
+                    INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""MediaType"")
+                    VALUES (101, 1, 'Dune Messiah', @media), (102, 2, 'Jim Dale', @media);
+                    INSERT INTO ""Editions"" (""Id"", ""BookId"", ""ForeignEditionId"", ""Monitored"", ""Language"", ""Title"", ""MatchingTitle"", ""Narrator"", ""NarratorNames"", ""Images"", ""ReadingFormatId"")
+                    VALUES
+                    (1011, 101, 'hc:correct-reader', @no, 'eng', 'Dune Messiah', 'dune messiah', 'Jim Dale', '[]', '[]', 2),
+                    (1012, 101, 'hc:wrong-reader', @yes, 'eng', 'Dune Messiah', 'dune messiah', 'George Guidall', '[]', '[]', 2),
+                    (1021, 102, 'hc:self-title', @yes, 'eng', 'Jim Dale', 'jim dale', 'Jim Dale', '[]', '[]', 2);",
+                    new { media = (int)BookMediaType.Audiobook, yes = true, no = false });
+                RefreshProjections(connection);
+                if (databaseType == DatabaseType.SQLite) repository.RebuildIndex();
+
+                var books = new[]
+                {
+                    new Book { Id = 101, AuthorId = 1, Title = "Dune Messiah", BaseBookId = "hc:frank-work", MediaType = BookMediaType.Audiobook },
+                    new Book { Id = 102, AuthorId = 2, Title = "Jim Dale", BaseBookId = "hc:jim-work", MediaType = BookMediaType.Audiobook }
+                };
+                var catalog = new List<Author> { new() { Id = 1, Name = "Frank Herbert" }, new() { Id = 2, Name = "Jim Dale" } };
+                var author = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name switch
+                {
+                    "GetAllAuthors" => catalog,
+                    "GetAuthor" => catalog.Single(item => item.Id == (int)args[0]),
+                    _ => throw new AssertionException("Unexpected author read " + method.Name)
+                });
+                var bookService = InterfaceProxy.Proxy<IBookService>((method, args) => method.Name switch
+                {
+                    "GetBook" => books.SingleOrDefault(book => book.Id == (int)args[0]),
+                    "GetBooks" => books.Where(book => ((IEnumerable<int>)args[0]).Contains(book.Id)).ToList(),
+                    "GetBooksByAuthor" => books.Where(book => book.AuthorId == (int)args[0]).ToList(),
+                    _ => throw new AssertionException("Unexpected book read " + method.Name)
+                });
+                var logger = LogManager.GetCurrentClassLogger();
+                var matcher = new FileMatchingService(null, null, new ContainmentValidator(new TagNormalizer(), logger),
+                    null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false), author, null, null,
+                    repository, bookService, null, null, null, logger);
+                var tags = new Dictionary<string, List<string>>
+                {
+                    [relabel ? "COMPOSER" : "TITLE"] = new() { "Dune Messiah" },
+                    [relabel ? "TITLE" : "ARTIST"] = new() { "Frank Herbert" },
+                    [relabel ? "ARTIST" : "COMPOSER"] = new() { "Jim Dale" }
+                };
+                var recalls = repository.RecallBooks(null, StringSuperNormalizer.GetFtsQueryTerms(string.Join(" ", tags.Values.SelectMany(values => values))),
+                    BookMediaType.Audiobook);
+                Assert.That(recalls.Select(book => book.BookId), Is.EquivalentTo(new[] { 101, 102 }),
+                    "Both owners must reach Stage 2; otherwise this is not a test of cross-owner consumption.");
+                var match = matcher.HolyGrailMatchFile(new DiscoveredFileWithMetadata { Path = "/downloads/sample.m4b", AllTags = tags },
+                    BookMediaType.Audiobook, restrictToAuthorId: null);
+                Assert.That(match?.BookId, Is.EqualTo(101));
+                Assert.That(match.EditionId, Is.EqualTo(1011), "Jim Dale's credit corroborates Frank's edition even though Jim owns another recalled book.");
+            });
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
         public void production_author_first_recall_keeps_alias_owner_ahead_of_the_broad_book_cutoff(DatabaseType databaseType)
         {
             WithSeededFtsRepository(databaseType, (repository, connection) =>
