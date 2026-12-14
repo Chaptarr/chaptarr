@@ -619,7 +619,7 @@ namespace NzbDrone.Core.Parser
             }
             finally
             {
-                if (started != 0)
+                if (started != 0 && examined > 0)
                 {
                     Logger.Trace("Author span search: tokens={0}, maxSpan={1}, examined={2}, matched={3}, elapsedMs={4:F3}, possessiveAnchors={5}",
                         tokens.Count, maxLength, examined, matched, Stopwatch.GetElapsedTime(started).TotalMilliseconds,

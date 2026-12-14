@@ -5633,6 +5633,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
             }
 
+            // Cheap title misses must not crowd out near matches rejected on other evidence.
+            var titleMissesToTrace = _logger.IsTraceEnabled ? 3 : 0;
+            var otherRejectionsToTrace = _logger.IsTraceEnabled ? 8 : 0;
             bool CanRecord() => rejections != null && rejections.Count < maxRejections;
             void MarkContradictoryEvidence() => onContradictoryEvidence?.Invoke();
 
@@ -5665,6 +5668,16 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 string detail = null,
                 string fallbackDisposition = null)
             {
+                if (reason == "CONTAINMENT_FAILED" ? titleMissesToTrace > 0 : otherRejectionsToTrace > 0)
+                {
+                    if (reason == "CONTAINMENT_FAILED") titleMissesToTrace--;
+                    else otherRejectionsToTrace--;
+                    var explanation = reason == "CONTAINMENT_FAILED" && string.IsNullOrWhiteSpace(detail)
+                        ? "no accepted title evidence" : detail;
+                    _logger.Trace("[MATCH-REJECT] {0} {1} edition={2} '{3}' {4} {5}",
+                        TraceValue(filePath), rejectionPhase, candidate?.EditionId, TraceValue(candidate?.EditionTitle), reason, TraceValue(explanation));
+                }
+
                 if (IsMatchingTraceEnabled())
                 {
                     RecordTrace("candidate_rejected", rejectionPhase, candidate, reason, Truncate(detail, 200), filePath);
@@ -6141,7 +6154,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 HashSet<int> stagedPreferredBookIds = null;
                 HashSet<string> stagedGroupTitleFieldNames = null;
                 string stagedPreferredWorkKey = null;
-                var captureContainmentDetails = CanRecord();
                 const int maxContainmentEvidenceValueLength = 400;
                 var authorEvidenceTags = originalTags
                     .Where(pair => pair.Value != null)
@@ -6434,11 +6446,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 string BuildContainmentMissingTokenDetail(EditionFtsMatch candidate)
                 {
-                    if (!captureContainmentDetails)
-                    {
-                        return null;
-                    }
-
                     if (string.IsNullOrWhiteSpace(candidate.EditionTitle))
                     {
                         return null;
@@ -6909,7 +6916,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             return null;
                         }
 
-                        if (CanRecord())
+                        if (CanRecord() || titleMissesToTrace > 0)
                         {
                             try
                             {
@@ -7075,7 +7082,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             result.EditionTitle?.Length > 60 ? result.EditionTitle.Substring(0, 60) + "..." : result.EditionTitle,
                             safeField,
                             string.Join(", ", leftovers.Take(6)));
-                        if (CanRecord())
+                        if (CanRecord() || otherRejectionsToTrace > 0)
                         {
                             try
                             {
@@ -7179,10 +7186,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 void RecordProductionRanking(
                     IReadOnlyList<ScoredCandidate> candidates,
                     string selectionScope,
+                    IMatchingTraceSink sink,
                     string logicalWorkKey = null)
                 {
-                    var sink = _matchingTraceSink.Value;
-                    if (sink == null || candidates == null || candidates.Count == 0)
+                    var traceRanks = _logger.IsTraceEnabled && selectionScope != "within-logical-work";
+                    if ((sink == null && !traceRanks) || candidates == null || candidates.Count == 0)
                     {
                         return;
                     }
@@ -7198,7 +7206,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 ? "sameOccurrenceBookTitleDominance," + editionRankingPriority
                                 : editionRankingPriority;
 
-                        for (var i = 0; i < candidates.Count; i++)
+                        const int traceLimit = 5;
+                        var count = sink == null ? Math.Min(traceLimit, candidates.Count) : candidates.Count;
+                        for (var i = 0; i < count; i++)
                         {
                             var scored = candidates[i];
                             var candidate = scored?.Match;
@@ -7230,6 +7240,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 ? $"matched({scored.NarratorMatchCount.ToString(CultureInfo.InvariantCulture)})"
                                 : "none";
 
+                            // Series position can break a tie between works only, after sibling editions were sorted.
+                            var position = selectionScope == "winning-work-editions" ? "n/a" : scored.SeriesPositionMatch.ToString();
+                            var detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={position}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; yearDiff={yearDiff}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}";
+                            if (traceRanks && i < traceLimit)
+                            {
+                                _logger.Trace("[MATCH-RANK] {0} {1} {2} {3}/{4} edition={5} monitored={6} {7}",
+                                    TraceValue(filePath), rejectionPhase, selectionScope, i + 1, candidates.Count,
+                                    candidate.EditionId, candidate.Monitored, TraceValue(detail, 640));
+                            }
+
+                            if (sink == null) continue;
                             sink.Record(new MatchingTraceEvent
                             {
                                 EventType = "candidate_ranked",
@@ -7242,7 +7263,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 Title = candidate.EditionTitle ?? candidate.BookTitle,
                                 Rank = i + 1,
                                 Reason = i == 0 ? "production-winner-at-this-scope" : "eligible-runner-up",
-                                Detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={scored.SeriesPositionMatch}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; yearDiff={yearDiff}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}",
+                                Detail = detail,
                                 Data = new Dictionary<string, string>
                                 {
                                     ["selectionScope"] = selectionScope ?? string.Empty,
@@ -7330,11 +7351,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                     foreach (var work in occurrenceSelection.Works)
                     {
-                        if (CanRecord())
+                        if (IsMatchingTraceEnabled() && CanRecord())
                         {
-                            var withinWork = work.Candidates.ToList();
-                            withinWork.Sort((left, right) => CompareScoredCandidates(right, left, mediaType));
-                            RecordProductionRanking(withinWork, "within-logical-work", work.LogicalWorkKey);
+                            RecordProductionRanking(work.RankedEditions, "within-logical-work", _matchingTraceSink.Value, work.LogicalWorkKey);
                         }
 
                         if (!work.IsDominated || work.EditionWinner?.Match == null)
@@ -7383,10 +7402,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         selectionCandidates,
                         useStagedSelection ? "global-stage2-selected-provider-book"
                             : useGroupedSelection ? "global-logical-work-winners" : "global-eligible-candidates",
+                        _matchingTraceSink.Value,
                         useStagedSelection ? stagedPreferredWorkKey : null);
                     selectedCandidate = selectionCandidates.FirstOrDefault();
                     if (selectedCandidate != null)
                     {
+                        // Grouped ranking compares one edition per work. Show the winning work's
+                        // alternatives in the app log too. The diagnostic sink already has them.
+                        if (_logger.IsTraceEnabled && useGroupedSelection && !useStagedSelection)
+                        {
+                            var siblings = occurrenceSelection.Works.FirstOrDefault(work =>
+                                ReferenceEquals(work.EditionWinner, selectedCandidate))?.RankedEditions;
+                            if (siblings?.Count > 1) RecordProductionRanking(siblings, "winning-work-editions", null);
+                        }
+
                         if (useStagedSelection && string.IsNullOrWhiteSpace(selectedCandidate.MatchedVia))
                         {
                             selectedCandidate.MatchedVia = "staged_field_representation";
@@ -7536,7 +7565,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 public List<TitleOccurrenceExplanation> Explanations { get; set; } = new List<TitleOccurrenceExplanation>();
                 public IReadOnlyList<TitleOccurrenceExplanation> ResidualExplanations { get; set; }
                 public IReadOnlyList<TitleOccurrenceExplanation> OriginalExplanations { get; set; }
-                public ScoredCandidate EditionWinner { get; set; }
+                public IReadOnlyList<ScoredCandidate> RankedEditions { get; set; }
+                public ScoredCandidate EditionWinner => RankedEditions[0];
                 public bool IsDominated { get; set; }
             }
 
@@ -8077,7 +8107,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             // A weaker sibling Edition must not make its Book lose when another sibling under
                             // that same provider Book explains the occurrence just as fully as the rival does.
                             Explanations = explanations,
-                            EditionWinner = ordered[0]
+                            RankedEditions = ordered
                         };
                     })
                     .ToList();
@@ -12361,8 +12391,25 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     pinnedTargetFailure,
                     rejections);
 
+                if (_logger.IsTraceEnabled && result.Provenance != null)
+                {
+                    // Represent each type of proof before spending space on duplicate tag aliases.
+                    var signals = result.Provenance.SupportingSignals.Where(signal => !string.IsNullOrWhiteSpace(signal?.Observed));
+                    var proof = signals.DistinctBy(signal => signal.Type).Concat(signals)
+                        .Select(signal => $"{signal.Type} {signal.Source}{(signal.Field == null ? "" : " " + TraceValue(signal.Field))}='{TraceValue(signal.Observed)}'")
+                        .Distinct().Take(8);
+                    _logger.Trace("[MATCH-PROOF] {0} {1} edition={2} {3}", TraceValue(filePath), result.Provenance.Route,
+                        matchForLog.EditionId, string.Join(" | ", proof));
+                }
+
                 _matchingLogger.LogFinalDecision(filePath, result, extractedTags, commandId, correlationId);
             }
+
+        private static string TraceValue(string value, int limit = 180)
+        {
+            if (value == null) return string.Empty;
+            return (value.Length > limit ? value.Substring(0, limit) + "..." : value).Replace('\r', ' ').Replace('\n', ' ');
+        }
 
         private MatchResult BuildLoggedMatchResult(
             string decision,
