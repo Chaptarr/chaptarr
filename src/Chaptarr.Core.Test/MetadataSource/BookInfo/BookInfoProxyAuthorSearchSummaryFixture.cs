@@ -122,8 +122,11 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 _authorCount = authorCount;
             }
 
+            public int Calls { get; private set; }
+
             public List<object> Search(string query)
             {
+                Calls++;
                 return Enumerable.Range(1, _authorCount)
                     .Select(index => (object)new HardcoverAuthorResult
                     {
@@ -250,6 +253,35 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             Assert.That(httpClient.Requests[0].Url.FullUri, Does.Contain("/api/v5/author/summary/hc%3A123"));
             Assert.That(httpClient.Requests[0].Url.FullUri, Does.Not.Contain("/api/v5/author?id="));
             Assert.That(httpClient.Requests[0].RequestTimeout, Is.EqualTo(TimeSpan.FromSeconds(10)));
+        }
+
+        [Test]
+        public void repeated_search_refreshes_the_summary_and_retries_a_missing_card_without_repeating_the_provider_search()
+        {
+            var config = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
+            var http = new SummaryHttpClient();
+            http.MissingAuthorIds.Add("hc:124");
+            var provider = new HardcoverSearchClient(2);
+            var logger = LogManager.GetCurrentClassLogger();
+            var proxy = new BookInfoProxy(http, null, provider, null, null, null, null,
+                config, new MetadataRequestBuilder(config), logger, new CacheManager(),
+                new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
+
+            var first = proxy.SearchForNewEntity("Provider Candidate", "hardcover").OfType<Author>().ToList();
+            Assert.That(first.Select(a => a.Overview), Is.EqualTo(new[] { "Golden description", "Provider description" }));
+
+            http.MissingAuthorIds.Clear();
+            http.BodyOverride = """{"description":"Updated description"}""";
+            var second = proxy.SearchForNewEntity("Provider Candidate", "hardcover").OfType<Author>().ToList();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(provider.Calls, Is.EqualTo(1));
+                Assert.That(second.Select(a => a.Overview), Is.EqualTo(new[] { "Updated description", "Updated description" }));
+                Assert.That(http.Requests.Select(r => Uri.UnescapeDataString(r.Url.FullUri)),
+                    Is.EqualTo(new[] { "hc:123", "hc:124", "hc:123", "hc:124" }
+                        .Select(id => $"https://metadata.test/api/v5/author/summary/{id}")));
+            });
         }
 
         [Test]
