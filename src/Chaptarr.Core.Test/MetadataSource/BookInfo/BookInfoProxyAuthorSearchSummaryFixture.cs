@@ -202,7 +202,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         {
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var logger = LogManager.GetCurrentClassLogger();
-            return new BookInfoProxy(httpClient, null, new GoodreadsSearchClient(), null, null, null, null, null,
+            return new BookInfoProxy(httpClient, new GoodreadsSearchClient(), null, null, null, null, null,
                 configService, new MetadataRequestBuilder(configService), logger, new CacheManager(),
                 new MetadataServerHealthGate(configService, new HttpServiceHealth(logger), logger));
         }
@@ -215,7 +215,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var logger = LogManager.GetCurrentClassLogger();
             var proxy = new BookInfoProxy(
                 httpClient,
-                null,
                 null,
                 new HardcoverSearchClient(),
                 null,
@@ -265,7 +264,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var proxy = new BookInfoProxy(
                 httpClient,
                 null,
-                null,
                 new HardcoverSearchClient(3),
                 null,
                 null,
@@ -302,7 +300,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             status.RateLimitedUntil = DateTime.UtcNow.AddSeconds(-1);
             var proxy = new BookInfoProxy(
                 httpClient,
-                null,
                 null,
                 new HardcoverSearchClient(),
                 null,
@@ -423,7 +420,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             };
             var cacheRows = Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<NzbDrone.Core.Http.ICachedHttpResponseRepository>((method, args) => null);
             var cache = new NzbDrone.Core.Http.CachedHttpResponseService(cacheRows, http, logger);
-            var proxy = new BookInfoProxy(http, null, new NzbDrone.Core.MetadataSource.Goodreads.GoodreadsSearchProxy(cache, logger),
+            var proxy = new BookInfoProxy(http, new NzbDrone.Core.MetadataSource.Goodreads.GoodreadsSearchProxy(cache, logger),
                 new NzbDrone.Core.MetadataSource.Hardcover.HardcoverSearchClient(http, config),
                 new NzbDrone.Core.MetadataSource.Audible.AudibleCatalogProxy(cache, logger), null, null, null,
                 config, new MetadataRequestBuilder(config), logger, new CacheManager(),

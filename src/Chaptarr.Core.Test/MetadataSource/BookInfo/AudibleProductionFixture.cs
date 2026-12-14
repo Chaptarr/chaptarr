@@ -43,7 +43,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 args[0] = TimeSpan.Zero;
                 return false;
             });
-            var proxy = new BookInfoProxy(null, null, null, null, new AudibleCatalogProxy(cached, logger),
+            var proxy = new BookInfoProxy(null, null, null, new AudibleCatalogProxy(cached, logger),
                 null, null, null, null, null, logger, new CacheManager(), health);
             var results = proxy.SearchForNewEntity(byId ? (string)payload["product"]["asin"] : (string)payload["product"]["title"], "audible");
             Assert.That(requests, Is.EqualTo(1));

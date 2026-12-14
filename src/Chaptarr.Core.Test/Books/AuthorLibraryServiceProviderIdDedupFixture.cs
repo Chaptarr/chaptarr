@@ -49,7 +49,7 @@ namespace Chaptarr.Core.Test.Books
                 _author = author;
             }
 
-            public Author GetAuthorInfo(string chaptarrId, bool useCache = true)
+            public Author GetAuthorInfo(string chaptarrId)
             {
                 return _author;
             }

@@ -1040,7 +1040,7 @@ namespace Chaptarr.Core.Test.Api
                 var config = Proxy<IConfigService>((method, args) => method.Name == "get_MetadataServerUrl"
                     ? "http://metadata" : throw new AssertionException(method.Name));
                 var logger = LogManager.GetCurrentClassLogger();
-                var proxy = new BookInfoProxy(null, null, goodreads, null, null, null, null, null, config,
+                var proxy = new BookInfoProxy(null, goodreads, null, null, null, null, null, config,
                     new MetadataRequestBuilder(config), logger, new CacheManager(),
                     new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
                 var controller = h.LookupController(searchProxy: proxy);
