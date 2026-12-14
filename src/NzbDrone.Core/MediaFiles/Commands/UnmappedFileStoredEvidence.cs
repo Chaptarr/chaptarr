@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -9,141 +8,58 @@ using NzbDrone.Core.Qualities;
 
 namespace NzbDrone.Core.MediaFiles.Commands
 {
-    internal sealed class UnmappedFileStoredEvidenceResult
-    {
-        public Dictionary<string, List<string>> Tags { get; set; }
-        public int? DurationSeconds { get; set; }
-        public bool FileChanged { get; set; }
-        public bool Mutated { get; set; }
-    }
-
     internal static class UnmappedFileStoredEvidence
     {
-        internal static bool TryRefreshIfNeeded(
+        internal static bool TryRefresh(
             BookFile file,
             IFileInfo fileInfo,
             IMetadataTagService metadataTagService,
             Logger logger,
             string logPrefix,
-            out UnmappedFileStoredEvidenceResult result)
+            out bool changed)
         {
-            result = BuildStoredResult(file, fileInfo);
-
-            if (file == null || fileInfo == null)
-            {
-                return false;
-            }
-
-            var needsEvidenceRead = result.FileChanged ||
-                                    result.Tags.Count == 0 ||
-                                    IsAudioFile(file.Path) && !MediaDuration.HasDuration(result.DurationSeconds);
-
-            if (!needsEvidenceRead)
-            {
-                result.Mutated = BackfillQualityAndMediaType(file);
-                return true;
-            }
-
+            changed = false;
             try
             {
-                var (freshTags, freshDurationSeconds) = metadataTagService.ReadAllTagsAndDuration(fileInfo);
-                var refreshedTags = CloneStoredTags(freshTags);
+                // Manual Refresh, Retry and author re-add must pick up new readers even
+                // when a previous reader cached an incomplete set at this exact mtime.
+                var (tags, duration) = metadataTagService.ReadFreshTagsAndDuration(fileInfo);
+                var fileChanged = MediaFileFreshness.HasChanged(file, fileInfo);
+                if (!fileChanged && !MediaDuration.HasDuration(duration))
+                    duration = MediaDuration.GetStoredDurationSeconds(file);
 
-                if (result.FileChanged || refreshedTags.Any())
-                {
-                    result.Tags = refreshedTags;
-                }
+                var valuesChanged = file.AllTags?.Count != tags.Count ||
+                    file.AllTags.Any(pair => pair.Value == null || !tags.TryGetValue(pair.Key, out var fresh) ||
+                                             !pair.Value.SequenceEqual(fresh));
+                var mediaDuration = TimeSpan.FromSeconds(duration ?? 0);
+                changed = fileChanged || valuesChanged || file.DurationSeconds != duration ||
+                          (file.MediaInfo != null && file.MediaInfo.Duration != mediaDuration) ||
+                          file.Quality == null || string.IsNullOrWhiteSpace(file.MediaType);
 
-                if (MediaDuration.HasDuration(freshDurationSeconds) || result.FileChanged)
-                {
-                    result.DurationSeconds = freshDurationSeconds;
-                }
+                file.AllTags = tags;
+                if (!changed) return true;
 
                 file.Size = fileInfo.Length;
                 file.Modified = MediaFileFreshness.GetLastWriteUtc(fileInfo);
-                file.AllTags = result.Tags;
-                file.DurationSeconds = result.DurationSeconds;
-                file.MediaInfo = MediaDuration.ApplyToMediaInfo(file.MediaInfo, result.DurationSeconds);
-                BackfillQualityAndMediaType(file);
+                file.DurationSeconds = duration;
+                if (file.MediaInfo != null || duration.HasValue)
+                {
+                    file.MediaInfo ??= new MediaInfoModel();
+                    file.MediaInfo.Duration = mediaDuration;
+                }
 
-                result.Mutated = true;
+                file.Quality ??= new QualityModel { Quality = MediaFileExtensions.GetQualityForExtension(Path.GetExtension(file.Path)) };
+                if (string.IsNullOrWhiteSpace(file.MediaType)) file.MediaType = BookFile.DetermineMediaType(file.Quality);
 
-                logger.Debug("{0} Refreshed stored evidence for '{1}' (changed={2}, tags={3}, duration={4})",
-                    logPrefix,
-                    file.Path,
-                    result.FileChanged,
-                    result.Tags.Count,
-                    result.DurationSeconds?.ToString() ?? "null");
-
+                logger.Debug("{0} Refreshed '{1}' (fileChanged={2}, tags={3}, duration={4})",
+                    logPrefix, file.Path, fileChanged, tags.Count, duration);
                 return true;
             }
             catch (Exception ex)
             {
-                logger.Debug(ex, "{0} Failed to refresh stored evidence for '{1}'", logPrefix, file.Path);
+                logger.Warn(ex, "{0} Could not read metadata for '{1}', skipping this file", logPrefix, file.Path);
                 return false;
             }
-        }
-
-        internal static QualityModel ResolveQuality(BookFile file, string path)
-        {
-            if (file?.Quality != null)
-            {
-                return file.Quality;
-            }
-
-            return new QualityModel
-            {
-                Quality = MediaFileExtensions.GetQualityForExtension(Path.GetExtension(path))
-            };
-        }
-
-        private static UnmappedFileStoredEvidenceResult BuildStoredResult(BookFile file, IFileInfo fileInfo)
-        {
-            var result = new UnmappedFileStoredEvidenceResult
-            {
-                Tags = CloneStoredTags(file?.AllTags),
-                DurationSeconds = MediaDuration.GetStoredDurationSeconds(file),
-                FileChanged = MediaFileFreshness.HasChanged(file, fileInfo)
-            };
-
-            return result;
-        }
-
-        private static bool BackfillQualityAndMediaType(BookFile file)
-        {
-            var changed = false;
-
-            if (file.Quality == null)
-            {
-                file.Quality = ResolveQuality(file, file.Path);
-                changed = true;
-            }
-
-            if (string.IsNullOrWhiteSpace(file.MediaType))
-            {
-                file.MediaType = BookFile.DetermineMediaType(file.Quality);
-                changed = true;
-            }
-
-            return changed;
-        }
-
-        private static Dictionary<string, List<string>> CloneStoredTags(Dictionary<string, List<string>> tags)
-        {
-            if (tags == null || tags.Count == 0)
-            {
-                return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            }
-
-            return tags.ToDictionary(
-                pair => pair.Key,
-                pair => pair.Value?.ToList() ?? new List<string>(),
-                StringComparer.OrdinalIgnoreCase);
-        }
-
-        private static bool IsAudioFile(string path)
-        {
-            return MediaFileExtensions.AudioExtensions.Contains(Path.GetExtension(path));
         }
     }
 }

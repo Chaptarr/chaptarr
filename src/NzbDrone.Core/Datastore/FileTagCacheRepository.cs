@@ -95,7 +95,12 @@ namespace NzbDrone.Core.Datastore
             {
                 using var conn = _dbContext.OpenConnection();
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                conn.Execute(InsertSql + "(@path, @mtimeNs, @sizeBytes, @tagsJson, @durationSeconds, @extractionStatus, @now)" + ConflictSql, new
+                conn.Execute(InsertSql + "(@path, @mtimeNs, @sizeBytes, @tagsJson, @durationSeconds, @extractionStatus, @now)" + ConflictSql + @"
+                    WHERE file_tag_cache.mtime_ns IS DISTINCT FROM excluded.mtime_ns
+                       OR file_tag_cache.size_bytes IS DISTINCT FROM excluded.size_bytes
+                       OR file_tag_cache.tags_json IS DISTINCT FROM excluded.tags_json
+                       OR file_tag_cache.duration_seconds IS DISTINCT FROM excluded.duration_seconds
+                       OR file_tag_cache.extraction_status IS DISTINCT FROM excluded.extraction_status", new
                 {
                     path,
                     mtimeNs,

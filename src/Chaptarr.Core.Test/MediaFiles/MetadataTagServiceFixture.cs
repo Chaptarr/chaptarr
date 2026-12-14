@@ -606,8 +606,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
         }
 
-        [Test]
-        public void should_reextract_legacy_empty_cache_row_once_instead_of_trusting_it_as_tagless()
+        [TestCase("{}", true)]
+        [TestCase("{\"iD3v2:CHAP\":[\"[Unknown Frame]\"]}", false)]
+        public void legacy_empty_cache_needs_rereading_but_placeholder_only_was_a_successful_read(string previous, bool reread)
         {
             const long unixEpochTicks = 621355968000000000L;
             var root = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"metatag_legacy_empty_{Guid.NewGuid():N}");
@@ -620,7 +621,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var file = new FileSystem().FileInfo.FromFileName(path);
                 var cache = new RecordingFileTagCacheRepository();
                 var mtimeNs = Math.Max(0, file.LastWriteTimeUtc.Ticks - unixEpochTicks) * 100;
-                cache.SeedLegacy(path, mtimeNs, file.Length, "{}", null);
+                cache.SeedLegacy(path, mtimeNs, file.Length, previous, null);
 
                 var audio = new ResultAudioTagService(new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -629,6 +630,14 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var service = TagServiceTestFactory.Metadata(audio, new CountingEBookTagService(), LogManager.GetLogger("test"), null, cache);
 
                 var result = service.ReadAllTagsAndDuration(file);
+
+                if (!reread)
+                {
+                    Assert.That(result.Tags, Is.Empty);
+                    Assert.That(audio.ReadCalls, Is.Zero);
+                    Assert.That(cache.UpsertCalls, Is.Zero);
+                    return;
+                }
 
                 Assert.That(result.Tags["title"], Is.EquivalentTo(new[] { "Recovered Title" }));
                 Assert.That(audio.ReadCalls, Is.EqualTo(1));

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Chaptarr.Core.Test.Common;
+using Chaptarr.Core.Test.MediaFiles;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using NLog;
@@ -12,6 +13,7 @@ using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Migration.Framework;
 using NzbDrone.Core.Lifecycle;
+using NzbDrone.Core.MediaFiles;
 
 namespace Chaptarr.Core.Test.Datastore
 {
@@ -101,6 +103,64 @@ namespace Chaptarr.Core.Test.Datastore
             Assert.That(OldCacheExists(source), Is.Zero);
             Assert.That(source.Query<string>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"),
                 Is.EquivalentTo(new[] { "ingest_queue", "import_results" }));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void explicit_read_replaces_both_cache_layers_and_skips_identical_writes(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var cache = new FileTagCacheRepository(new CacheDatabase(database), _logger);
+                var path = Path.Combine(_folder, "book.pdf");
+                using (var pdf = new PdfSharpCore.Pdf.PdfDocument())
+                {
+                    pdf.AddPage();
+                    pdf.Info.Title = "Fresh";
+                    pdf.Info.Elements.SetString("/Custom", "Preserved");
+                    pdf.Save(path);
+                }
+
+                var file = new System.IO.Abstractions.FileSystem().FileInfo.FromFileName(path);
+                var modified = MediaFileFreshness.ToUnixNanoseconds(file.LastWriteTimeUtc);
+                cache.Upsert(path, modified, file.Length, "{\"title\":[\"Incomplete\"]}", null, "evidence");
+                var reader = new EBookTagService(null, null, null, null, null, _logger);
+                var service = TagServiceTestFactory.Metadata(null, reader, _logger, null, cache);
+                Assert.That(service.ReadAllTags(file)["title"], Is.EqualTo(new[] { "Incomplete" }));
+                Assert.That(service.ReadFreshTagsAndDuration(file).Tags["Custom"], Is.EqualTo(new[] { "Preserved" }));
+                Assert.That(service.ReadAllTags(file)["title"], Is.EqualTo(new[] { "Fresh" }));
+                using var connection = database.OpenConnection();
+                connection.Execute("UPDATE file_tag_cache SET updated_at = 42");
+                service.ReadFreshTagsAndDuration(file);
+                Assert.That(connection.ExecuteScalar<long>("SELECT updated_at FROM file_tag_cache"), Is.EqualTo(42));
+                var reloaded = TagServiceTestFactory.Metadata(null, null, _logger, null, cache);
+                Assert.That(reloaded.ReadAllTags(file)["Custom"], Is.EqualTo(new[] { "Preserved" }));
+            }, MigrationType.Cache);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void legacy_id3_text_is_filtered_without_rewriting_cache_or_rereading_media(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var cache = new FileTagCacheRepository(new CacheDatabase(database), _logger);
+                var path = Path.Combine(_folder, "legacy.mp3");
+                File.WriteAllText(path, "unreadable audio");
+                var file = new System.IO.Abstractions.FileSystem().FileInfo.FromFileName(path);
+                var modified = (file.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) * 100;
+                const string saved = "{\"iD3v2:CHAP\":[\"[Unknown Frame]\",\"Real text\",\"Real text\"],\"ID3v2:BIN:PRIV\":[\"[Binary Data]\"],\"ID3v2:TIT2\":[\"[Unknown Frame]\"]}";
+                cache.Upsert(path, modified, file.Length, saved, 121, "evidence");
+                Assert.That(cache.TryGet(path, modified, file.Length, out _, out _, out _), Is.True);
+                var service = TagServiceTestFactory.Metadata(null, null, _logger, null, cache);
+                var (tags, duration) = service.ReadAllTagsAndDuration(file);
+                Assert.That(duration, Is.EqualTo(121));
+                Assert.That(tags["ID3v2:CHAP"], Is.EqualTo(new[] { "Real text", "Real text" }));
+                Assert.That(tags["ID3v2:TIT2"], Is.EqualTo(new[] { "[Unknown Frame]" }));
+                Assert.That(service.ReadAllTags(file).ContainsKey("ID3v2:BIN:PRIV"), Is.False);
+                Assert.That(cache.TryGet(path, modified, file.Length, out var stored, out _, out _), Is.True);
+                Assert.That(stored, Is.EqualTo(saved));
+            }, MigrationType.Cache);
         }
 
         [TestCase(false)]

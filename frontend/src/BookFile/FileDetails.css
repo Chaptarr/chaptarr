@@ -1,7 +1,16 @@
 .audioTags {
   padding-top: 15px;
   padding-bottom: 15px;
-  /* border-top: 1px solid $borderColor; */
+}
+
+.tagName {
+  composes: title from '~Components/DescriptionList/DescriptionListItemTitle.css';
+}
+
+.audioTags .tagName {
+  overflow-wrap: anywhere;
+
+  white-space: normal;
 }
 
 .filename {

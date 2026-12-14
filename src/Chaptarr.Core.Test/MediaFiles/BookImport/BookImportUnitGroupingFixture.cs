@@ -83,16 +83,18 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(units[0].RootPath, Is.EqualTo(folder));
         }
 
-        [Test]
-        public void repeated_author_name_alone_should_not_merge_direct_author_files()
+        [TestCase("ARTIST", "Author")]
+        [TestCase("iD3v2:CHAP", "[Unknown Frame]")]
+        [TestCase("ID3v2:BIN:PRIV", "[Binary Data]")]
+        public void shared_author_or_placeholder_should_not_merge_direct_author_files(string field, string value)
         {
             var files = new[]
             {
                 CreateFile(1, @"C:\library\Author\First Book.mp3".AsOsAgnostic(), "audiobook",
-                    ("ARTIST", "Author"),
+                    (field, value),
                     ("TITLE", "First Book")),
                 CreateFile(2, @"C:\library\Author\Second Book.mp3".AsOsAgnostic(), "audiobook",
-                    ("ARTIST", "Author"),
+                    (field, value),
                     ("TITLE", "Second Book"))
             };
 

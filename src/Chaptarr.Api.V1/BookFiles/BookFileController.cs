@@ -196,7 +196,7 @@ namespace Chaptarr.Api.V1.BookFiles
             // Prefer persisted tags from DB; fall back to disk read for legacy files without AllTags
             if (bookFile?.AllTags != null && bookFile.AllTags.Count > 0)
             {
-                resource.Tags = bookFile.AllTags;
+                resource.Tags = TagExclusionPolicy.WithoutLegacyId3Placeholders(bookFile.AllTags);
             }
             else
             {

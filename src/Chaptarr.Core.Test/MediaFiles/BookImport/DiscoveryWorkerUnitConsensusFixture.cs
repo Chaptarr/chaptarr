@@ -594,6 +594,15 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Assert.That(readPaths, Does.Not.Contain(otherExtension));
                 Assert.That(persisted, Is.EquivalentTo(new[] { 1, 2 }));
             });
+
+            const string legacy = "{\"iD3v2:CHAP\":[\"[Unknown Frame]\"],\"CUSTOM\":[\"Alpha\"]}";
+            foreach (var item in staged) item.TagsJson = legacy;
+            readPaths.Clear();
+            unit = method.Invoke(worker, new object[] { staged[0], staged, new RootFolder { Path = "/library" } });
+            var candidate = (Dictionary<string, List<string>>)unit.GetType().GetProperty("CandidateTags").GetValue(unit);
+            Assert.That(candidate.Keys, Is.EquivalentTo(new[] { "CUSTOM" }));
+            Assert.That(readPaths, Is.Empty);
+            Assert.That(staged.Select(item => item.TagsJson), Is.All.EqualTo(legacy));
         }
 
         [Test]

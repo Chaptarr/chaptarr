@@ -93,9 +93,11 @@ namespace Chaptarr.Core.Test.MediaFiles
             public int ReadAllTagsAndDurationCalls { get; private set; }
 
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => Tags;
-            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file)
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => throw new InvalidOperationException("Cached read on explicit refresh");
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file)
             {
                 ReadAllTagsAndDurationCalls++;
+                if (Tags == null) throw new System.IO.InvalidDataException("Cannot read metadata");
                 return (Tags, DurationSeconds);
             }
             public string ReadAllTagsAsJson(IFileInfo file) => "{}";
@@ -387,11 +389,14 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void retry_match_uses_stored_evidence_without_refresh_for_fresh_file()
+        public void retry_match_replaces_incomplete_metadata_even_for_an_unchanged_file()
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateUnmappedFile(1, "/books/one.mp3", modified, 100, "Stored Title", 321);
+            file.AllTags["iD3v2:CHAP"] = new() { "[Unknown Frame]" };
+            file.AllTags["ID3v2:BIN:PRIV"] = new() { "[Binary Data]" };
             var context = CreateContext(file, modified, 100);
+            context.Metadata.Tags = new() { ["TITLE"] = new() { "Re-read title" } };
 
             context.Matching.OnMatch = (files, restrictToAuthorId, ctx, call) => new FileMatchResult
             {
@@ -407,16 +412,33 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
             Assert.That(context.Matching.Calls, Has.Count.EqualTo(1));
             Assert.That(context.Matching.Calls[0].Context.AllowV5Identification, Is.False);
-            Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Stored Title" }));
+            Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Re-read title" }));
+            Assert.That(context.Matching.Calls[0].Files[0].AllTags.Keys, Has.None.Contains("D3v2:"));
+            Assert.That(file.AllTags.ContainsKey("iD3v2:CHAP"), Is.False);
             Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
             Assert.That(context.Import.Imports[0].DurationSeconds, Is.EqualTo(321));
-            Assert.That(context.Import.Imports[0].Tags["TITLE"], Is.EqualTo(new[] { "Stored Title" }));
+            Assert.That(context.Import.Imports[0].Tags["TITLE"], Is.EqualTo(new[] { "Re-read title" }));
             Assert.That(context.Import.Imports[0].Size, Is.EqualTo(100));
             Assert.That(context.Import.Imports[0].Modified, Is.EqualTo(modified));
             Assert.That(context.Ingest.PurgedPaths, Is.EqualTo(new[] { "/books/one.mp3" }));
+        }
+
+        [Test]
+        public void retry_failed_read_preserves_metadata_and_staging_without_matching_old_tags()
+        {
+            var modified = DateTime.UtcNow;
+            var file = CreateUnmappedFile(1, "/books/one.mp3", modified, 100, "Stored", 321);
+            var context = CreateContext(file, modified, 100);
+            context.Metadata.Tags = null;
+            context.Sut.Execute(new RetryUnmappedMatchCommand { MediaType = "audiobook" });
+
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
+            Assert.That(context.Ingest.PurgedPaths, Is.Empty);
+            Assert.That(context.Matching.Calls, Is.Empty);
+            Assert.That(file.AllTags["TITLE"], Is.EqualTo(new[] { "Stored" }));
         }
 
         [Test]
@@ -608,6 +630,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     60))
                 .ToList();
             var context = CreateContext(files, modified);
+            context.Metadata.Tags["New"] = new() { "fresh" };
 
             context.Matching.OnMatch = (matchedFiles, restrictToAuthorId, ctx, call) => new FileMatchResult
             {
@@ -622,8 +645,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(250));
             Assert.That(context.Ingest.PurgedPaths, Has.Count.EqualTo(250));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:250", "match:250" }));
             Assert.That(context.Matching.Calls, Has.Count.EqualTo(2));
             Assert.That(context.Matching.Calls[0].Files, Has.Length.EqualTo(250));
             Assert.That(context.Matching.Calls[1].Files, Has.Length.EqualTo(250));
@@ -663,9 +687,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(file.AllTags["TITLE"], Is.EqualTo(new[] { "Fresh Title" }));
             Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Fresh Title" }));
             Assert.That(context.Matching.Calls[0].Files[0].DurationSeconds, Is.EqualTo(999));
-            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(1));
-            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(0));
-            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update:/books/one.mp3", "match:1" }));
+            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(0));
+            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:1", "match:1" }));
         }
 
         [Test]
@@ -698,9 +722,9 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(file.Quality, Is.Not.Null);
             Assert.That(file.MediaType, Is.EqualTo("audiobook"));
-            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(1));
-            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(0));
-            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update:/books/one.mp3", "match:1" }));
+            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(0));
+            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:1", "match:1" }));
         }
 
         [Test]
@@ -907,7 +931,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(add.Config.MonitorMode, Is.Null);
                 Assert.That(add.Config.SpecificBookProviderIds, Is.Null);
                 Assert.That(context.Matching.Calls, Has.Count.EqualTo(3));
-                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
                 Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
                 Assert.That(context.Import.Imports.Single().BookId, Is.EqualTo(11));
                 Assert.That(context.PendingImports.Enqueued, Is.Empty);
@@ -1179,7 +1203,10 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             var fileList = files.ToList();
             var media = new StubMediaFileService { UnmappedFiles = fileList };
-            var metadata = new StubMetadataTagService();
+            var metadata = new StubMetadataTagService
+            {
+                Tags = new Dictionary<string, List<string>>(fileList.First().AllTags, StringComparer.OrdinalIgnoreCase)
+            };
             var disk = DispatchProxy.Create<IDiskProvider, DiskProviderProxy>();
             var diskProxy = (DiskProviderProxy)(object)disk;
             foreach (var file in fileList)

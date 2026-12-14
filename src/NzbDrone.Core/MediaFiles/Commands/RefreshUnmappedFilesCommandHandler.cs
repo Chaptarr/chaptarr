@@ -86,7 +86,7 @@ namespace NzbDrone.Core.MediaFiles.Commands
                         continue;
                     }
 
-                    if (TryRefreshFile(file, fileInfo, out var changed))
+                    if (UnmappedFileStoredEvidence.TryRefresh(file, fileInfo, _metadataTagService, _logger, "[UNMAPPED-REFRESH]", out var changed))
                     {
                         if (changed)
                         {
@@ -159,20 +159,6 @@ namespace NzbDrone.Core.MediaFiles.Commands
             {
                 _logger.Debug(ex, "[UNMAPPED-REFRESH] Could not publish refresh progress");
             }
-        }
-
-        private bool TryRefreshFile(BookFile file, IFileInfo fileInfo, out bool changed)
-        {
-            var refreshed = UnmappedFileStoredEvidence.TryRefreshIfNeeded(
-                file,
-                fileInfo,
-                _metadataTagService,
-                _logger,
-                "[UNMAPPED-REFRESH]",
-                out var evidence);
-
-            changed = refreshed && evidence.Mutated;
-            return refreshed;
         }
 
         private List<BookFile> ResolveUnmappedFiles(UnmappedFilesSelection selection, string mediaType)
