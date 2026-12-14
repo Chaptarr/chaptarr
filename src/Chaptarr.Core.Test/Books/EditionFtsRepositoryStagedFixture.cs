@@ -381,13 +381,13 @@ namespace Chaptarr.Core.Test.Books
 
         [TestCase(DatabaseType.SQLite)]
         [TestCase(DatabaseType.PostgreSQL)]
-        public void production_author_first_recall_keeps_alias_owner_ahead_of_the_broad_book_cutoff(DatabaseType databaseType)
+        public void production_author_first_recall_keeps_credited_persona_ahead_of_the_broad_book_cutoff(DatabaseType databaseType)
         {
             WithSeededFtsRepository(databaseType, (repository, connection) =>
             {
                 var audio = (int)BookMediaType.Audiobook;
                 connection.Execute(@"DELETE FROM ""Editions""; DELETE FROM ""Books""; DELETE FROM ""Authors"";
-                    INSERT INTO ""Authors"" (""Id"", ""Name"") VALUES (1, 'Original Writer'), (2, 'Noise Writer');
+                    INSERT INTO ""Authors"" (""Id"", ""Name"") VALUES (1, 'P J Walsh'), (2, 'Noise Writer');
                     INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""MediaType"")
                     VALUES (1001, 1, 'The Hidden Beacon', @audio), (1002, 1, 'The Hidden Beacon', @ebook);
                     INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""MatchingTitle"", ""NarratorNames"", ""Images"", ""ReadingFormatId"")
@@ -397,17 +397,17 @@ namespace Chaptarr.Core.Test.Books
                 foreach (var id in Enumerable.Range(101, 25))
                 {
                     connection.Execute(@"INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""MediaType"")
-                        VALUES (@id, 2, 'The Hidden Beacon Pen Name', @audio);
+                        VALUES (@id, 2, 'The Hidden Beacon PJ Walsh', @audio);
                         INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""MatchingTitle"", ""NarratorNames"", ""Images"", ""ReadingFormatId"")
-                        VALUES (@id, @id, 'The Hidden Beacon Pen Name', 'the hidden beacon pen name', '[]', '[]', 2);", new { id, audio });
+                        VALUES (@id, @id, 'The Hidden Beacon PJ Walsh', 'the hidden beacon pj walsh', '[]', '[]', 2);", new { id, audio });
                 }
                 RefreshProjections(connection);
                 if (databaseType == DatabaseType.SQLite) repository.RebuildIndex();
 
                 var catalog = new List<Author>
                 {
-                    new() { Id = 1, Name = "Original Writer", Pseudonyms = new List<string> { "Pen Name" } },
-                    new() { Id = 2, Name = "Noise Writer" }
+                    new() { Id = 1, Name = "P J Walsh" },
+                    new() { Id = 2, Name = "Noise Writer", Pseudonyms = new List<string> { "PJ Walsh" } }
                 };
                 var book = new Book { Id = 1001, AuthorId = 1, Title = "The Hidden Beacon", BaseBookId = "hc:target", MediaType = BookMediaType.Audiobook };
                 var bookService = InterfaceProxy.Proxy<IBookService>((method, args) => method.Name switch
@@ -423,7 +423,7 @@ namespace Chaptarr.Core.Test.Books
                     "GetAuthor" => catalog.Single(item => item.Id == (int)args[0]),
                     _ => throw new AssertionException("Unexpected author read " + method.Name)
                 });
-                var terms = new[] { "the", "hidden", "beacon", "pen", "name" };
+                var terms = new[] { "the", "hidden", "beacon", "pj", "walsh" };
                 Assert.That(repository.RecallBooks(null, terms, BookMediaType.Audiobook).Select(row => row.BookId), Does.Not.Contain(1001),
                     "The old broad twenty-book cutoff must actually lose the correct owner.");
                 var logger = LogManager.GetCurrentClassLogger();
@@ -433,7 +433,7 @@ namespace Chaptarr.Core.Test.Books
                 var file = new DiscoveredFileWithMetadata
                 {
                     Path = "/downloads/sample.m4b",
-                    AllTags = new() { ["TITLE"] = new() { "The Hidden Beacon" }, ["COMPOSER"] = new() { "Pen Name" } }
+                    AllTags = new() { ["TITLE"] = new() { "The Hidden Beacon" }, ["COMPOSER"] = new() { "PJ Walsh" } }
                 };
                 var match = matcher.HolyGrailMatchFile(file, BookMediaType.Audiobook);
                 Assert.That(match?.BookId, Is.EqualTo(1001));
