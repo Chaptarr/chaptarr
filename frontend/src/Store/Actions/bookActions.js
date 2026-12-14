@@ -8,13 +8,14 @@ import Icon from 'Components/Icon';
 import { filterTypePredicates, filterTypes, icons, sortDirections } from 'Helpers/Props';
 import { createThunk, handleThunks } from 'Store/thunks';
 import getBookAuthorPath from 'Utilities/Book/getBookAuthorPath';
+import getBookFilingKey from 'Utilities/Book/getBookFilingKey';
 import isLibraryBook from 'Utilities/Book/isLibraryBook';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
 import dateFilterPredicate from 'Utilities/Date/dateFilterPredicate';
 import isBefore from 'Utilities/Date/isBefore';
 import coerceMonitoredBoolean from 'Utilities/Monitoring/coerceMonitoredBoolean';
 import translate from 'Utilities/String/translate';
-import { removeItem, set, update, updateItem } from './baseActions';
+import { REMOVE_ITEM, removeItem, set, update, UPDATE_ITEM, updateItem } from './baseActions';
 import createHandleActions from './Creators/createHandleActions';
 import createRemoveItemHandler from './Creators/createRemoveItemHandler';
 import createSaveProviderHandler from './Creators/createSaveProviderHandler';
@@ -179,8 +180,7 @@ export const filterPredicates = {
 
 export const sortPredicates = {
   title: function(item) {
-    const title = item.title || '';
-    return title.toLowerCase();
+    return getBookFilingKey(item, 'title');
   },
 
   monitored: function(item, _direction, selectedMediaType) {
@@ -325,6 +325,7 @@ export const defaultState = {
   sortDirection: sortDirections.DESCENDING,
   items: [],
   pendingChanges: {},
+  pendingListChanges: null,
   sortPredicates: {
     rating: function(item) {
       return item.ratings.value;
@@ -630,7 +631,7 @@ export const setBookValue = createAction(SET_BOOK_VALUE, (payload) => {
 
 export const actionHandlers = handleThunks({
   [FETCH_BOOKS]: function(getState, payload, dispatch) {
-    const { onComplete, ...query } = payload;
+    const { onComplete, preserveLiveChanges, ...query } = payload;
     const requestId = ++currentFetchRequestId;
 
     if (abortCurrentFetchRequest) {
@@ -638,11 +639,14 @@ export const actionHandlers = handleThunks({
       abortCurrentFetchRequest = null;
     }
 
-    dispatch(set({ section, isFetching: true }));
+    // Only the custom-filter index reads the entire list for one format.
+    const pendingListChanges = preserveLiveChanges ? {} : null;
+    dispatch(set({ section, isFetching: true, pendingListChanges }));
 
     const { request, abortRequest } = createAjaxRequest({
       url: '/book',
-      data: query,
+      // The store's title sorts read the server's filing key, so every fetch asks for it.
+      data: { ...query, include: 'index' },
       traditional: true
     });
 
@@ -654,6 +658,17 @@ export const actionHandlers = handleThunks({
       }
 
       abortCurrentFetchRequest = null;
+
+      const changes = getState().books.pendingListChanges;
+      if (changes && Object.keys(changes).length) {
+        data = data.reduce((books, book) => {
+          const change = changes[book.id];
+          if (change !== null) {
+            books.push(change ? { ...book, ...change } : book);
+          }
+          return books;
+        }, []);
+      }
 
       // Preserve books for other authors we didn't fetch
       if (payload.hasOwnProperty('authorId')) {
@@ -669,7 +684,8 @@ export const actionHandlers = handleThunks({
           section,
           isFetching: false,
           isPopulated: true,
-          error: null
+          error: null,
+          pendingListChanges: null
         })
       ]));
     });
@@ -685,7 +701,8 @@ export const actionHandlers = handleThunks({
         section,
         isFetching: false,
         isPopulated: false,
-        error: xhr.aborted ? null : xhr
+        error: xhr.aborted ? null : xhr,
+        pendingListChanges: null
       }));
     });
 
@@ -873,7 +890,7 @@ export const actionHandlers = handleThunks({
 //
 // Reducers
 
-export const reducers = createHandleActions({
+const reduceBooks = createHandleActions({
 
   [SET_BOOKS_SORT]: createSetClientSideCollectionSortReducer(section),
 
@@ -907,8 +924,36 @@ export const reducers = createHandleActions({
       isPopulated: false,
       error: null,
       items: [],
-      itemMap: {}
+      itemMap: {},
+      pendingListChanges: null
     });
   }
 
 }, defaultState, section);
+
+export function reducers(state, action) {
+  const pending = action.payload?.section === section ? state?.pendingListChanges : null;
+  const id = action.payload?.id;
+  // A late update to a removed book must not re-add it while the read is pending.
+  if (action.type === UPDATE_ITEM && pending?.[id] === null) {
+    return state;
+  }
+
+  const nextState = reduceBooks(state, action);
+  if (!pending) {
+    return nextState;
+  }
+
+  let change = null;
+  if (action.type === UPDATE_ITEM) {
+    const fields = _.omit(action.payload, ['section', 'id', 'updateOnly', 'isSaving']);
+    if (_.isEmpty(fields)) {
+      return nextState;
+    }
+    change = { ...pending[id], ...fields };
+  } else if (action.type !== REMOVE_ITEM) {
+    return nextState;
+  }
+
+  return { ...nextState, pendingListChanges: { ...pending, [id]: change } };
+}

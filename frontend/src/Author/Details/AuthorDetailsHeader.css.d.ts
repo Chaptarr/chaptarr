@@ -10,6 +10,7 @@ interface CssExports {
   'headerContent': string;
   'info': string;
   'links': string;
+  'metadataDate': string;
   'monitorToggleButton': string;
   'overview': string;
   'path': string;

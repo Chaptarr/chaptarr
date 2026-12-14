@@ -457,8 +457,6 @@
     "MissingBooksAuthorNotMonitored": "Livros ausentes (autor não monitorado)",
     "MusicBrainzReleaseID": "ID da versão no MusicBrainz",
     "NoTagsHaveBeenAddedYet": "Você ainda não adicionou etiquetas. Adicione-as para vincular autores a perfis de atraso, restrições ou notificações. Clique em {0} para obter mais informações sobre as etiquetas no Chaptarr.",
-    "WriteAudioTagsScrubHelp": "Remover etiquetas existentes dos ficheiros, deixando apenas as adicionadas pelo Chaptarr.",
-    "WriteTagsSync": "Todos os ficheiros; sincronizar com Goodreads",
     "AllowFingerprintingHelpTextWarning": "Isto exige que o Chaptarr leia partes do ficheiro, o que pode reduzir a velocidade das análises e gerar maior atividade na rede ou no disco.",
     "BackupIntervalHelpText": "Intervalo para criar cópia de segurança das configurações e da base de dados do Chaptarr",
     "DownloadClientCheckDownloadingToRoot": "O cliente {0} coloca as transferências na pasta raiz {1}. Não transfira para a pasta raiz.",

@@ -141,6 +141,7 @@ namespace Chaptarr.Core.Test.Books
                 var change = h.BookChanges.Single();
                 Assert.Multiple(() =>
                 {
+                    Assert.That(change.IsSingleMonitorToggle, Is.True);
                     Assert.That(change.Book.Author.Name, Is.EqualTo(author.Name));
                     Assert.That(change.OldBook.Author.Name, Is.EqualTo(author.Name));
                     Assert.That(change.Book.AudiobookMonitored, Is.False);

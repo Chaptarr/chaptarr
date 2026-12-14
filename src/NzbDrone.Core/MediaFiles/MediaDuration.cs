@@ -5,6 +5,25 @@ namespace NzbDrone.Core.MediaFiles
 {
     public static class MediaDuration
     {
+        private const int AudioTagDurationTolerancePercent = 5;
+
+        public static bool OutsideAudioTagTolerance(long audioSeconds, int? editionSeconds)
+        {
+            if (audioSeconds <= 0 || editionSeconds is not > 0) return false;
+            var listed = (long)editionSeconds.Value;
+            return Math.Abs(audioSeconds - listed) > listed * AudioTagDurationTolerancePercent / 100;
+        }
+
+        internal static string FormatDuration(TimeSpan duration)
+        {
+            if (duration.TotalHours >= 1)
+            {
+                return $"{(int)duration.TotalHours}h {duration.Minutes:D2}m";
+            }
+
+            return $"{duration.TotalMinutes:0.#}m";
+        }
+
         public static bool HasDuration(int? durationSeconds)
         {
             return durationSeconds.HasValue && durationSeconds.Value > 0;

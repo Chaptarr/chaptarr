@@ -50,14 +50,32 @@ namespace Chaptarr.Core.Test.Update
         {
             var requests = new List<HttpRequest>();
             var subject = CreateSubject(new List<UpdatePackage>(), false, requests);
-            var current = new Version("1.2.3");
+            var current = new Version("0.9.1001");
 
-            var result = subject.GetRecentUpdates("develop", current, new Version("1.2.2"));
+            var result = subject.GetRecentUpdates("develop", current, new Version("0.9.1000"));
 
             Assert.That(result.Single().Version, Is.EqualTo(current));
             Assert.That(result.Single().Changes.New, Is.Not.Empty);
             Assert.That(requests.Single().Url.FullUri, Does.StartWith("https://services.chaptarr.com/v1/update/develop/changes?"));
-            Assert.That(requests.Single().Url.FullUri, Does.Contain("prevVersion=1.2.2"));
+            Assert.That(requests.Single().Url.FullUri, Does.Contain("prevVersion=0.9.1000"));
+        }
+
+        [Test]
+        public void history_is_preserved_when_the_installed_version_has_no_notes()
+        {
+            var published = new UpdatePackage
+            {
+                Version = new Version("0.9.1001"),
+                Changes = new UpdateChanges { New = new List<string> { "Published release note" } }
+            };
+            var subject = CreateSubject(new List<UpdatePackage> { published }, false, new List<HttpRequest>());
+
+            // A local build may be newer than the feed without having notes embedded for its own version.
+            var history = subject.GetRecentUpdates("develop", new Version("99.99.99.0"), null);
+
+            var update = history.Single();
+            Assert.That(update.Version, Is.EqualTo(published.Version));
+            Assert.That(update.Changes.New, Is.EqualTo(published.Changes.New));
         }
 
         [TestCase(false)]

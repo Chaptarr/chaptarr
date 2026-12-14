@@ -49,6 +49,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Resources/Logo/ChaptarrSVG-New.svg" />
+    <EmbeddedResource Include="../../release-notes/v*.json" LogicalName="ReleaseNotes.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Books\Calibre\Languages\2to3.json" />
     <EmbeddedResource Include="Books\Calibre\Languages\by3.json" />
     <EmbeddedResource Include="Books\Calibre\Languages\name_map.json" />

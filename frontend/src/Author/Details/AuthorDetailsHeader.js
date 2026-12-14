@@ -15,12 +15,13 @@ import Tooltip from 'Components/Tooltip/Tooltip';
 import { icons, kinds, sizes, tooltipPositions } from 'Helpers/Props';
 import QualityProfileName from 'Settings/Profiles/Quality/QualityProfileName';
 import fonts from 'Styles/Variables/fonts';
+import formatDate from 'Utilities/Date/formatDate';
 import formatBytes from 'Utilities/Number/formatBytes';
 import stripHtml from 'Utilities/String/stripHtml';
 import translate from 'Utilities/String/translate';
 import AuthorAlternateTitles from './AuthorAlternateTitles';
-import AuthorInitialScanStatus from './AuthorInitialScanStatus';
 import AuthorDetailsLinks from './AuthorDetailsLinks';
+import AuthorInitialScanStatus from './AuthorInitialScanStatus';
 import AuthorTagsConnector from './AuthorTagsConnector';
 import styles from './AuthorDetailsHeader.css';
 
@@ -86,6 +87,8 @@ class AuthorDetailsHeader extends Component {
       qualityProfileId,
       monitored,
       status,
+      metadataLastChanged,
+      shortDateFormat,
       overview,
       links,
       images,
@@ -185,12 +188,15 @@ class AuthorDetailsHeader extends Component {
             </div>
 
             <div className={styles.details}>
-              <div>
-                <HeartRating
-                  rating={ratings.value}
-                  iconSize={20}
-                />
-              </div>
+              <HeartRating
+                rating={ratings.value}
+                iconSize={20}
+              />
+              <span className={styles.metadataDate}>
+                {translate('MetadataLastChanged', {
+                  date: metadataLastChanged ? formatDate(metadataLastChanged, shortDateFormat ?? 'll') : translate('NotAvailable')
+                })}
+              </span>
             </div>
 
             <div className={styles.detailsLabels}>
@@ -378,6 +384,8 @@ AuthorDetailsHeader.propTypes = {
   ebookQualityProfileId: PropTypes.number,
   monitored: PropTypes.bool.isRequired,
   status: PropTypes.string.isRequired,
+  metadataLastChanged: PropTypes.string,
+  shortDateFormat: PropTypes.string,
   overview: PropTypes.string,
   initialScanPaths: PropTypes.arrayOf(PropTypes.string),
   links: PropTypes.arrayOf(PropTypes.object).isRequired,

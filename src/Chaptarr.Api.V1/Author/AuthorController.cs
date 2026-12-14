@@ -118,7 +118,7 @@ namespace Chaptarr.Api.V1.Author
 	        private readonly Logger _logger;
 	        private readonly object _importStateLock = new object();
 	        private readonly HashSet<int> _activeImportCommands = new HashSet<int>();
-            private readonly ConcurrentDictionary<int, byte> _pendingAuthorUpdates = new ConcurrentDictionary<int, byte>();
+            private readonly ConcurrentDictionary<int, bool> _pendingAuthorUpdates = new ConcurrentDictionary<int, bool>();
             private readonly Debouncer _authorUpdateDebouncer;
 
 	        public AuthorController(IBroadcastSignalRMessage signalRBroadcaster,
@@ -289,14 +289,14 @@ namespace Chaptarr.Api.V1.Author
                 return mediaType;
             }
 
-            private void QueueAuthorUpdate(int authorId)
+            private void QueueAuthorUpdate(int authorId, bool refreshBookLists = true)
             {
                 if (authorId <= 0)
                 {
                     return;
                 }
 
-                _pendingAuthorUpdates.TryAdd(authorId, 0);
+                _pendingAuthorUpdates.AddOrUpdate(authorId, refreshBookLists, (_, due) => due || refreshBookLists);
                 if (!IsImportActive())
                 {
                     _authorUpdateDebouncer.Execute();
@@ -315,7 +315,7 @@ namespace Chaptarr.Api.V1.Author
                     var authorIds = _pendingAuthorUpdates.Keys.ToArray();
                     foreach (var id in authorIds)
                     {
-                        if (!_pendingAuthorUpdates.TryRemove(id, out _))
+                        if (!_pendingAuthorUpdates.TryRemove(id, out var refreshBookLists))
                         {
                             continue;
                         }
@@ -327,7 +327,7 @@ namespace Chaptarr.Api.V1.Author
                         }
 
                         _authorStatisticsService.InvalidateAuthorCache(id);
-                        BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(author));
+                        BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(author), refreshBookLists);
                     }
                 }
                 catch (Exception ex)
@@ -642,6 +642,14 @@ namespace Chaptarr.Api.V1.Author
             var initializeEbook = createEbook && ShouldApplyInitialBookMonitoring(config.ExistingCatalogMediaTypes.Contains(BookMediaType.Ebook), config.EbookMonitorExistingMode);
             if (initializeAudio || initializeEbook || search)
             {
+                using var writer = BookService.EnterWantedEditionLock(author, _logger);
+                var savedAuthor = _authorService.GetAuthor(author.Id);
+                author.AddOptions = savedAuthor.AddOptions;
+                var previousScanScope = author.AddOptions?.GetInitialScanMediaType();
+                var needsNewMediaFolder = initializeAudio && (!savedAuthor.HasMediaTypeSettings(BookMediaType.Audiobook) ||
+                    string.IsNullOrWhiteSpace(savedAuthor.AudiobookRootFolderPath)) ||
+                    initializeEbook && (!savedAuthor.HasMediaTypeSettings(BookMediaType.Ebook) ||
+                    string.IsNullOrWhiteSpace(savedAuthor.EbookRootFolderPath));
                 author.AddOptions ??= new AddAuthorOptions();
                 if (initializeAudio) author.AddOptions.AudiobookMonitor = config.AudiobookMonitorExistingMode;
                 if (initializeEbook) author.AddOptions.EbookMonitor = config.EbookMonitorExistingMode;
@@ -653,6 +661,7 @@ namespace Chaptarr.Api.V1.Author
                 author.AddOptions.EbookSetupPending |= initializeEbook;
                 author.AddOptions.AudiobookAwaitingMetadata |= initializeAudio && hydrationWarning != null;
                 author.AddOptions.EbookAwaitingMetadata |= initializeEbook && hydrationWarning != null;
+                author.AddOptions.ResetRetryForNewScanScope(previousScanScope, needsNewMediaFolder);
                 _authorService.SetAddOptions(author);
             }
             if (createAudio)
@@ -1297,10 +1306,8 @@ namespace Chaptarr.Api.V1.Author
                 // Persist a stable selection token only after the replacement image has
                 // passed content validation and exists locally.
                 var selectedHash = AuthorImageHashHelper.ComputeStableImageHash(targetImage.Url, targetImage.CoverType);
-                author.SelectedPosterHash = selectedHash;
-
-                // Save the updated author with SelectedPosterHash
-                _authorService.UpdateAuthor(author);
+                if (_authorService.UpdateSelectedPosterHash(author.Id, selectedHash))
+                    BroadcastResourceChange(ModelAction.Updated, author.Id);
 
                 _logger.Info("User set primary photo for author {0} (ID: {1}) to URL: {2} with hash: {3}",
                     author.Name, author.Id, targetImage.Url, selectedHash);
@@ -1396,22 +1403,9 @@ namespace Chaptarr.Api.V1.Author
             }
 
             var rejectedHash = AuthorImageHashHelper.ComputeStableImageHash(rejectedUrl, MediaCoverTypes.Poster);
-            var before = author.Images.Count;
-            author.Images = author.Images
-                .Where(image => image != null && !MediaCoverRendition.IsKnownPlaceholderImageUrl(image.Url))
-                .ToList();
-
-            var clearedSelection = !string.IsNullOrWhiteSpace(author.SelectedPosterHash) &&
-                                   author.SelectedPosterHash == rejectedHash;
-            if (clearedSelection)
-            {
-                author.SelectedPosterHash = null;
-            }
-
-            if (author.Images.Count != before || clearedSelection)
-            {
-                _authorService.UpdateAuthor(author);
-            }
+            _authorService.UpdateSelectedPosterHash(author.Id, null, rejectedHash);
+            // EnsureAuthorImage may already have removed the placeholder from this object.
+            BroadcastResourceChange(ModelAction.Updated, author.Id);
         }
 
 	        [NonAction]
@@ -1427,7 +1421,7 @@ namespace Chaptarr.Api.V1.Author
             // Monitoring an author can edit hundreds of child books in one operation.
             // Reuse the existing author-update coalescer instead of loading and broadcasting
             // the same fully populated author once for every edited book.
-            QueueAuthorUpdate(message.Book.AuthorId);
+            QueueAuthorUpdate(message.Book.AuthorId, refreshBookLists: false);
         }
 
         [NonAction]
@@ -1569,19 +1563,19 @@ namespace Chaptarr.Api.V1.Author
 		        [NonAction]
 		        public void Handle(AuthorAddedEvent message)
 	        {
-	            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+	            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
 	        }
 
         [NonAction]
         public void Handle(AuthorUpdatedEvent message)
         {
-            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
         }
 
         [NonAction]
         public void Handle(AuthorEditedEvent message)
         {
-            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
         }
 
         [NonAction]
@@ -1622,19 +1616,19 @@ namespace Chaptarr.Api.V1.Author
         public void Handle(MediaCoversUpdatedEvent message)
         {
             if (message.Author == null) return;
-            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
         }
 
         [NonAction]
         public void Handle(AuthorScanCompletedEvent message)
         {
-            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
         }
 
         [NonAction]
         public void Handle(AuthorRefreshCompleteEvent message)
         {
-            BroadcastResourceChange(ModelAction.Updated, GetAuthorResource(message.Author));
+            BroadcastResourceChange(ModelAction.Updated, message.Author.Id);
         }
     }
 }

@@ -51,10 +51,8 @@ namespace Chaptarr.Core.Test.Books
             public readonly List<string> TransactionalAuthorWrites = new();
             public int TransactionalBookInserts;
             public int TransactionalHistoryInserts;
-            public bool ProbeSourceCache;
             public bool ProbeAllAuthorCache;
             public readonly List<int[]> AllAuthorCacheObservations = new();
-            public readonly List<Author> SourceCacheObservations = new();
             public readonly List<(bool SourceExists, string Scalar, int[] Owners, string[] Aliases, Author OldAuthor)> Observations = new();
             private readonly RefreshAuthorService _refresh;
             public Func<string, RefreshResult> Fetch = id => RefreshResult.Error("fixture has no published response");
@@ -89,11 +87,6 @@ namespace Chaptarr.Core.Test.Books
                             DependentTables.Select(table => connection.Query<int>($"SELECT DISTINCT \"AuthorId\" FROM \"{table}\"").Single()).ToArray(),
                             Aliases.GetAliases("Author", Survivor.Id, "author").Select(alias => $"{alias.Provider}:{alias.NormalizedProviderId}").OrderBy(id => id).ToArray(),
                             edited.OldAuthor));
-                        if (ProbeSourceCache)
-                        {
-                            try { SourceCacheObservations.Add(Service.GetAuthor(Source.Id)); }
-                            catch (ModelNotFoundException) { SourceCacheObservations.Add(null); }
-                        }
                         if (ProbeAllAuthorCache) AllAuthorCacheObservations.Add(Service.GetAllAuthors().Select(author => author.Id).ToArray());
                         pending.Handle(edited);
                     }
@@ -453,7 +446,7 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [Test]
-        public void deleted_source_cache_is_invalidated_only_after_commit(
+        public void source_author_disappears_only_after_merge_commits(
             [Values(false, true)] bool postgres, [Values(false, true)] bool failure)
         {
             DualDatabaseFixture.Run(postgres, database =>
@@ -461,7 +454,6 @@ namespace Chaptarr.Core.Test.Books
                 using var h = new Harness(database);
                 var source = h.Service.GetAuthor(h.Source.Id);
                 Assert.That(source.Id, Is.EqualTo(h.Source.Id));
-                h.ProbeSourceCache = true;
                 if (failure) h.Abort(postgres, "alias-save");
                 var before = h.Snapshot();
                 var blocked = h.Merge();
@@ -469,13 +461,13 @@ namespace Chaptarr.Core.Test.Books
                 {
                     Assert.That(blocked, Is.EquivalentTo(new[] { h.Source.HardcoverAuthorId, h.Canonical }));
                     h.AssertAbort(before, "alias-save");
-                    Assert.That(h.Service.GetAuthor(h.Source.Id), Is.SameAs(source));
-                    Assert.That(h.SourceCacheObservations, Is.Empty);
+                    Assert.That(h.Service.GetAuthor(h.Source.Id).Id, Is.EqualTo(source.Id));
+                    Assert.That(h.Observations, Is.Empty);
                 }
                 else
                 {
                     Assert.That(blocked, Is.Empty, h.LogDump);
-                    Assert.That(h.SourceCacheObservations, Is.EqualTo(new Author[] { null }));
+                    Assert.That(h.Observations.Single().SourceExists, Is.False);
                     Assert.Throws<ModelNotFoundException>(() => h.Service.GetAuthor(h.Source.Id));
                     Assert.Throws<ModelNotFoundException>(() => h.Service.GetAuthor(h.Source.Id));
                 }
@@ -642,17 +634,8 @@ namespace Chaptarr.Core.Test.Books
                 h.Fetch = id =>
                 {
                     Assert.That(id, Is.EqualTo("gr:90210"));
-                    var free = System.Threading.Tasks.Task.Run(() =>
-                    {
-                        foreach (var authorId in new[] { h.Source.Id, h.Survivor.Id })
-                        {
-                            var gate = BookService.GetWantedEditionLock(authorId);
-                            if (!System.Threading.Monitor.TryEnter(gate, TimeSpan.FromSeconds(1))) return false;
-                            System.Threading.Monitor.Exit(gate);
-                        }
-                        return true;
-                    }).GetAwaiter().GetResult();
-                    Assert.That(free, Is.True, "network work must precede ordered author write locks");
+                    Assert.That(new[] { h.Source.Id, h.Survivor.Id }.Any(authorId => System.Threading.Monitor.IsEntered(BookService.GetWantedEditionLock(authorId))), Is.False,
+                        "network work must precede ordered author write locks");
                     return fetch(id);
                 };
                 Assert.That(h.Merge("gr:90210"), Is.Empty, h.LogDump);

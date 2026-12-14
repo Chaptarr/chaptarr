@@ -93,6 +93,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Proxy<IHistoryService>(),
                     Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
                     new NoOpEventAggregator(),
+                    new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     Proxy<IManageCommandQueue>(),
                     Proxy<ISeriesBookLinkService>(),
                     Proxy<ISeriesService>(),
@@ -194,6 +195,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     CreateBookService(new List<Book> { book }).Service, editionService, new StubRecycleBinProvider(), Proxy<IExtraService>(),
                     new StubMoveBookFiles { DestinationPath = Path.Combine(bookFolder, "Persuasion.m4b"), TransferFilesOnDisk = true },
                     Proxy<IHistoryService>(), Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(), new NoOpEventAggregator(),
+                    new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     Proxy<IManageCommandQueue>(), Proxy<ISeriesBookLinkService>(), Proxy<ISeriesService>(), Proxy<IQualityProfileService>(),
                     Proxy<IM4bConversionService>(), LogManager.GetLogger("ImportApprovedBooksAdditionalCopyFixture"));
 
@@ -251,6 +253,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
                 new NoOpEventAggregator(),
+                new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),

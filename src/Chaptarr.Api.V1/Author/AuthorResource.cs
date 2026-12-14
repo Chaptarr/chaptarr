@@ -34,6 +34,8 @@ namespace Chaptarr.Api.V1.Author
         public string Disambiguation { get; set; }
         public DateTime? Born { get; set; }
         public DateTime? Died { get; set; }
+        [SwaggerSchema("When the metadata server last published a change to this author's catalog. Submitted values are ignored.", ReadOnly = true)]
+        public DateTime? MetadataLastChanged { get; set; }
         public List<Links> Links { get; set; }
 
         public BookResource NextBook { get; set; }
@@ -148,6 +150,7 @@ namespace Chaptarr.Api.V1.Author
                 Disambiguation = model.Disambiguation,
                 Born = model.Born,
                 Died = model.Died,
+                MetadataLastChanged = model.LastUpdated,
 
                 Images = displayImages.JsonClone(),
 

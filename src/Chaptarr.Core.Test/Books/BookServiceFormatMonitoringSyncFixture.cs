@@ -206,7 +206,7 @@ namespace Chaptarr.Core.Test.Books
             public Edition GetEditionByOpenLibraryEditionId(string openLibraryEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions) => _editions.AddRange(editions);
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
             public void UpdateMany(List<Edition> editions, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction, Edition selectedEdition = null) => throw new System.NotSupportedException();
@@ -479,9 +479,28 @@ namespace Chaptarr.Core.Test.Books
             Assert.Multiple(() =>
             {
                 Assert.That(changes, Has.Count.EqualTo(2));
+                Assert.That(changes.Any(change => change.IsSingleMonitorToggle), Is.False);
                 Assert.That(aggregate.Changes.Select(change => change.Book.Id), Is.EqualTo(new[] { first.Id, second.Id }));
                 Assert.That(events.Published.Last(), Is.SameAs(aggregate));
             });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void single_monitor_toggle_reports_when_a_related_book_also_changes(bool sync)
+        {
+            var author = BuildAuthor(1, sync);
+            var audiobook = BuildBook(10, author.Id, BookMediaType.Audiobook, "hc:work-1", monitored: false);
+            var ebook = BuildBook(11, author.Id, BookMediaType.Ebook, "hc:work-1", monitored: false);
+            var repository = new StubBookRepository(new[] { audiobook, ebook });
+            var events = new StubEventAggregator();
+            var service = BuildService(repository, new StubAuthorService(new[] { author }), events);
+
+            service.SetBookMonitored(audiobook.Id, true);
+
+            var changes = events.Published.OfType<BookEditedEvent>().ToList();
+            Assert.That(changes.Select(change => change.Book.Id), Is.EquivalentTo(sync ? new[] { audiobook.Id, ebook.Id } : new[] { audiobook.Id }));
+            Assert.That(changes.All(change => change.IsSingleMonitorToggle == !sync), Is.True);
         }
 
         [TestCase(BookMediaType.Audiobook)]

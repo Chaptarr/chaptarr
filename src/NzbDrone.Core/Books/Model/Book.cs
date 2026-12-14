@@ -34,12 +34,16 @@ namespace NzbDrone.Core.Books
             Images = new List<MediaCover.MediaCover>();
         }
 
+
         // These correspond to columns in the Books table
         // These are metadata entries
         [MemberwiseEqualityIgnore]
         public string ForeignEditionId { get; set; }
         public string TitleSlug { get; set; }
         public string Title { get; set; }
+        [MemberwiseEqualityIgnore]
+        [JsonIgnore]
+        public string SortTitle { get; set; }
         public string Subtitle { get; set; }
         public string OriginalTitle { get; set; }
         public string Overview { get; set; }
@@ -230,6 +234,12 @@ namespace NzbDrone.Core.Books
         public override IEnumerable<string> PrepareForPersistence(IReadOnlyCollection<string> fields)
         {
             foreach (var field in base.PrepareForPersistence(fields)) yield return field;
+            if (fields == null || fields.Contains(nameof(Title)) || fields.Contains(nameof(SortTitle)))
+            {
+                SortTitle = BookTitleDisplay.GetFilingTitle(Title);
+                yield return nameof(SortTitle);
+            }
+
             if (fields == null || fields.Contains(nameof(SeriesName)) || fields.Contains(nameof(SearchSeriesName)))
             {
                 SearchSeriesName = StringSuperNormalizer.NormalizeForFts(SeriesName);

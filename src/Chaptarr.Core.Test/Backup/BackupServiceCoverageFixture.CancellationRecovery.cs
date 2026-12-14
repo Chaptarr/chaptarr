@@ -74,7 +74,7 @@ namespace Chaptarr.Core.Test.Backup
             {
                 foreach (var folders in new[] { sourceFolders, targetFolders })
                 {
-                    new MigrationController(_logger, null).Migrate(ConnectionString(folders.GetDatabase()), new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+                    DualDatabaseFixture.CreateSqliteCloneAt(folders.GetDatabase());
                     SeedAuxiliary(folders);
                     using var main = Open(ConnectionString(folders.GetDatabase()));
                     main.Execute("CREATE TABLE OperationsProbe (Value TEXT); INSERT INTO OperationsProbe VALUES (@Value)", new { Value = folders == sourceFolders ? "source" : "original" });

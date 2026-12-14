@@ -56,13 +56,18 @@ class BookIndexOverview extends Component {
     // Note that this component is lazy loaded by the virtualised view.
     // We want to avoid storing overviews for *all* books which is
     // why it's not put into the redux store
-    const promise = createAjaxRequest({
+    const { request, abortRequest } = createAjaxRequest({
       url: `/book/${id}/overview`
-    }).request;
+    });
+    this.abortOverviewRequest = abortRequest;
 
-    promise.done((data) => {
+    request.done((data) => {
       this.setState({ overview: data.overview });
     });
+  }
+
+  componentWillUnmount() {
+    this.abortOverviewRequest?.();
   }
 
   //

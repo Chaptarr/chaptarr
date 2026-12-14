@@ -123,6 +123,9 @@ namespace NzbDrone.Core.Books
                    OverallStatus == PendingImportStatus.Retrying;
         }
 
+        internal bool RefusedAuthorSetup(BookMediaType mediaType) => !IsActive() &&
+            (mediaType == BookMediaType.Audiobook ? AudiobookStatus : EbookStatus) == PendingImportStatus.Failed;
+
         public bool IsComplete()
         {
             return OverallStatus == PendingImportStatus.PartialSuccess ||

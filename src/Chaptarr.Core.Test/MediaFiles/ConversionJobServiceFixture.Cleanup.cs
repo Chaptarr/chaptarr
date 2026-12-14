@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using Chaptarr.Core.Test.Common;
 using NUnit.Framework;
@@ -73,22 +72,22 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var unknown = Seed("unknown");
                     unknown.RequestJson = "unreadable";
                     rows.SetFields(unknown, job => job.RequestJson);
-                    var deserialize = typeof(ConversionJobService).GetMethod("DeserializeRequest", BindingFlags.NonPublic | BindingFlags.Instance);
-                    var parsed = (ConversionJobRequest)deserialize.Invoke(service, new object[] { rows.FindByDownloadId(expired.DownloadId) });
+
+                    var parsed = service.DeserializeRequest(rows.FindByDownloadId(expired.DownloadId));
                     Assert.That(parsed, Is.Not.Null, "The fixture must satisfy production request validity");
                     Assert.That(parsed.WorkFolder, Is.EqualTo(expired.WorkFolder));
                     Assert.That(parsed.OutputPath, Is.EqualTo(expired.OutputPath));
                     Assert.That(expired.CompletedAt, Is.LessThan(DateTime.UtcNow.AddDays(-7)));
-                    var absent = typeof(ConversionJobService).GetMethod("IsAbsentConversionPath", BindingFlags.NonPublic | BindingFlags.Static);
+
                     foreach (var path in new[] { expired.WorkFolder, expired.OutputPath, parsed.WorkRoot })
-                        Assert.That(absent.Invoke(null, new object[] { path }), Is.True, path);
+                        Assert.That(ConversionJobService.IsAbsentConversionPath(path), Is.True, path);
 
                     var direct = Seed("guarded-delete-positive");
                     rows.DeleteExpiredCancelled(new[] { direct.Id, pending.Id, recent.Id }, DateTime.UtcNow.AddDays(-7));
                     Assert.That(rows.FindByDownloadId(direct.DownloadId), Is.Null, "Guarded SQL must remove an eligible row");
                     Assert.That(rows.FindByDownloadId(pending.DownloadId), Is.Not.Null, "Guarded SQL must preserve discard intent");
                     Assert.That(rows.FindByDownloadId(recent.DownloadId), Is.Not.Null, "Guarded SQL must preserve recent rows");
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(rows.FindByDownloadId(expired.DownloadId), Is.Null);
                     foreach (var kept in new[] { pending, recent, owned, earlier, unknown })
                         Assert.That(rows.FindByDownloadId(kept.DownloadId), Is.Not.Null, kept.DownloadId);

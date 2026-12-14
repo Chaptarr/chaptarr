@@ -20,6 +20,24 @@ const store = createStore(() => ({
 }));
 const root = document.getElementById('root');
 window.preparePhotoFixture = fetchTranslations;
+
+window.photoRequestsStarted = 0;
+window.photoRequestsSettled = new Set();
+function observePoster(poster) {
+  if (!poster || poster.fixtureObservesPhotoRequests) {
+    return;
+  }
+  poster.fixtureObservesPhotoRequests = true;
+  const onPhotoChange = poster.onPhotoChange;
+  poster.onPhotoChange = async(...args) => {
+    const id = ++window.photoRequestsStarted;
+    try {
+      await onPhotoChange(...args);
+    } finally {
+      window.photoRequestsSettled.add(id);
+    }
+  };
+}
 window.renderPhotoFixture = (mode, props, remount = true) => {
   if (remount) {
     ReactDOM.unmountComponentAtNode(root);
@@ -35,6 +53,7 @@ window.renderPhotoFixture = (mode, props, remount = true) => {
       <MemoryRouter>
         <Component
           {...errorProps}
+          ref={mode === 'poster' ? observePoster : null}
           lazy={false}
           size={250}
           coverType="poster"

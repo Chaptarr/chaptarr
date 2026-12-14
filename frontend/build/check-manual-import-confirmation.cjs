@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
 const { chromium } = require('playwright');
+const createRouteCapture = require('./capture-browser-route.cjs');
 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'chaptarr-manual-import-'));
 const artifactRoot = process.env.CHAPTARR_PR194_ARTIFACT_DIR || path.join(
@@ -101,10 +102,7 @@ async function openFixture(browser, items, { width = 1440, theme = 'dark', exist
   const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
   const captured = { manualImports: [], bookFiles: [], commands: [] };
   const errors = [];
-  let resolveCommand = null;
-  const commandReceived = new Promise((resolve) => {
-    resolveCommand = resolve;
-  });
+  const commandCapture = createRouteCapture('ManualImport POST');
   const cssName = fs.readdirSync(path.join(output, 'Content')).find((name) => name.endsWith('.css'));
 
   page.on('pageerror', (error) => errors.push(error.message));
@@ -148,7 +146,7 @@ async function openFixture(browser, items, { width = 1440, theme = 'dark', exist
     if (pathname.endsWith('/command') && request.method() === 'POST') {
       captured.commands.push({ url: request.url(), body: request.postDataJSON() });
       assert.equal(request.postDataJSON().name, 'ManualImport');
-      resolveCommand();
+      commandCapture.capture(captured.commands.at(-1));
       return route.fulfill({ json: { id: 'manual-import-command', name: 'ManualImport', status: 'queued' } });
     }
 
@@ -191,28 +189,14 @@ async function openFixture(browser, items, { width = 1440, theme = 'dark', exist
     await page.getByText(strings.InteractiveImportReplaceExisting, { exact: true }).click();
     await page.getByText(strings.InteractiveImportReplaceExistingMode, { exact: true }).waitFor();
   }
-  return { page, captured, errors, commandReceived };
-}
-
-async function waitForCommand(commandReceived) {
-  let timeout = null;
-  try {
-    await Promise.race([
-      commandReceived,
-      new Promise((resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error('ManualImport POST was not captured')), 5000);
-      })
-    ]);
-  } finally {
-    clearTimeout(timeout);
-  }
+  return { page, captured, errors, commandCapture };
 }
 
 function waitForRelevantResponse(page) {
   return page.waitForResponse((response) => {
     const pathname = new URL(response.url()).pathname;
     return pathname.endsWith('/manualimport/replacementfiles') || (pathname.endsWith('/command') && response.request().method() === 'POST');
-  }, { timeout: 5000 });
+  });
 }
 
 async function assertAddLabelsFit(page) {
@@ -232,17 +216,11 @@ async function saveScreenshot(page, label, width, theme) {
 }
 
 async function assertEventuallyChecked(page, locator, expected) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    if (await locator.isChecked() === expected) {
-      return;
-    }
-    await page.waitForTimeout(25);
-  }
-  assert.equal(await locator.isChecked(), expected);
+  await locator.and(page.locator(expected ? ':checked' : ':not(:checked)')).waitFor();
 }
 
 async function verifyMetadataOnly(browser, width, theme) {
-  const { page, captured, errors, commandReceived } = await openFixture(browser, [metadataItem()], { width, theme });
+  const { page, captured, errors, commandCapture } = await openFixture(browser, [metadataItem()], { width, theme });
   try {
     const rowCheckbox = page.locator('input[name="1"]');
     await rowCheckbox.focus();
@@ -258,7 +236,7 @@ async function verifyMetadataOnly(browser, width, theme) {
 
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
     assert.equal(captured.bookFiles.length, 1, `Metadata-only replacement must confirm an empty local replacement set. ${requestSummary(captured)}`);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1, `Expected one ManualImport POST after keyboard activation. Captured requests: ${requestSummary(captured)}`);
     const body = captured.commands[0].body;
     assert.equal(body.name, 'ManualImport');
@@ -283,11 +261,11 @@ async function verifyMetadataOnly(browser, width, theme) {
 }
 
 async function verifyReplacementDefaultsOff(browser) {
-  const { page, captured, errors, commandReceived } = await openFixture(browser, [localItem()], { replaceExisting: false });
+  const { page, captured, errors, commandCapture } = await openFixture(browser, [localItem()], { replaceExisting: false });
   try {
     await page.getByRole('button', { name: strings.Import, exact: true }).click();
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1);
     assert.equal(captured.commands[0].body.replaceExistingFiles, false);
     assert.equal(captured.commands[0].body.files[0].bookId, 20);
@@ -319,7 +297,7 @@ async function verifyScopedConfirmation(browser) {
 }
 
 async function verifyMixedProceed(browser) {
-  const { page, captured, errors, commandReceived } = await openFixture(browser, [localItem(), metadataItem(11)]);
+  const { page, captured, errors, commandCapture } = await openFixture(browser, [localItem(), metadataItem(11)]);
   try {
     const metadataCheckbox = page.locator('input[name="11"]');
     await metadataCheckbox.focus();
@@ -333,7 +311,7 @@ async function verifyMixedProceed(browser) {
 
     await page.getByRole('button', { name: strings.Proceed, exact: true }).click();
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1, `Proceed must send one ManualImport command. ${requestSummary(captured)}`);
     assert.equal(captured.commands[0].body.files.length, 2);
     assert.deepEqual(captured.commands[0].body.confirmedReplacementFiles, [{ id: 500, bookId: 20, path: '/library/Local Book.epub', associatedPaths: ['/library/Other Narration/Local Book.epub', '/library/cover.jpg'] }]);
@@ -375,7 +353,7 @@ async function verifyReplacementDetails(browser) {
 
 async function verifyUpgradeControls(browser) {
   for (const width of [320, 1440]) {
-    const { page, captured, errors, commandReceived } = await openFixture(browser, [{ ...localItem(), path: '/downloads/Dark Age.m4b', isGraphicAudio: true }], {
+    const { page, captured, errors, commandCapture } = await openFixture(browser, [{ ...localItem(), path: '/downloads/Dark Age.m4b', isGraphicAudio: true }], {
       width, theme: width === 320 ? 'dark' : 'light', existingFiles: false, waiting: true
     });
     try {
@@ -386,7 +364,7 @@ async function verifyUpgradeControls(browser) {
       await recording.selectOption('standard');
       await page.getByRole('button', { name: strings.Import, exact: true }).click();
       await page.waitForFunction(() => window.manualImportCloseCount === 1);
-      await waitForCommand(commandReceived);
+      await commandCapture.next();
       assert.equal(captured.commands.length, 1);
       assert.equal(captured.commands[0].body.replaceExistingFiles, true);
       assert.equal(captured.commands[0].body.files[0].audioProductionOverride, false);
@@ -706,12 +684,12 @@ async function verifySelectionGuards(browser) {
 }
 
 async function verifyLocalWithoutExistingFiles(browser) {
-  const { page, captured, errors, commandReceived } = await openFixture(browser, [localItem()], { existingFiles: false });
+  const { page, captured, errors, commandCapture } = await openFixture(browser, [localItem()], { existingFiles: false });
   try {
     await page.getByRole('button', { name: strings.Import, exact: true }).click();
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
     assert.deepEqual(captured.bookFiles.map((request) => request.bookIds), [['20']]);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1);
     assert.equal(captured.commands[0].body.files[0].bookId, 20);
     assert.equal(captured.commands[0].body.files[0].releaseGroup, 'Selected Audit Group');
@@ -727,7 +705,7 @@ async function verifyConvertedSelection(browser, successful, chooseOriginals = f
     selectByDefault: successful ? false : null
   }));
   const converted = { ...localItem(), id: 12, path: '/library/.chaptarr-conversions/queue-download/work/Dune.m4b', selectByDefault: true };
-  const { page, captured, errors, commandReceived } = await openFixture(browser, successful ? [...originals, converted] : originals,
+  const { page, captured, errors, commandCapture } = await openFixture(browser, successful ? [...originals, converted] : originals,
     { replaceExisting: false });
   try {
     for (const original of originals) {
@@ -757,7 +735,7 @@ async function verifyConvertedSelection(browser, successful, chooseOriginals = f
     }
     await page.getByRole('button', { name: strings.Import, exact: true }).click();
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1);
     assert.deepEqual(captured.commands[0].body.files.map((file) => file.path),
       successful && !chooseOriginals ? [converted.path] : originals.map((file) => file.path));
@@ -774,7 +752,7 @@ async function verifyParentFolderConversions(browser) {
     { ...localItem(), id: 12, path: '/downloads/Messiah/part.mp3', downloadId: 'messiah', selectByDefault: false },
     { ...localItem(), id: 13, path: '/library/.chaptarr-conversions/messiah/work/Messiah.m4b', downloadId: 'messiah', selectByDefault: true }
   ];
-  const { page, captured, errors, commandReceived } = await openFixture(browser, items, { folderMode: true, replaceExisting: false });
+  const { page, captured, errors, commandCapture } = await openFixture(browser, items, { folderMode: true, replaceExisting: false });
   try {
     for (const item of items) {
       await assertEventuallyChecked(page, page.locator(`input[name="${item.id}"]`), item.selectByDefault);
@@ -783,7 +761,7 @@ async function verifyParentFolderConversions(browser) {
     await page.locator('select[name="importMode"]').selectOption('copy');
     await page.getByRole('button', { name: strings.Import, exact: true }).click();
     await page.waitForFunction(() => window.manualImportCloseCount === 1);
-    await waitForCommand(commandReceived);
+    await commandCapture.next();
     assert.equal(captured.commands.length, 1);
     const command = captured.commands[0].body;
     assert.deepEqual(command.files.map((file) => ({ path: file.path, downloadId: file.downloadId })),

@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using Chaptarr.Core.Test.Common;
 using NLog;
@@ -49,11 +48,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                             CreatedAt = DateTime.UtcNow.AddDays(-1), UpdatedAt = DateTime.UtcNow.AddDays(-1) });
                         if (index < ConversionJobRepository.CleanupBatchSize) failed.Add(job);
                     }
-                    var retry = typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance);
-                    retry.Invoke(service, null);
+
+                    service.RetryDiscardCleanup();
                     Assert.That(rows.FindByDownloadId("cleanup-100"), Is.Not.Null);
                     Assert.That(rows.PendingCleanup().First().DownloadId, Is.EqualTo("cleanup-100"));
-                    retry.Invoke(service, null);
+                    service.RetryDiscardCleanup();
                     Assert.That(rows.FindByDownloadId("cleanup-100"), Is.Null, "Permanent failures must not starve later cleanup");
                     Assert.That(failed.All(job => rows.FindByDownloadId(job.DownloadId) != null), Is.True);
                     Assert.That(failed.All(job => File.Exists(Path.Combine(job.WorkFolder, "conversion-artifact.json"))), Is.True);

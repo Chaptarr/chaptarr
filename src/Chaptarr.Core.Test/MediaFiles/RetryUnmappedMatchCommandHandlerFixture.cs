@@ -26,6 +26,8 @@ namespace Chaptarr.Core.Test.MediaFiles
     {
         private sealed class StubMediaFileService : IMediaFileService
         {
+            public System.Collections.Generic.List<NzbDrone.Core.MediaFiles.BookFile> GetExisting(System.Collections.Generic.IEnumerable<int> ids) => throw new System.NotImplementedException();
+
             public void ValidateReplacementFiles(System.Collections.Generic.List<BookFile> replacedFiles,
                 System.Collections.Generic.IReadOnlyCollection<NzbDrone.Core.MediaFiles.BookImport.Manual.ManualImportReplacementFile> confirmedFiles)
                 => throw new System.NotSupportedException("This test adapter does not support replacement validation.");
@@ -97,10 +99,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                 return (Tags, DurationSeconds);
             }
             public string ReadAllTagsAsJson(IFileInfo file) => "{}";
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false) => throw new NotImplementedException();
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();
             public void SyncTags(List<Edition> books) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
         }
 
         private sealed class RecordingMatchingService : IFileMatchingService
@@ -199,6 +201,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => throw new NotImplementedException();
             public void ScheduleRetry(PendingAuthorImport item, string error) => throw new NotImplementedException();
             public bool IsActiveRequest(int id, long version) => true;
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
+
             public void Cancel(int id) => throw new NotImplementedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();

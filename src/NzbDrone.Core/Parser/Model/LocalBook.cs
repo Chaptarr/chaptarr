@@ -32,6 +32,7 @@ namespace NzbDrone.Core.Parser.Model
         public long? GeneratedConversionOutputSize { get; set; }
         public QualityModel GeneratedConversionSourceQuality { get; set; }
         public string GeneratedConversionTagMode { get; set; }
+        public bool ConversionPreservedTagsForDurationMismatch { get; set; }
         public string GeneratedConversionTagManifestJson { get; set; }
         public bool AdditionalFile { get; set; }
         public bool SceneSource { get; set; }

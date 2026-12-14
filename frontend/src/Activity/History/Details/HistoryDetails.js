@@ -53,13 +53,22 @@ function formatChange(oldValue, newValue) {
   );
 }
 
-function formatConversionTagMode(tagMode) {
+function formatConversionTagMode(tagMode, tagManifestJson) {
   if (tagMode === 'clean') {
-    return 'Clean matched tags';
+    return translate('ConversionCleanMatchedTags');
   }
 
   if (tagMode === 'preserve') {
-    return 'Preserve source tags';
+    if (tagManifestJson) {
+      try {
+        if (JSON.parse(tagManifestJson)?.preservedForDurationMismatch === true) {
+          return translate('ConversionPreservedTagsDurationMismatch');
+        }
+      } catch {
+        // Older or unreadable manifests still display the stored mode.
+      }
+    }
+    return translate('ConversionPreserveSourceTags');
   }
 
   return tagMode;
@@ -282,6 +291,7 @@ function HistoryDetails(props) {
       downloadClient,
       downloadClientName,
       tagMode,
+      tagManifestJson,
       message
     } = data;
 
@@ -358,7 +368,7 @@ function HistoryDetails(props) {
           !!tagMode &&
             <DescriptionListItem
               title={translate('ConversionTags')}
-              data={formatConversionTagMode(tagMode)}
+              data={formatConversionTagMode(tagMode, tagManifestJson)}
             />
         }
 

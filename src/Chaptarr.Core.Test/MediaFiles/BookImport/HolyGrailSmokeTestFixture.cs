@@ -299,8 +299,14 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         [TestCase(BookMediaType.Audiobook, true, false)]
         [TestCase(BookMediaType.Ebook, false, false)]
         [TestCase(BookMediaType.Ebook, true, false)]
+        [TestCase(BookMediaType.Audiobook, false, true, "mp3", "Seven and the Swift (International Edition)")]
+        [TestCase(BookMediaType.Audiobook, false, true, "m4b", "Seven and the Swift (International Edition)")]
+        [TestCase(BookMediaType.Audiobook, false, true, "mp3", "Seven and the Swift: An Epic Romantic Fantasy")]
+        [TestCase(BookMediaType.Audiobook, false, true, "m4b", "Seven and the Swift: An Epic Romantic Fantasy")]
+        [TestCase(BookMediaType.Audiobook, false, true, "mp3", "Seven and the Swift: An Epic Romantic Fantasy (Shield of Sparrows Book 3)")]
+        [TestCase(BookMediaType.Audiobook, false, true, "m4b", "Seven and the Swift: An Epic Romantic Fantasy (Shield of Sparrows Book 3)")]
         public void complete_title_should_beat_a_series_container_without_label_priority(
-            BookMediaType media, bool swapLabels, bool includeSeriesTag)
+            BookMediaType media, bool swapLabels, bool includeSeriesTag, string audioFormat = null, string editionTitle = null)
         {
             var target = new Book { Id = 1, AuthorId = 77, Title = "Seven and the Swift", BaseBookId = "hc:2565489",
                 MediaType = media, SeriesName = "Shield of Sparrows", SeriesPosition = "3", AnyEditionOk = true };
@@ -311,7 +317,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             var candidates = new List<EditionFtsMatch>
             {
                 new() { BookId = target.Id, EditionId = 11, AuthorId = 77, AuthorName = "Devney Perry", BookTitle = target.Title,
-                    EditionTitle = target.Title, ReadingFormatId = media == BookMediaType.Audiobook ? 2 : 3, ForeignEditionId = "hc:target", MatchScore = 1 },
+                    EditionTitle = editionTitle ?? target.Title, EditionSubTitle = audioFormat != null ? "An Epic Romantic Fantasy" : null, ReadingFormatId = media == BookMediaType.Audiobook ? 2 : 3, ForeignEditionId = "hc:target", MatchScore = 1 },
                 new() { BookId = generic.Id, EditionId = 22, AuthorId = 77, AuthorName = "Devney Perry", BookTitle = generic.Title,
                     EditionTitle = generic.Title, ReadingFormatId = media == BookMediaType.Audiobook ? 2 : 3, ForeignEditionId = "hc:generic", MatchScore = 100 },
                 new() { BookId = dramatized.Id, EditionId = 33, AuthorId = 77, AuthorName = "Devney Perry", BookTitle = dramatized.Title,
@@ -327,6 +333,31 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             if (includeSeriesTag)
             {
                 tags[swapLabels ? "TITLE" : "ALBUM"] = new() { "Shield of Sparrows 3" };
+            }
+
+            if (audioFormat != null)
+            {
+                var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + "." + audioFormat);
+                try
+                {
+                    System.IO.File.Copy(System.IO.Path.Combine(TestContext.CurrentContext.TestDirectory, "Fixtures", "Audio", "silence." + audioFormat), path);
+                    using (var audio = TagLib.File.Create(path))
+                    {
+                        audio.Tag.Title = editionTitle ?? target.Title;
+                        audio.Tag.Album = target.Title;
+                        audio.Tag.Performers = new[] { "Devney Perry" };
+                        foreach (var pair in new[] { ("SERIES", "Shield of Sparrows"), ("SERIES-PART", "3") })
+                        {
+                            if (audio.GetTag(TagLib.TagTypes.Apple) is TagLib.Mpeg4.AppleTag apple) apple.SetDashBox("com.apple.iTunes", pair.Item1, pair.Item2);
+                            else TagLib.Id3v2.UserTextInformationFrame.Get((TagLib.Id3v2.Tag)audio.GetTag(TagLib.TagTypes.Id3v2), pair.Item1, true).Text = new[] { pair.Item2 };
+                        }
+                        audio.Save();
+                    }
+                    tags = new NzbDrone.Core.MediaFiles.TagExtraction.TagLibSharpExtractor().ExtractTags(path);
+                    NzbDrone.Core.MediaFiles.TagExtraction.TagCanonicalizer.AddCanonicalKeys(tags);
+                    Assert.That(tags["SERIES-PART"], Is.EqualTo(new[] { "3" }));
+                }
+                finally { System.IO.File.Delete(path); }
             }
 
             var match = matching.HolyGrailMatchFile(new DiscoveredFileWithMetadata
@@ -1145,7 +1176,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 public Edition Single() => throw new NotImplementedException();
                 public Edition SingleOrDefault() => throw new NotImplementedException();
                 public PagingSpec<Edition> GetPaged(PagingSpec<Edition> pagingSpec) => throw new NotImplementedException();
-                public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+                public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
                 public Edition FindByForeignEditionId(string foreignEditionId) => throw new NotImplementedException();
                 public List<Edition> FindAllByForeignEditionId(string foreignEditionId) => throw new NotImplementedException();
                 public List<Edition> FindAllByForeignEditionId(IEnumerable<string> ids) => new();
@@ -7980,138 +8011,6 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     Assert.That(match, Is.Not.Null);
                     Assert.That(match.BookId, Is.EqualTo(1));
                     Assert.That(match.EditionId, Is.EqualTo(1));
-                }
-
-                [Test]
-                [Ignore("Upload mislabeled: Jim Dale US recording tagged with the UK title. Revisit.")]
-                public void should_use_book_title_proof_to_select_regional_narrator_edition_without_falling_into_pocket_potters()
-                {
-                    var logger = LogManager.GetCurrentClassLogger();
-                    var containment = new ContainmentValidator(new TagNormalizer(), logger);
-                    const string bookTitle = "Harry Potter and the Philosopher's Stone";
-
-                    var fts = new StubEditionFtsRepository(new List<EditionFtsMatch>
-                    {
-                        new EditionFtsMatch
-                        {
-                            EditionId = 10,
-                            BookId = 1,
-                            EditionTitle = "Harry Potter and the Sorcerer's Stone, Book 1",
-                            BookTitle = bookTitle,
-                            AuthorId = 25,
-                            AuthorName = "J.K. Rowling",
-                            NarratorNames = "Jim Dale",
-                            DurationSeconds = 29880,
-                            ReadingFormatId = 2,
-                            MatchScore = 26.5
-                        },
-                        new EditionFtsMatch
-                        {
-                            EditionId = 11,
-                            BookId = 1,
-                            EditionTitle = bookTitle,
-                            BookTitle = bookTitle,
-                            AuthorId = 25,
-                            AuthorName = "J.K. Rowling",
-                            ReadingFormatId = 3,
-                            MatchScore = 26.5
-                        },
-                        new EditionFtsMatch
-                        {
-                            EditionId = 12,
-                            BookId = 1,
-                            EditionTitle = bookTitle,
-                            BookTitle = bookTitle,
-                            AuthorId = 25,
-                            AuthorName = "J.K. Rowling",
-                            NarratorNames = "Stephen Fry",
-                            DurationSeconds = 29880,
-                            ReadingFormatId = 2,
-                            MatchScore = 26.5
-                        },
-                        new EditionFtsMatch
-                        {
-                            EditionId = 20,
-                            BookId = 2,
-                            EditionTitle = "Harry Potter",
-                            BookTitle = "Pocket Potters",
-                            AuthorId = 25,
-                            AuthorName = "J.K. Rowling",
-                            ReadingFormatId = 1,
-                            MatchScore = 30.0
-                        }
-                    });
-
-                    var books = new[]
-                    {
-                        new Book
-                        {
-                            Id = 1,
-                            AuthorId = 25,
-                            Title = bookTitle,
-                            BaseBookId = "hc:328491",
-                            SeriesName = "Harry Potter",
-                            SeriesPosition = "1"
-                        },
-                        new Book
-                        {
-                            Id = 2,
-                            AuthorId = 25,
-                            Title = "Pocket Potters",
-                            BaseBookId = "gr:268681105"
-                        }
-                    };
-
-                    var svc = new FileMatchingService(
-                        matchingLogger: null,
-                        v5MatchingService: null,
-                        containmentValidator: containment,
-                        pendingAuthorImportService: null,
-                        commandQueue: null,
-                        authorFolderMatchingService: null,
-                        rootFolderService: null,
-                        configService: ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
-                        authorService: new StubAuthorService(new Author { Id = 25, Name = "J.K. Rowling" }),
-                        eventAggregator: null,
-                        authorLibraryService: null,
-                        editionFtsRepository: fts,
-                        bookService: new StubBookService(books),
-                        editionService: null,
-                        editionRepository: null,
-                        mediaInfoExtractor: null,
-                        logger: logger);
-
-                    var file = new DiscoveredFileWithMetadata
-                    {
-                        Path = "/audiobooks/J.K. Rowling/Harry Potter/Harry Potter and the Philosopher's Stone.m4b",
-                        DurationSeconds = 29804,
-                        AllTags = new Dictionary<string, List<string>>
-                        {
-                            { "TITLE", new List<string> { "The Philosophers Stone Track 1" } },
-                            { "ALBUM", new List<string> { "Harry Potter 1 - The Philosophers Stone" } },
-                            { "ALBUMARTIST", new List<string> { "J.K. Rowling" } },
-                            { "ARTIST", new List<string> { "Jim Dale" } }
-                        }
-                    };
-
-                    var match = svc.HolyGrailMatchFile(file, BookMediaType.Audiobook, restrictToAuthorId: 25);
-
-                    Assert.Multiple(() =>
-                    {
-                        Assert.That(match, Is.Not.Null);
-                        Assert.That(match.BookId, Is.EqualTo(1));
-                        Assert.That(match.EditionId, Is.EqualTo(10));
-                        Assert.That(match.Provenance.SupportingSignals.Any(signal =>
-                            signal.Type == "title" &&
-                            signal.Scope == "book" &&
-                            signal.Field == "ALBUM" &&
-                            signal.Expected == bookTitle), Is.True);
-                        Assert.That(match.Provenance.SupportingSignals.Any(signal =>
-                            signal.Type == "narrator" &&
-                            signal.Scope == "edition" &&
-                            signal.Field == "ARTIST" &&
-                            signal.Observed == "Jim Dale"), Is.True);
-                    });
                 }
 
                 [Test]

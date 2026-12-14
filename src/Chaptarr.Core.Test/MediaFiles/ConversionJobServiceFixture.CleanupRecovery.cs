@@ -34,7 +34,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         VALUES (1, 1, 1, 'ÉPISODE', 'Book', @now, 4), (1, 1, 1, 'AMBIGUOUS', 'Book', @now, 4), (1, 1, 1, 'AMBIGUOUS', 'Book', @now, 9)", new { now = DateTime.UtcNow });
                 }
                 new NzbDrone.Core.Datastore.Migration.Framework.MigrationController(NLog.LogManager.GetCurrentClassLogger(), null).Migrate(
-                    connectionString, new NzbDrone.Core.Datastore.Migration.Framework.MigrationContext(NzbDrone.Core.Datastore.Migration.Framework.MigrationType.Main, 130), database.DatabaseType);
+                    connectionString, new NzbDrone.Core.Datastore.Migration.Framework.MigrationContext(NzbDrone.Core.Datastore.Migration.Framework.MigrationType.Main, 132), database.DatabaseType);
                 var repository = new ConversionJobRepository(database, new StubEventAggregator());
                 Assert.That(repository.FindByHistoryDownloadId("ÉPISODE", 4).DownloadId, Is.EqualTo("épisode"));
                 Assert.That(repository.FindByHistoryDownloadId("AMBIGUOUS").DownloadClientId, Is.Zero);
@@ -113,14 +113,14 @@ namespace Chaptarr.Core.Test.MediaFiles
                     var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (state == DownloadHistoryEventType.DownloadGrabbed) reported.Add(request.DownloadId);
                     service.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [4] = reported }));
-                    typeof(ConversionJobService).GetMethod("ReviewOrphanArtifacts", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.ReviewOrphanArtifacts();
                     Assert.That(File.Exists(request.OutputPath), Is.EqualTo(state == DownloadHistoryEventType.DownloadGrabbed));
                     Assert.That(File.Exists(request.Sources[0].Path), Is.True);
                     Assert.That(repository.All(), Is.Empty);
                     if (state == DownloadHistoryEventType.DownloadGrabbed)
                         SeedClientHistory(database, request.DownloadId, DownloadHistoryEventType.DownloadImported);
                     typeof(ConversionJobService).GetField("_orphanNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-                    typeof(ConversionJobService).GetMethod("ReviewOrphanArtifacts", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.ReviewOrphanArtifacts();
                     Assert.That(File.Exists(request.OutputPath), Is.False, "The same service must revisit an artifact when its download becomes terminal");
                 }
                 finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
@@ -176,7 +176,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private static void ReviewAttention(ConversionJobService service)
         {
             typeof(ConversionJobService).GetField("_attentionNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-            typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+            service.ReviewCleanupAttention();
         }
 
         [Test]

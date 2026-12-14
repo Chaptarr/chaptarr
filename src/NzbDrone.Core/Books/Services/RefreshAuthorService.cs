@@ -16,6 +16,7 @@ using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Exceptions;
 using NzbDrone.Core.History;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
@@ -1866,12 +1867,18 @@ namespace NzbDrone.Core.Books
                                     continue;
                                 transaction.Commit();
                             }
-                            target.AudiobookMonitored |= source.AudiobookMonitored;
-                            target.EbookMonitored |= source.EbookMonitored;
-                            target.Editions = _editionService.GetEditionsByBook(target.Id);
-                            target.ForeignEditionId = target.Editions.SingleOrDefault(edition => edition.Monitored)?.ForeignEditionId;
                             deletedSourceIds.Add(source.Id);
-                            PublishIdentityChange(new LibraryIdentityChangedEvent(new[] { source.AuthorId, target.AuthorId }, new[] { source.Id, target.Id }, new[] { source.Id }));
+                            try
+                            {
+                                target.AudiobookMonitored |= source.AudiobookMonitored;
+                                target.EbookMonitored |= source.EbookMonitored;
+                                target.Editions = _editionService.GetEditionsByBook(target.Id);
+                                target.ForeignEditionId = target.Editions.SingleOrDefault(edition => edition.Monitored)?.ForeignEditionId;
+                            }
+                            finally
+                            {
+                                PublishIdentityChange(new LibraryIdentityChangedEvent(new[] { source.AuthorId, target.AuthorId }, new[] { source.Id, target.Id }, new[] { source.Id }));
+                            }
                             _logger.Info("[BOOK-MERGE] Absorbed fileless book {0} into {1}", source.Id, target.Id);
                         }
                         catch (Exception ex)
@@ -3459,7 +3466,7 @@ namespace NzbDrone.Core.Books
         {
             if (_metadataServerHealthGate.CanBeginRequest(out var retryAfter)) return true;
             _logger.Debug("Author refresh retry waiting for metadata server {0}; retry after {1}",
-                _metadataServerHealthGate.SourceName, MetadataServerHealthGate.FormatRetryAfter(retryAfter));
+                _metadataServerHealthGate.SourceName, HttpServiceHealth.FormatRetryAfter(retryAfter));
             return false;
         }
 

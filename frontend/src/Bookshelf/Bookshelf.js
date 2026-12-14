@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import React, { Component } from 'react';
 import { CellMeasurer, CellMeasurerCache } from 'react-virtualized';
 import MediaTypeToggle from 'Author/Details/MediaTypeToggle';
+import Button from 'Components/Link/Button';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import FilterMenu from 'Components/Menu/FilterMenu';
 import PageContent from 'Components/Page/PageContent';
@@ -15,6 +16,7 @@ import VirtualTableRow from 'Components/Table/VirtualTableRow';
 import { align, sortDirections } from 'Helpers/Props';
 import getIndexOfFirstCharacter from 'Utilities/Array/getIndexOfFirstCharacter';
 import getErrorMessage from 'Utilities/Object/getErrorMessage';
+import hasDifferentItemsOrOrder from 'Utilities/Object/hasDifferentItemsOrOrder';
 import translate from 'Utilities/String/translate';
 import getSelectedIds from 'Utilities/Table/getSelectedIds';
 import selectAll from 'Utilities/Table/selectAll';
@@ -72,6 +74,7 @@ class Bookshelf extends Component {
 
   componentDidMount() {
     this.setSelectedState();
+    this.setJumpBarItems();
   }
 
   componentDidUpdate(prevProps) {
@@ -91,10 +94,16 @@ class Bookshelf extends Component {
     }
 
     const mediaTypeChanged = prevProps.selectedMediaType !== selectedMediaType;
+    const itemsChanged = hasDifferentItemsOrOrder(prevProps.items, this.props.items);
 
-    if (mediaTypeChanged) {
-      this.setSelectedState(true);
+    if (mediaTypeChanged || itemsChanged) {
+      this.setSelectedState(mediaTypeChanged);
+    }
+    if (mediaTypeChanged || itemsChanged || prevProps.sortKey !== this.props.sortKey ||
+        prevProps.sortDirection !== this.props.sortDirection) {
       this.setJumpBarItems();
+    }
+    if (mediaTypeChanged) {
       this.cache.clearAll();
     }
 
@@ -175,7 +184,7 @@ class Bookshelf extends Component {
     if (this.state.allUnselected) {
       return [];
     }
-    return getSelectedIds(this.state.selectedState);
+    return this.props.items.filter((item) => this.state.selectedState[item.id]).map((item) => item.id);
   };
 
   setSelectedState = (clearSelection = false) => {
@@ -253,7 +262,7 @@ class Bookshelf extends Component {
         columnIndex={0}
         rowIndex={rowIndex}
       >
-        {({ registerChild }) => (
+        {({ measure, registerChild }) => (
           <VirtualTableRow
             ref={registerChild}
             style={style}
@@ -264,6 +273,7 @@ class Bookshelf extends Component {
               selectedMediaType={selectedMediaType}
               isSelected={selectedState[item.id]}
               onSelectedChange={this.onSelectedChange}
+              onMeasure={measure}
             />
           </VirtualTableRow>
         )}
@@ -310,8 +320,6 @@ class Bookshelf extends Component {
   };
 
   onGridRecompute = (width) => {
-    this.setJumpBarItems();
-    this.setSelectedState();
     this.setState({ estimatedRowSize: this.estimateRowHeight(width) });
     this.cache.clearAll();
   };
@@ -392,7 +400,13 @@ class Bookshelf extends Component {
 
             {
               !isFetching && !!error &&
-                <div>{getErrorMessage(error, 'Failed to load author from API')}</div>
+                <div>
+                  {getErrorMessage(error, translate('NarratorDetailsUnableToLoadBooks'))}
+                  {
+                    this.props.onRetryCounts &&
+                      <Button onPress={this.props.onRetryCounts}>{translate('Retry')}</Button>
+                  }
+                </div>
             }
 
             {
@@ -459,6 +473,7 @@ Bookshelf.propTypes = {
   isFetching: PropTypes.bool.isRequired,
   isPopulated: PropTypes.bool.isRequired,
   error: PropTypes.object,
+  onRetryCounts: PropTypes.func,
   totalItems: PropTypes.number.isRequired,
   items: PropTypes.arrayOf(PropTypes.object).isRequired,
   bookCount: PropTypes.number.isRequired,

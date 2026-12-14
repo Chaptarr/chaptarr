@@ -12,6 +12,7 @@ namespace NzbDrone.Core.AuthorStats
 {
     public interface IAuthorStatisticsService
     {
+        List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds);
         List<AuthorStatistics> AuthorStatistics();
         AuthorStatistics AuthorStatistics(int authorId);
         List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds);
@@ -55,6 +56,11 @@ namespace NzbDrone.Core.AuthorStats
         {
             InvalidateGlobalCaches();
             InvalidateAuthorCaches(authorId);
+        }
+
+        public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds)
+        {
+            return _authorStatisticsRepository.GetBookStatistics(bookIds);
         }
 
         public List<AuthorStatistics> AuthorStatistics()

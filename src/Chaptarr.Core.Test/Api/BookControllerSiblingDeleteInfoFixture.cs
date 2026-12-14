@@ -87,6 +87,7 @@ namespace Chaptarr.Core.Test.Api
                 _getStats = getStats;
             }
 
+            public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds) => throw new NotImplementedException();
             public List<AuthorStatistics> AuthorStatistics() => throw new NotImplementedException();
             public AuthorStatistics AuthorStatistics(int authorId) => _getStats?.Invoke(authorId) ?? new AuthorStatistics();
             public List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds) => authorIds.Select(AuthorStatistics).ToList();
@@ -97,6 +98,8 @@ namespace Chaptarr.Core.Test.Api
 
         private sealed class StubMediaFileService : IMediaFileService
         {
+            public System.Collections.Generic.List<NzbDrone.Core.MediaFiles.BookFile> GetExisting(System.Collections.Generic.IEnumerable<int> ids) => throw new System.NotImplementedException();
+
             public void ValidateReplacementFiles(System.Collections.Generic.List<BookFile> replacedFiles,
                 System.Collections.Generic.IReadOnlyCollection<NzbDrone.Core.MediaFiles.BookImport.Manual.ManualImportReplacementFile> confirmedFiles)
                 => throw new System.NotSupportedException("This test adapter does not support replacement validation.");

@@ -88,6 +88,8 @@ namespace Chaptarr.Core.Test.Books
             public bool SaveProgress(PendingAuthorImport item, PendingAuthorImport previous) => throw new NotImplementedException();
             public void ScheduleRetry(PendingAuthorImport item, string error) => throw new NotImplementedException();
             public bool IsActiveRequest(int id, long version) => true;
+            public void ReconcileSetupCancellation(Author author) => throw new NotSupportedException();
+
             public void Cancel(int id) => throw new NotImplementedException();
             public bool CancelIfQueued(int id) => throw new NotImplementedException();
             public void RetryNow(int id) => throw new NotImplementedException();
@@ -545,7 +547,7 @@ namespace Chaptarr.Core.Test.Books
                     Proxy<NzbDrone.Core.ImportLists.Exclusions.IImportListExclusionService>((method, args) =>
                         method.Name == "FindByForeignId" ? new List<NzbDrone.Core.ImportLists.Exclusions.ImportListExclusion>() : throw new AssertionException(method.Name)),
                     null, null, null, null, null, editions, new EditionSelector(logger),
-                    new EditionMetadataProfileFilter(new TestTermMatcherService()), new TestMetadataProfileService(), logger, queue);
+                    new EditionMetadataProfileFilter(new TestTermMatcherService()), new TestMetadataProfileService(), logger, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  queue);
                 var bookController = new BookController(authors, books, add, editions, new EditionSelector(logger),
                     null, null, null, null, null, null, queue, events, roots,
                     new QualityProfileExistsValidator(new TestQualityProfileService()),
@@ -870,7 +872,7 @@ namespace Chaptarr.Core.Test.Books
                     return method.Invoke(library, args);
                 });
                 new ProcessPendingImportsCommandHandler(pending, workerLibrary, books,
-                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("Author-wide modal must not request work rescue")),
+                    Proxy<IProvideBookInfo>((method, args) => throw new AssertionException("Author-wide modal must not request work rescue")), new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     queue, events, logger).Execute(new ProcessPendingImportsCommand());
                 Assert.That(repository.Find(id), Is.Null, "The actual worker must complete the stored author request");
                 var author = authorRepository.All().Single();
@@ -900,7 +902,7 @@ namespace Chaptarr.Core.Test.Books
                     Assert.That(commands.OfType<NzbDrone.Core.IndexerSearch.MissingBookSearchCommand>(), Is.Empty);
                 });
                 var scan = new AuthorScannedHandler(new BookMonitoredService(authors, books, logger), authors, queue,
-                    Proxy<IBookAddedService>((_, _) => null), events, logger, books);
+                    Proxy<IBookAddedService>((_, _) => null), events, logger, books, pending);
                 scan.Handle(new NzbDrone.Core.MediaFiles.Events.AuthorScannedEvent(author));
                 scan.Handle(new NzbDrone.Core.MediaFiles.Events.AuthorScannedEvent(author));
                 Assert.That(commands.OfType<NzbDrone.Core.IndexerSearch.MissingBookSearchCommand>().Count(), Is.EqualTo(search ? 1 : 0));

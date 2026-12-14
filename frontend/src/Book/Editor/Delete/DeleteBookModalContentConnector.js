@@ -2,22 +2,23 @@ import _ from 'lodash';
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import { bulkDeleteBook } from 'Store/Actions/bookIndexActions';
+import getBookFilingKey from 'Utilities/Book/getBookFilingKey';
 import DeleteBookModalContent from './DeleteBookModalContent';
 
 function createMapStateToProps() {
   return createSelector(
     (state, { bookIds }) => bookIds,
-    (state) => state.books.items,
+    (state) => state.books,
+    (state) => state.bookInfiniteScroll?.entities,
     (state) => state.bookIndex,
-    (bookIds, allBooks, { isDeleting, deleteError }) => {
-      const selectedBook = _.intersectionWith(allBooks, bookIds, (s, id) => {
-        return s.id === id;
-      });
+    (bookIds, books, entities, { isDeleting, deleteError }) => {
+      const selectedBook = bookIds.map((id) => entities?.[id] ?? books.items[books.itemMap?.[id]]).filter(Boolean);
 
-      const sortedBook = _.orderBy(selectedBook, 'title');
+      const sortedBook = _.orderBy(selectedBook, [(item) => getBookFilingKey(item, 'title'), 'id'], ['asc', 'asc']);
 
       const book = _.map(sortedBook, (s) => {
         return {
+          id: s.id,
           title: s.title,
           path: s.path
         };

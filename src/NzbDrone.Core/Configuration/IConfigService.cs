@@ -55,6 +55,7 @@ namespace NzbDrone.Core.Configuration
         bool AudiobookConversionNoUpscale { get; set; }
         string AudiobookConversionAudioChannels { get; set; }
         string AudiobookConversionTagMode { get; set; }
+        bool AudiobookConversionPreserveTagsOnDurationMismatch { get; set; }
         bool EbookConversionEnabled { get; set; }
         string EbookConversionTargetFormat { get; set; }
 
@@ -99,6 +100,8 @@ namespace NzbDrone.Core.Configuration
         string MatchingLogsUploadToken { get; set; }
         WriteAudioTagsType WriteAudioTags { get; set; }
         bool ScrubAudioTags { get; set; }
+        bool EmbedCoverArt { get; set; }
+        bool RequireAudioTagDurationMatch { get; set; }
         WriteBookTagsType WriteBookTags { get; set; }
         bool UpdateCovers { get; set; }
         bool EmbedMetadata { get; set; }

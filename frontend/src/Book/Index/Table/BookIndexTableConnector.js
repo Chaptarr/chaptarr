@@ -1,6 +1,7 @@
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import { setBookSort } from 'Store/Actions/bookIndexActions';
+import getBookColumnsForMediaType from 'Utilities/Book/getBookColumnsForMediaType';
 import BookIndexTable from './BookIndexTable';
 
 function createMapStateToProps() {
@@ -8,11 +9,12 @@ function createMapStateToProps() {
     (state) => state.app.dimensions,
     (state) => state.bookIndex.tableOptions,
     (state) => state.bookIndex.columns,
-    (dimensions, tableOptions, columns) => {
+    (state, props) => props.selectedMediaType,
+    (dimensions, tableOptions, columns, mediaType) => {
       return {
         isSmallScreen: dimensions.isSmallScreen,
         showBanners: tableOptions.showBanners,
-        columns
+        columns: getBookColumnsForMediaType(columns, mediaType)
       };
     }
   );

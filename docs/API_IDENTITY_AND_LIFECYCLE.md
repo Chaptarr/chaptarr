@@ -319,7 +319,7 @@ null
 
 This means the item is queued or not ready. It is not a final not-found response, and it is not a full resource.
 
-For author imports, Chaptarr keeps the request active without an arbitrary attempt ceiling. It uses its ordinary retry cadence (roughly one minute for the first three attempts, then roughly five minutes with jitter) until the metadata server returns a served payload or a typed declared-stop outcome. `PendingAuthorImportResource.maxAttempts` is `0` for this unbounded lifecycle; `attemptCount` remains an observational counter, not a failure threshold.
+For author imports, Chaptarr keeps the request active without an arbitrary attempt ceiling. It waits about 1, 5, 15 and 30 minutes, then 1, 3 and 6 hours, staying at 6 hours (each with jitter), until the metadata server returns a served payload or a typed declared-stop outcome. `PendingAuthorImportResource.maxAttempts` is `0` for this unbounded lifecycle; `attemptCount` is not a failure threshold; it sets the wait. A later request that adds something new is checked once straight away; `attemptCount` is not reset.
 
 When a book add queues an author that is not available yet, `addOptions.searchForNewBook=true` remains attached to that exact media-specific request. `PendingAuthorImportResource.audiobookBooksToSearch` and `ebookBooksToSearch` expose the queued provider IDs; they are durable provider identities, not local Book row IDs. Once the authoritative author catalog imports, Chaptarr resolves those IDs within the requested media type and queues an exact Book search. If the imported catalog does not contain a requested provider ID, Chaptarr logs the missing target and does not broaden the search or synthesize a Book.
 

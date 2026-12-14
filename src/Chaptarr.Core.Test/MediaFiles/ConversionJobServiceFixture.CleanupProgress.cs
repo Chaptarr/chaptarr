@@ -81,7 +81,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         private static void ReviewOrphans(ConversionJobService service)
         {
             typeof(ConversionJobService).GetField("_orphanNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-            typeof(ConversionJobService).GetMethod("ReviewOrphanArtifacts", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+            service.ReviewOrphanArtifacts();
         }
 
         [Test]

@@ -38,7 +38,16 @@ namespace Chaptarr.Core.Test.Books
                 var config = new NLog.Config.LoggingConfiguration();
                 config.AddRuleForAllLevels(sink);
                 factory.Configuration = config;
-                var refresh = Refresh(database, factory.GetLogger("merge-followup"), sync);
+                var events = new IdentityEvents();
+                var reloadFailure = new InvalidOperationException("surviving book edition reload failed");
+                var editionService = InterfaceProxy.Proxy<IEditionService>((method, args) =>
+                {
+                    Assert.That(method.Name, Is.EqualTo(nameof(IEditionService.GetEditionsByBook)));
+                    Assert.That(args, Is.EqualTo(new object[] { library.Source.Id }));
+                    Assert.That(books.Find(other.Id), Is.Null, "the absorbed book must already be deleted when the survivor is reloaded");
+                    throw reloadFailure;
+                });
+                var refresh = Refresh(database, factory.GetLogger("merge-followup"), sync, events, editionServiceOverride: editionService);
                 var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                 var context = typeof(RefreshAuthorService).GetMethod("CreateContext", flags).Invoke(refresh, null);
                 var sorted = new RefreshEntityServiceBase<Author, Book>.SortedChildren
@@ -48,6 +57,7 @@ namespace Chaptarr.Core.Test.Books
                 var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => typeof(RefreshAuthorService).GetMethod("ValidateChildrenRefresh", flags)
                     .Invoke(refresh, new object[] { new Author { Id = library.Source.AuthorId }, context }));
                 var checkpoint = syncRows.FindByAuthorId(library.Source.AuthorId);
+                var failures = error.InnerException.InnerException as AggregateException;
                 Assert.Multiple(() =>
                 {
                     Assert.That(error.InnerException, Is.TypeOf<AuthorIdentityUnverifiedException>());
@@ -56,6 +66,9 @@ namespace Chaptarr.Core.Test.Books
                     Assert.That(new BasicRepository<Edition>(database, null).Get(library.TargetEdition.Id).BookId, Is.EqualTo(library.Target.Id));
                     Assert.That(error.InnerException.ToString(), Does.Contain("pair failed"));
                     Assert.That(books.Find(other.Id), Is.Null, "later pair completed");
+                    Assert.That(failures?.InnerExceptions, Has.Member(reloadFailure));
+                    Assert.That(events.Changed.Single().RemovedBookIds, Is.EqualTo(new[] { other.Id }),
+                        "the committed pair notifies readers even if its survivor cannot be reloaded");
                     Assert.That(checkpoint.SyncFailureCount, Is.EqualTo(1), "one canonical failure write");
                     Assert.That(checkpoint.NextSyncNotBefore, Is.InRange(DateTime.UtcNow.AddMinutes(59), DateTime.UtcNow.AddMinutes(61)));
                     Assert.That(checkpoint.ETag, Is.Null, "next refresh must not skip the failed ownership change");

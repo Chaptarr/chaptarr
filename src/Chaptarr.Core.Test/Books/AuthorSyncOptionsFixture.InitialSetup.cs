@@ -77,7 +77,7 @@ namespace Chaptarr.Core.Test.Books
                     {
                         reachedReadiness = true;
                         cancel = Task.Run(() => h.Pending.Cancel(pending.Id));
-                        observedCancelledRow = rowCancelled.Wait(TimeSpan.FromSeconds(5));
+                        observedCancelledRow = rowCancelled.Wait(TestDeadline.Watchdog);
                         cancelledInsideReadiness = cancel.Wait(TimeSpan.FromMilliseconds(100));
                     }
                     return method.Invoke(h.Authors, args);
@@ -89,7 +89,7 @@ namespace Chaptarr.Core.Test.Books
                 }
                 finally
                 {
-                    Assert.That(cancel?.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(cancel?.Wait(TestDeadline.Watchdog), Is.True);
                 }
                 Assert.That(reachedReadiness, Is.True);
                 Assert.That(observedCancelledRow, Is.True);

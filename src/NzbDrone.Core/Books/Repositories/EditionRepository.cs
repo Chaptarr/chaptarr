@@ -4,6 +4,7 @@ using System.Data;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using Dapper;
 using NLog;
 using NzbDrone.Core.Datastore;
@@ -17,7 +18,7 @@ namespace NzbDrone.Core.Books
         void RefreshProviderAliases(IList<Edition> editions);
         void UpdateMany(IList<Edition> editions, IDbConnection connection, IDbTransaction transaction, Edition selectedEdition = null);
         void UpdateSelection(IList<Edition> editions);
-        List<Edition> GetAllMonitoredEditions();
+        List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds);
         Edition FindByForeignEditionId(string foreignEditionId);
         List<Edition> FindAllByForeignEditionId(string foreignEditionId);
         List<Edition> FindAllByForeignEditionId(IEnumerable<string> ids);
@@ -49,12 +50,20 @@ namespace NzbDrone.Core.Books
     {
         private readonly Logger _logger;
         private readonly IProviderAliasRepository _aliases;
+        private readonly string _bookListColumns;
 
         public EditionRepository(IMainDatabase database, IEventAggregator eventAggregator)
             : base(database, eventAggregator)
         {
             _logger = LogManager.GetCurrentClassLogger();
             _aliases = new ProviderAliasRepository(database, eventAggregator);
+            // Keep the persisted display/identity inputs without reading chapter JSON.
+            // The base repository's mapped write columns exclude the primary key.
+            _bookListColumns = string.Join(", ", base.GetUpdateProperties()
+                .Select(property => property.Name)
+                .Where(name => name != nameof(Edition.Chapters))
+                .Prepend(nameof(Edition.Id))
+                .Select(name => $"\"{name}\""));
         }
 
         public override Edition Insert(Edition edition)
@@ -108,11 +117,19 @@ namespace NzbDrone.Core.Books
             SetFields(editions, edition => edition.ProviderIds);
         }
 
-        public List<Edition> GetAllMonitoredEditions()
+        public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds)
         {
-            // WhereBuilderSqlite requires a concrete value; avoid boolean-expression simplification.
-            var monitored = true;
-            return Query(x => x.Monitored == monitored);
+            if (bookIds.Count == 0)
+            {
+                return new List<Edition>();
+            }
+
+            var postgres = _database.DatabaseType == DatabaseType.PostgreSQL;
+            var books = postgres ? "= ANY(@bookIds)" : "IN (SELECT value FROM json_each(@bookIds))";
+            var sql = $"SELECT {_bookListColumns} FROM \"{_table}\" WHERE \"Monitored\" = true AND \"BookId\" {books}";
+            var parameters = new { bookIds = postgres ? (object)bookIds.ToArray() : JsonSerializer.Serialize(bookIds) };
+            SqlBuilderExtensions.LogQuery(sql, parameters);
+            return _database.Query<Edition>(sql, parameters).ToList();
         }
 
         public int CountMissingMatchingTitles()

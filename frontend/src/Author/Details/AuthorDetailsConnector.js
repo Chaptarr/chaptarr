@@ -565,8 +565,8 @@ class AuthorDetailsConnector extends Component {
     this._isPopulating = true;
 
     // Fetch books specifically for this author with the selected media type
-    const booksFetchParams = { 
-      authorId, 
+    const booksFetchParams = {
+      authorId,
       mediaType: selectedMediaType
     };
     

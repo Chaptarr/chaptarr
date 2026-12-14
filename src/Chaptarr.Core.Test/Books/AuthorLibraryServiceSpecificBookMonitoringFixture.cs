@@ -98,7 +98,8 @@ namespace Chaptarr.Core.Test.Books
             }
 
             public Author GetAuthor(int authorId) => ExistingAuthor?.Id == authorId ? ExistingAuthor : null;
-            public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
+            public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => ExistingAuthor != null && authorIds.Contains(ExistingAuthor.Id)
+                ? new List<Author> { ExistingAuthor } : new List<Author>();
             public List<Author> GetAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
             public List<Author> AddAuthors(List<Author> newAuthors, bool doRefresh) => throw new NotImplementedException();
             public Author FindByName(string title) => null;
@@ -232,7 +233,7 @@ namespace Chaptarr.Core.Test.Books
             public Edition GetEditionByGoogleBooksEditionId(string googleBooksEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
             public void DeleteMany(List<Edition> editions) => throw new NotImplementedException();
             public List<Edition> GetEditionsForRefresh(int bookId) => throw new NotImplementedException();
@@ -350,7 +351,7 @@ namespace Chaptarr.Core.Test.Books
                 new CommandModel { Body = (Command)args[0] });
             var added = Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookAddedService>((_, _) => null);
             new AuthorScannedHandler(new BookMonitoredService(authors, books, logger), authors, queue, added,
-                new StubEventAggregator(), logger, books).Handle(new AuthorScannedEvent(author));
+                new StubEventAggregator(), logger, books, global::Chaptarr.Core.Test.Common.FixturePendingAuthorImports.Empty()).Handle(new AuthorScannedEvent(author));
         }
 
         [Test]

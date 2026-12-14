@@ -53,13 +53,13 @@ namespace Chaptarr.Core.Test.MediaFiles
                         if (route == "reset")
                         {
                             if (unavailable) service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
-                            else typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                            else service.RetryDiscardCleanup();
                             return;
                         }
                         if (route == "attention")
                         {
                             typeof(ConversionJobService).GetField("_attentionNotBefore", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(service, DateTime.MinValue);
-                            typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                            service.ReviewCleanupAttention();
                             return;
                         }
                         if (route == "completed-event") { service.Handle(new DownloadCompletedEvent(tracked, 0)); return; }
@@ -82,7 +82,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         else if (route == "regrab")
                             service.Handle(new BookGrabbedEvent(new RemoteBook()) { DownloadId = request.DownloadId });
                         else
-                            typeof(ConversionJobService).GetMethod("RetryDiscardCleanup", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                            service.RetryDiscardCleanup();
                     }
 
                     Remove(true);
@@ -125,11 +125,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Directory.Move(root, Path.Combine(directory, "offline"));
                     Directory.CreateDirectory(root);
                     var service = CreateService(repository, new UnusedConversionService(), roots: TestRootFolders(root));
-                    var reconcile = typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance);
-                    reconcile.Invoke(service, null);
+
+                    service.Reconcile();
                     Assert.That(repository.FindByDownloadId(request.DownloadId), Is.Not.Null);
                     File.WriteAllText(Path.Combine(root, "available.txt"), "mounted root, workspace genuinely absent");
-                    reconcile.Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(repository.FindByDownloadId(request.DownloadId), Is.Null);
                 }
                 finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }

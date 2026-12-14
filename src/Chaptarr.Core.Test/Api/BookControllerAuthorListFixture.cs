@@ -108,7 +108,12 @@ namespace Chaptarr.Core.Test.Api
                 }),
                 authorStatisticsService: Proxy<IAuthorStatisticsService>(new Dictionary<string, Func<MethodInfo, object[], object>>
                 {
-                    [nameof(IAuthorStatisticsService.AuthorStatistics)] = authorStatisticsHandler
+                    [nameof(IAuthorStatisticsService.AuthorStatistics)] = authorStatisticsHandler,
+                    [nameof(IAuthorStatisticsService.GetBookStatistics)] = (_, args) =>
+                    {
+                        Assert.That((IEnumerable<int>)args[0], Is.Empty);
+                        return new List<BookStatistics>();
+                    }
                 }),
                 mediaFileService: null,
                 coverMapper: Proxy<IMapCoversToLocal>(new Dictionary<string, Func<MethodInfo, object[], object>>

@@ -1,6 +1,8 @@
 let currentPopulator = null;
 let currentReasons = [];
 
+export const bookLibraryRefreshReasons = ['bookSync', 'authorUpdated'];
+
 export function registerPagePopulator(populator, reasons = []) {
   currentPopulator = populator;
   currentReasons = reasons;
@@ -13,16 +15,8 @@ export function unregisterPagePopulator(populator) {
   }
 }
 
-export function repopulatePage(reason) {
-  if (!currentPopulator) {
-    return;
-  }
-
-  if (!reason) {
-    currentPopulator();
-  }
-
-  if (reason && currentReasons.includes(reason)) {
-    currentPopulator();
+export function repopulatePage(reason, ...args) {
+  if (currentPopulator && (!reason || currentReasons.includes(reason))) {
+    currentPopulator(...args);
   }
 }

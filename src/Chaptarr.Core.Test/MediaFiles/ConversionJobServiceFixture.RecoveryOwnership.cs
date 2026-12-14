@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -79,7 +78,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Interlocked.CompareExchange(ref paused, 1, 0) == 0)
                     {
                         released.Set();
-                        if (!proceed.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Post-release settlement was not released");
+                        proceed.Wait();
                     }
                 }
                 var proxy = InterfaceProxy.Proxy<IConversionJobRepository>((method, args) =>
@@ -113,11 +112,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                     outcomeRetryDelay: TimeSpan.FromMilliseconds(10));
                 Task completion = null;
                 ConversionJob replacement = null;
+                Task changeAttempt = null;
                 try
                 {
                     service.Enqueue(request);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    service.DispatchQueuedJobs();
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     completion = service.Completion.Workers;
                     if (change == "request")
                     {
@@ -125,21 +125,25 @@ namespace Chaptarr.Core.Test.MediaFiles
                         ResolveHistoryIdentity();
                     }
                     converter.Release.Set();
-                    Assert.That(released.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(released.Wait(TestDeadline.Watchdog), Is.True);
                     if (change is "replacement" or "removed")
                     {
-                        service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
-                        if (change == "replacement")
+                        changeAttempt = Task.Run(() =>
                         {
-                            var next = CreateRequest(Path.Combine(scope.Root, "next"), request.DownloadId);
-                            next.BookId = request.BookId;
-                            next.Sources = request.Sources;
-                            replacement = service.Enqueue(next);
-                        }
+                            service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
+                            if (change == "replacement")
+                            {
+                                var next = CreateRequest(Path.Combine(scope.Root, "next"), request.DownloadId);
+                                next.BookId = request.BookId;
+                                next.Sources = request.Sources;
+                                replacement = service.Enqueue(next);
+                            }
+                        });
+                        Assert.That(changeAttempt.Wait(TestDeadline.Watchdog), Is.True, "Paused settlement must not block removal or replacement");
                     }
                     Volatile.Write(ref committed, 1);
                     proceed.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                     var saved = repository.FindByDownloadId(request.DownloadId);
                     if (replacement == null)
                         Assert.That(saved, Is.Null, "Committed import settlement must not wait for restart or Reset");
@@ -164,8 +168,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     converter.Release.Set();
                     proceed.Set();
+                    changeAttempt?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
-                    completion?.Wait(TimeSpan.FromSeconds(5));
+                    completion?.Wait(TestDeadline.Watchdog);
                 }
             });
         }
@@ -199,8 +204,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     return method.Invoke(repository, args);
                 });
                 var service = scope.Service = CreateService(proxy, new UnusedConversionService());
-                typeof(ConversionJobService).GetMethod("SettleCommittedImport", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Invoke(service, new object[] { job });
+                service.SettleCommittedImport(job);
                 Assert.Multiple(() =>
                 {
                     Assert.That(settled.DiscardCurrentAttemptOnly, Is.EqualTo(scopeChoice != "all"));
@@ -226,8 +230,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var service = scope.Service = CreateService(repository, new UnusedConversionService(), logger: logs.GetLogger("deleted-settlement"));
                 var job = service.Enqueue(request);
                 repository.Delete(job.Id);
-                typeof(ConversionJobService).GetMethod("SettleCommittedImport", BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Invoke(service, new object[] { job });
+                service.SettleCommittedImport(job);
                 Assert.That(sink.Logs.Any(line => line.StartsWith("Warn|Skipping recovery", StringComparison.Ordinal) &&
                     line.Contains(request.DownloadId, StringComparison.Ordinal) && line.Contains("no longer exists", StringComparison.Ordinal)), Is.True);
                 Assert.That(sink.Logs.Any(line => line.Contains("preserving the newer state", StringComparison.Ordinal)), Is.False);
@@ -265,8 +268,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 try
                 {
                     service.Enqueue(request);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    service.DispatchQueuedJobs();
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     service.RecoverExpiredLeases();
                     Assert.That(sink.Logs.Any(line => line.Contains("Unable to read conversion job request")), Is.False,
                         "A live lease must be skipped before parsing its request or inspecting its files");
@@ -309,8 +312,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 try
                 {
                     service.Enqueue(request);
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    service.DispatchQueuedJobs();
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     shutdown.Cancel();
                     converter.Release.Set();
                     scope.Stop();
@@ -355,7 +358,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     return result;
                 });
                 service = scope.Service = CreateService(proxy, new UnusedConversionService());
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                service.Reconcile();
                 var current = repository.FindByDownloadId(request.DownloadId);
                 Assert.That(current.Status, Is.EqualTo(ConversionJobStatus.Cancelled));
                 Assert.That(JsonSerializer.Deserialize<ConversionJobRequest>(current.RequestJson).DiscardRequested, Is.True);
@@ -386,7 +389,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         Interlocked.CompareExchange(ref paused, 1, 0) == 0)
                     {
                         metadataRead.Set();
-                        if (!releaseMetadata.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Cleanup metadata read was not released");
+                        releaseMetadata.Wait();
                     }
                     // Keep the completed row inspectable without proceeding into filesystem cleanup.
                     if (method.Name == nameof(IConversionJobRepository.Update) && args[0] is ConversionJob { Status: ConversionJobStatus.Completed })
@@ -396,11 +399,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                 using var logs = new LogFactory();
                 var sink = CaptureOrphanLogs(logs);
                 var service = scope.Service = CreateService(proxy, new UnusedConversionService(), logger: logs.GetLogger("settlement-refusal"));
-                var settle = typeof(ConversionJobService).GetMethod("SettleCommittedImport", BindingFlags.NonPublic | BindingFlags.Instance);
+
                 void Settle(ConversionJob job)
                 {
-                    try { settle.Invoke(service, new object[] { job }); }
-                    catch (TargetInvocationException error) when (error.InnerException is SqliteException) { }
+                    try { service.SettleCommittedImport(job); }
+                    catch (SqliteException) { }
                 }
                 Task metadata = null;
                 Task completion = null;
@@ -409,11 +412,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     metadata = Task.Run(() =>
                     {
                         Volatile.Write(ref metadataThread, Environment.CurrentManagedThreadId);
-                        var method = clear ? "ClearCleanupAttention" : "RecordCleanupFailure";
-                        var arguments = clear ? new object[] { request.DownloadId } : new object[] { request.DownloadId, new IOException("new cleanup error") };
-                        typeof(ConversionJobService).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, arguments);
+                        if (clear) service.ClearCleanupAttention(request.DownloadId);
+                        else service.RecordCleanupFailure(request.DownloadId, new IOException("new cleanup error"));
                     });
-                    Assert.That(metadataRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(metadataRead.Wait(TestDeadline.Watchdog), Is.True);
                     var sync = typeof(ConversionJobService).GetField("_sync", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(service);
                     var metadataOwnsGate = !Monitor.TryEnter(sync);
                     if (!metadataOwnsGate) Monitor.Exit(sync);
@@ -421,9 +423,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                     // Fixed code holds the gate, so metadata finishes before settlement.
                     // On old code, force the stale write after settlement to reproduce the loss.
                     if (metadataOwnsGate) releaseMetadata.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                     releaseMetadata.Set();
-                    Assert.That(metadata.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(metadata.Wait(TestDeadline.Watchdog), Is.True);
                     var current = repository.FindByDownloadId(request.DownloadId);
                     if (current.Status == ConversionJobStatus.Completed)
                         Assert.That(JsonSerializer.Deserialize<ConversionJobRequest>(current.RequestJson).DiscardRequested, Is.True,
@@ -443,8 +445,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 finally
                 {
                     releaseMetadata.Set();
-                    metadata?.Wait(TimeSpan.FromSeconds(5));
-                    completion?.Wait(TimeSpan.FromSeconds(5));
+                    metadata?.Wait(TestDeadline.Watchdog);
+                    completion?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
                 }
             });
@@ -467,7 +469,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     method.Name == nameof(IConversionJobRepository.NonCompleted)
                         ? new List<ConversionJob> { stale } : method.Invoke(repository, args));
                 var service = scope.Service = CreateService(proxy, new UnusedConversionService());
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                service.Reconcile();
                 Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Queued));
             });
         }
@@ -501,10 +503,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     converter.Release.Set();
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    Assert.That(committed.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    service.DispatchQueuedJobs();
+                    Assert.That(committed.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.IsRunning(request.DownloadId), Is.True);
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(recoveryWrites, Is.Zero, "A ready row may still belong to a worker saving its outcome");
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.ReadyToImport));
                 }
@@ -532,22 +534,21 @@ namespace Chaptarr.Core.Test.MediaFiles
                 failure.FailOnCall = 1;
                 var converter = new TokenRecordingConversionService { HoldCancellation = true };
                 var service = scope.Service = CreateService(proxy, converter);
-                var reconcile = typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance);
+
                 try
                 {
                     service.Enqueue(request);
-                    Assert.That(Assert.Throws<TargetInvocationException>(() => reconcile.Invoke(service, null)).InnerException,
-                        Is.TypeOf<System.Data.DataException>());
-                    typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.Throws<System.Data.DataException>(service.Reconcile);
+                    service.DispatchQueuedJobs();
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     File.WriteAllText(request.OutputPath, "encoder is still flushing");
                     Assert.That(service.Cancel(request.DownloadId, ConversionRemovalOrigin.UserAction), Is.True);
-                    reconcile.Invoke(service, null);
+                    service.Reconcile();
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelling));
                     Assert.That(File.ReadAllText(request.OutputPath), Is.EqualTo("encoder is still flushing"));
                     Assert.That(service.IsRunning(request.DownloadId), Is.True);
                     converter.Release.Set();
-                    Assert.That(SpinWait.SpinUntil(() => !service.IsRunning(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => !service.IsRunning(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelled));
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
                 }
@@ -582,7 +583,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         ? new List<ConversionJob> { stale } : method.Invoke(repository, args));
                 var service = scope.Service = CreateService(proxy, new UnusedConversionService());
                 if (route == "lease") service.RecoverExpiredLeases();
-                else typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                else service.Reconcile();
                 var saved = repository.FindByDownloadId(request.DownloadId);
                 Assert.That(saved.Status, Is.EqualTo(ConversionJobStatus.Failed));
                 Assert.That(saved.Error, Is.EqualTo("newer encoder failure"));
@@ -609,7 +610,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         !service.IsRunning("same-download") && Interlocked.CompareExchange(ref planted, 1, 0) == 0)
                     {
                         finalizationRead.Set();
-                        if (!allowRetry.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Replacement worker was not admitted");
+                        allowRetry.Wait();
                         throw new SqliteException("Injected read failure after worker ownership was released", 1);
                     }
                     return method.Invoke(emptyMedia, args);
@@ -618,29 +619,31 @@ namespace Chaptarr.Core.Test.MediaFiles
                     new ConversionTrackingService(new StubEventAggregator()),
                     DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(), CreateConfig(), LogManager.GetCurrentClassLogger(),
                     outcomeRetryDelay: TimeSpan.FromMilliseconds(10));
-                var dispatch = typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance);
+
                 Task oldCompletion = null;
+                Task startReplacement = null;
                 try
                 {
                     var first = CreateRequest(scope.Root, "same-download");
                     first.BookId = 42;
                     service.Enqueue(first);
-                    dispatch.Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(first.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
-                    var owners = (IDictionary)typeof(ConversionJobService).GetField("_activeConversions", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(service);
-                    var oldOwner = owners[first.DownloadId];
-                    oldCompletion = ((TaskCompletionSource)oldOwner.GetType().GetProperty("Completion").GetValue(oldOwner)).Task;
+                    oldCompletion = DispatchWorkers(service);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(first.DownloadId), TestDeadline.Watchdog), Is.True);
                     converter.Release.Set();
-                    Assert.That(finalizationRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(finalizationRead.Wait(TestDeadline.Watchdog), Is.True);
                     converter.Release.Reset();
-                    service.Reset(first.DownloadId, repository.FindByDownloadId(first.DownloadId));
                     var next = CreateRequest(Path.Combine(scope.Root, "next"), first.DownloadId);
                     next.BookId = 42;
-                    service.Enqueue(next);
-                    dispatch.Invoke(service, null);
-                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId[first.DownloadId] == 2, TimeSpan.FromSeconds(5)), Is.True);
+                    startReplacement = Task.Run(() =>
+                    {
+                        service.Reset(first.DownloadId, repository.FindByDownloadId(first.DownloadId));
+                        service.Enqueue(next);
+                        service.DispatchQueuedJobs();
+                    });
+                    Assert.That(startReplacement.Wait(TestDeadline.Watchdog), Is.True, "Paused finalization must not block replacement");
+                    Assert.That(SpinWait.SpinUntil(() => converter.CallsByDownloadId[first.DownloadId] == 2, TestDeadline.Watchdog), Is.True);
                     allowRetry.Set();
-                    Assert.That(oldCompletion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(oldCompletion.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(service.IsRunning(next.DownloadId), Is.True, "A retry by the old worker must leave the replacement worker registered");
                     Assert.That(repository.FindByDownloadId(next.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Converting));
                 }
@@ -648,8 +651,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     allowRetry.Set();
                     converter.Release.Set();
+                    startReplacement?.Wait(TestDeadline.Watchdog);
                     scope.Stop();
-                    oldCompletion?.Wait(TimeSpan.FromSeconds(5));
+                    oldCompletion?.Wait(TestDeadline.Watchdog);
                 }
             });
         }
@@ -678,7 +682,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     return result;
                 });
                 service = scope.Service = CreateService(proxy, new UnusedConversionService());
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                service.Reconcile();
                 Assert.That(service.IsRunning(request.DownloadId), Is.False);
                 Assert.That(repository.FindByDownloadId(request.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Cancelled),
                     "Finishing startup before dispatch must not let an old snapshot undo a user's Stop");

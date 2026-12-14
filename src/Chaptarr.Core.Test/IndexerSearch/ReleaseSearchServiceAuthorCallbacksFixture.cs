@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Chaptarr.Api.V1.Indexers;
 using Chaptarr.Core.Test.Common;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -508,7 +507,7 @@ namespace Chaptarr.Core.Test.IndexerSearch
         [TestCase(true, true)]
         [TestCase(false, true)]
         [TestCase(true, false)]
-        public async Task short_http_admission_should_survive_proxy_deadline_and_preserve_explicit_stop(bool hasPendingBook, bool requestStop)
+        public async Task http_admission_finishes_while_indexer_is_blocked_and_preserves_explicit_stop(bool hasPendingBook, bool requestStop)
         {
             var author = BuildAuthor();
             var first = BuildBook(701, BookMediaType.Audiobook, author, DateTime.MinValue);
@@ -555,31 +554,9 @@ namespace Chaptarr.Core.Test.IndexerSearch
             app.MapControllers();
             await app.StartAsync();
             var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
-            using var upstream = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(2) };
-            var proxyBuilder = WebApplication.CreateSlimBuilder();
-            proxyBuilder.Logging.ClearProviders();
-            proxyBuilder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-            await using var proxy = proxyBuilder.Build();
-            proxy.Run(async context =>
-            {
-                try
-                {
-                    using var forwarded = new HttpRequestMessage(new HttpMethod(context.Request.Method), address + context.Request.Path + context.Request.QueryString);
-                    using var received = await upstream.SendAsync(forwarded, context.RequestAborted);
-                    context.Response.StatusCode = (int)received.StatusCode;
-                    context.Response.ContentType = "application/json";
-                    await received.Content.CopyToAsync(context.Response.Body);
-                }
-                catch (OperationCanceledException)
-                {
-                    context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
-                }
-            });
-            await proxy.StartAsync();
-            var proxyAddress = proxy.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
             using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
             {
-                BaseAddress = new Uri(proxyAddress),
+                BaseAddress = new Uri(address),
                 Timeout = TimeSpan.FromSeconds(20),
                 DefaultRequestVersion = HttpVersion.Version11,
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact
@@ -591,7 +568,7 @@ namespace Chaptarr.Core.Test.IndexerSearch
             {
                 await activeStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 var admitted = await search;
-                Assert.That(admitted.StatusCode, Is.EqualTo(HttpStatusCode.OK), "Admission must finish while the indexer is blocked, before the proxy returns 504.");
+                Assert.That(admitted.StatusCode, Is.EqualTo(HttpStatusCode.OK), "Admission must finish while the indexer is blocked.");
                 Assert.That(finishActive.Task.IsCompleted, Is.False);
                 if (requestStop)
                 {

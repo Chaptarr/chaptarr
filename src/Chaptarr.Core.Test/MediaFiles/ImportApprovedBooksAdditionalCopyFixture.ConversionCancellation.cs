@@ -133,7 +133,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     MediaFiles, new StubMetadataTagService(), new StubMediaInfoExtractor(),
                     Proxy<IAuthorService>(), CreateBookService(new List<Book> { _book }).Service, CreateEditionService(new List<Edition> { _edition }),
                     new StubRecycleBinProvider(), Proxy<IExtraService>(), Mover, Proxy<IHistoryService>(),
-                    Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(), events,
+                    Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(), events, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     Proxy<IManageCommandQueue>(), Proxy<ISeriesBookLinkService>(), Proxy<ISeriesService>(),
                     Proxy<IQualityProfileService>(), Converter, LogManager.GetCurrentClassLogger(), Tracking,
                     conversionJobService: Jobs, customFormatCalculationService: enforceCustomFormats ? RecordingFormats() : null);
@@ -435,7 +435,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 h.ExecuteOutputWithoutDownloadId(false, untracked: true);
                 Assert.That(h.MediaFiles.FilesByBook.Single().Path, Is.EqualTo(h.Mover.DestinationPath));
                 Assert.That(File.Exists(h.Mover.DestinationPath), Is.True);
-                typeof(ConversionJobService).GetMethod("Reconcile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(h.Jobs, null);
+                h.Jobs.Reconcile();
                 Assert.That(h.Jobs.Get(h.DownloadId)?.Status, Is.Null.Or.EqualTo(ConversionJobStatus.Completed));
                 Assert.That(h.Jobs.GetCompletedConversion(h.DownloadId), Is.Null);
                 Assert.That(h.Converter.Calls, Is.EqualTo(1));
@@ -644,8 +644,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 request.CleanupNotBefore = DateTime.UtcNow.AddSeconds(-1);
                 kept.RequestJson = JsonSerializer.Serialize(request);
                 repository.Update(kept);
-                typeof(ConversionJobService).GetMethod("ReviewCleanupAttention", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                    .Invoke(h.Jobs, null);
+                h.Jobs.ReviewCleanupAttention();
                 Assert.That(h.Jobs.Get(h.DownloadId), Is.Null);
                 Assert.That(h.ImportPass().Single().Result, Is.EqualTo(ImportResultType.Pending));
                 h.RunQueuedWorker();

@@ -179,7 +179,7 @@ namespace NzbDrone.Core.MediaFiles
             UpdatedAt = job.UpdatedAt
         };
 
-        private void ReviewCleanupAttention()
+        internal void ReviewCleanupAttention()
         {
             lock (_sync)
             {
@@ -211,15 +211,16 @@ namespace NzbDrone.Core.MediaFiles
                     {
                         EnsureCleanupRootAvailable(job.WorkFolder, ref libraryRoots, availableRoots);
                         // The workspace was removed externally; no encoder owns it now.
-                        if (!TryRecover(job, current =>
+                        lock (_sync)
                         {
-                            job = current;
+                            job = GetRecoverableJob(job, null, out _);
+                            if (job == null) continue;
                             if (IsWaitingForOutput(job, this))
                             {
                                 MarkFailed(job, "Conversion workspace was removed before conversion completed.");
                                 job.UpdatedAt = _repository.Get(job.Id).UpdatedAt;
                             }
-                        })) continue;
+                        }
                         if (job.IsLibrary)
                         {
                             // No download stands behind a library job; settle it from its own row.
@@ -243,7 +244,7 @@ namespace NzbDrone.Core.MediaFiles
             LogCleanupPass("attention review", started, jobs.Count, attempted);
         }
 
-        private void ClearCleanupAttention(string downloadId)
+        internal void ClearCleanupAttention(string downloadId)
         {
             lock (_sync)
             {
@@ -276,7 +277,7 @@ namespace NzbDrone.Core.MediaFiles
         private int _orphanDeferredAfterId;
         private string _invalidOrphanProgress;
 
-        private void ReviewOrphanArtifacts()
+        internal void ReviewOrphanArtifacts()
         {
             if (_orphanNotBefore > DateTime.UtcNow) return;
             _orphanNotBefore = DateTime.UtcNow.AddMinutes(1);

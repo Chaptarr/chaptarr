@@ -35,6 +35,9 @@ namespace NzbDrone.Core.Books
         public string Asin { get; set; }
         public List<string> Asins { get; set; } = new List<string>(); // All ASINs including regional variants
         public string Title { get; set; }
+        [MemberwiseEqualityIgnore]
+        [JsonIgnore]
+        public string SortTitle { get; set; }
         public string Subtitle { get; set; }
         public string MatchingTitle { get; set; } // Pre-normalized for FTS: lowercase, possessives merged, diacritics stripped
         public string Language { get; set; }
@@ -125,6 +128,12 @@ namespace NzbDrone.Core.Books
         public override IEnumerable<string> PrepareForPersistence(IReadOnlyCollection<string> fields)
         {
             foreach (var field in base.PrepareForPersistence(fields)) yield return field;
+            if (fields == null || fields.Contains(nameof(Title)) || fields.Contains(nameof(SortTitle)))
+            {
+                SortTitle = Title == null ? null : BookTitleDisplay.GetFilingTitle(Title);
+                yield return nameof(SortTitle);
+            }
+
             if (fields == null || fields.Contains(nameof(Subtitle)) || fields.Contains(nameof(SearchSubtitle)))
             {
                 SearchSubtitle = StringSuperNormalizer.NormalizeForFts(Subtitle);
