@@ -53,6 +53,9 @@ namespace NzbDrone.Core.MediaFiles
             // Writing mode / contributor backup
             "primary-writing-mode", "contributor_bkp",
 
+            // Calibre library timestamps and EPUB revisions stay visible in file details.
+            "calibre:timestamp", "XMP:calibre:timestamp", "dcterms:modified", "date_modification",
+
             // Copyright/rights boilerplate — legal text frequently names unrelated authors,
             // series, publishers, and years. Keep it stored for display, never as match evidence.
             "copyright", "rights", "TCOP", "©cpy", "cprt",

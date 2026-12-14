@@ -305,6 +305,37 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             }
         }
 
+        [TestCase("calibre:timestamp")]
+        [TestCase("XMP:calibre:timestamp")]
+        [TestCase("dcterms:modified")]
+        [TestCase("date_modification")]
+        public void library_and_edit_dates_cannot_choose_an_edition(string field)
+        {
+            var editions = new[] { 2010, 2019 }.Select(year => new EditionFtsMatch
+            {
+                EditionId = year, BookId = 1, AuthorId = 25, AuthorName = "Test Author",
+                EditionTitle = "Paper Lanterns", BookTitle = "Paper Lanterns", ReadingFormatId = 3,
+                ReleaseDate = new DateTime(year, 9, 8), Monitored = year == 2010
+            }).ToList();
+            const string date = "2019-09-08T01:23:45Z";
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = "/ebooks/book.epub",
+                AllTags = new() { ["title"] = new() { "Paper Lanterns" }, [field] = new() { date } }
+            };
+
+            var match = CreateSut(editions).HolyGrailMatchFile(file, BookMediaType.Ebook, 25);
+            Assert.That(match?.EditionId, Is.EqualTo(2010));
+            Assert.That(match.Provenance.SupportingSignals.Select(s => s.Type),
+                Has.None.EqualTo("publication_date").And.None.EqualTo("publication_year"));
+
+            file.AllTags["custom:timestamp"] = new() { date };
+            match = CreateSut(editions).HolyGrailMatchFile(file, BookMediaType.Ebook, 25);
+            Assert.That(match?.EditionId, Is.EqualTo(2019));
+            Assert.That(match.Provenance.SupportingSignals.Single(s => s.Type == "publication_date").Field,
+                Is.EqualTo("custom:timestamp"));
+        }
+
         [TestCase("2022-09-08T21:22:26Z")]
         [TestCase("2022-09-09")]
         public void avonlea_keeps_date_evidence_when_two_years_have_catalog_editions(string published)
