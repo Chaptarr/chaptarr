@@ -187,6 +187,36 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         }
 
         [Test]
+        public void group_title_survives_another_owner_without_reusing_its_consensus_source_as_detail()
+        {
+            var frank = new Book { Id = 1, AuthorId = 77, Title = "Frank Herbert", BaseBookId = "hc:frank-work", MediaType = BookMediaType.Audiobook };
+            var jim = new Book { Id = 2, AuthorId = 78, Title = "Other Book", BaseBookId = "hc:jim-work", MediaType = BookMediaType.Audiobook };
+            var candidates = new List<EditionFtsMatch>
+            {
+                new() { BookId = 1, EditionId = 11, AuthorId = 77, AuthorName = "Frank Herbert", BookTitle = frank.Title, EditionTitle = frank.Title, ReadingFormatId = 2, ForeignEditionId = "hc:frank-edition" },
+                new() { BookId = 2, EditionId = 22, AuthorId = 78, AuthorName = "Jim Dale", BookTitle = jim.Title, EditionTitle = jim.Title, NarratorNames = "Frank Herbert", ReadingFormatId = 2, ForeignEditionId = "hc:jim-edition" }
+            };
+            var members = new List<Dictionary<string, List<string>>>
+            {
+                new() { ["F"] = new() { "Frank Herbert" }, ["OWNER"] = new() { "Jim Dale" }, ["WORK"] = new() { "Other Book" }, ["AA1"] = new() { "Frank Herbert" } },
+                new() { ["F"] = new() { "Frank Herbert" }, ["OWNER"] = new() { "Jim Dale" }, ["WORK"] = new() { "Other Book" }, ["AA2"] = new() { "Frank Herbert" } }
+            };
+            var matcher = CreateOwnSeriesTitleMatcher(new[] { frank, jim }, candidates, "Frank Herbert");
+            var trace = new RecordingTraceSink();
+            ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
+                .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(matcher)).Value = trace;
+            matcher.HolyGrailMatchFile(new DiscoveredFileWithMetadata
+            {
+                Path = "/downloads/group.m4b", GroupMemberTags = members,
+                AllTags = UnitTagConsensusBuilder.BuildConsensus(members, includeSharedText: true)
+            }, BookMediaType.Audiobook, restrictToAuthorId: null);
+            Assert.That(trace.Events.Any(evt => evt.EventType == "fts_stage2_group_title_field_assigned" &&
+                evt.Data.GetValueOrDefault("field") == "F"), Is.True, "Another owner's query cannot erase the member-proven title.");
+            Assert.That(trace.Events.Any(evt => evt.EventType == "fts_stage2_detail_field_assigned" &&
+                evt.Data.GetValueOrDefault("field") == "F[0]"), Is.False, "The same consensus source cannot also vote as detail.");
+        }
+
+        [Test]
         public void a_complete_title_equal_to_its_series_must_not_create_partial_title_evidence()
         {
             var book = new Book { Id = 1, AuthorId = 77, Title = "The Graveyard Book", SeriesName = "The Graveyard Book", MediaType = BookMediaType.Audiobook };
@@ -664,7 +694,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             var method = typeof(FileMatchingService).GetMethod("BuildTitleOccurrenceExplanations", BindingFlags.Instance | BindingFlags.NonPublic);
             var rows = (IEnumerable)method.Invoke(matching, new object[]
             {
-                candidate, evidence, VocabularyTags(field), media, new Dictionary<int, Book> { [1] = new Book { Id = 1 } }, false
+                candidate, evidence, VocabularyTags(field), media, new Dictionary<int, Book> { [1] = new Book { Id = 1 } }, false, null
             });
             return rows.Cast<object>().Select(row =>
                 (((HashSet<int>)row.GetType().GetProperty("MeaningfulConsumedIndexes").GetValue(row)).Count,
@@ -968,6 +998,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                             ? candidate.NarratorNames
                             : candidate.Publisher;
                         candidate.Stage2FieldHits = ResidualQueries
+                            .Where(query => query.AppliesToBook(candidate.BookId))
                             .Select(query => new EditionFtsFieldHit
                             {
                                 FieldKey = query.Key,

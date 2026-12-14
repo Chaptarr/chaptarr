@@ -69,7 +69,7 @@ namespace Chaptarr.Core.Test.Common
                 var titleTokens = ReleaseTitleMatchScorer.Tokenize(candidate.MatchingTitle ?? candidate.EditionTitle ?? candidate.BookTitle).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var detailTokens = ReleaseTitleMatchScorer.Tokenize(mediaType == BookMediaType.Audiobook ? candidate.NarratorNames : candidate.Publisher).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 candidate.BroadRecallScore = books[candidate.BookId].MatchScore;
-                candidate.Stage2FieldHits = queries.Select(query => new EditionFtsFieldHit
+                candidate.Stage2FieldHits = queries.Where(query => query.AppliesToBook(candidate.BookId)).Select(query => new EditionFtsFieldHit
                 {
                     FieldKey = query.Key,
                     SourceFields = query.SourceFields,
