@@ -127,6 +127,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
                 return Recalls.Take(limit).ToList();
             }
 
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20) => throw new NotSupportedException();
+
             public List<EditionFtsMatch> RankEditions(
                 IReadOnlyCollection<BookFtsMatch> recalledBooks,
                 IReadOnlyCollection<EditionFtsFieldQuery> fieldQueries,

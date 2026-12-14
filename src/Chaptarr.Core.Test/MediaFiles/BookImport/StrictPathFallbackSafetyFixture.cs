@@ -13,6 +13,7 @@ using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.BookImport;
 using NzbDrone.Core.MediaFiles.BookImport.Services;
 using NzbDrone.Core.MetadataSource.BookInfo;
+using NzbDrone.Core.RootFolders;
 
 namespace Chaptarr.Core.Test.MediaFiles.BookImport
 {
@@ -66,14 +67,14 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
         private sealed class StubAuthorService : IAuthorService
         {
-            private readonly Author _author;
+            private readonly List<Author> _authors;
 
-            public StubAuthorService(Author author)
+            public StubAuthorService(params Author[] authors)
             {
-                _author = author;
+                _authors = authors.ToList();
             }
 
-            public Author GetAuthor(int authorId) => _author;
+            public Author GetAuthor(int authorId) => _authors.FirstOrDefault(author => author.Id == authorId);
 
             public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
 
@@ -82,11 +83,11 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public List<Author> AddAuthors(List<Author> newAuthors, bool doRefresh) => throw new NotImplementedException();
             public Author FindByProviderId(string provider, string providerId) => throw new NotImplementedException();
             public Author FindByName(string title) => throw new NotImplementedException();
-            public List<Author> GetCandidates(string title) => throw new NotImplementedException();
+            public List<Author> GetCandidates(string title) => _authors.Where(author => string.Equals(author.Name, title, StringComparison.OrdinalIgnoreCase)).ToList();
             public List<Author> GetReportCandidates(string reportTitle) => throw new NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new NotImplementedException();
             public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new NotImplementedException();
-            public List<Author> GetAllAuthors(bool bypassCache = false) => throw new NotImplementedException();
+            public List<Author> GetAllAuthors(bool bypassCache = false) => _authors;
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new NotImplementedException();
             public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
@@ -152,6 +153,13 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         private sealed class CompetingAuthorEditionFtsRepository : StagedEditionFtsStub
         {
             public readonly List<List<string>> Calls = new();
+            public readonly List<int[]> ScopedOwners = new();
+            public override List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> ids, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20)
+            {
+                ScopedOwners.Add(ids.OrderBy(id => id).ToArray());
+                return base.RecallBooksForAuthors(ids, tokens, mediaType, trace, limit);
+            }
 
             public override bool FtsTableExists() => true;
             public override void RebuildIndex() { }
@@ -165,12 +173,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     .ToList();
                 Calls.Add(tokenList);
 
-                if (!tokenList.Contains("whipping") || !tokenList.Contains("star"))
-                {
-                    return new List<EditionFtsMatch>();
-                }
-
-                return new List<EditionFtsMatch>
+                var candidates = new List<EditionFtsMatch>
                 {
                     new EditionFtsMatch
                     {
@@ -180,6 +183,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         BookTitle = "Whipping Star",
                         AuthorId = 6,
                         AuthorName = "Frank Herbert",
+                        NarratorNames = "Brian Herbert",
                         MatchScore = 12
                     },
                     new EditionFtsMatch
@@ -193,6 +197,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         MatchScore = 8
                     }
                 };
+                return candidates.Where(candidate => candidate.AuthorId == 6
+                    ? tokenList.Contains("whipping") && tokenList.Contains("star")
+                    : tokenList.Contains("brian")).ToList();
             }
         }
 
@@ -297,8 +304,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             Assert.That(result.MatchedFiles, Is.Empty);
             Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(1));
-            Assert.That(fts.Calls.Any(call => call.Tokens.Contains("brian") || call.Tokens.Contains("herbert")), Is.False);
-            Assert.That(fts.Calls.Any(call => call.Tokens.Contains("whipping")), Is.True);
+            Assert.That(fts.Calls, Is.Empty);
+            Assert.That(fts.AuthorScopedCalls, Is.Not.Empty);
+            Assert.That(fts.AuthorScopedCalls.All(call => call.AuthorIds.Count == 0 && call.Terms.Contains("whipping")), Is.True);
         }
 
         [Test]
@@ -355,8 +363,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             Assert.That(result.MatchedFiles, Is.Empty);
             Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(2));
-            Assert.That(fts.Calls.Any(call => call.Tokens.Contains("brian") || call.Tokens.Contains("herbert")), Is.False);
-            Assert.That(fts.Calls.Any(call => call.Tokens.Contains("whipping")), Is.True);
+            Assert.That(fts.Calls, Is.Empty);
+            Assert.That(fts.AuthorScopedCalls, Is.Not.Empty);
+            Assert.That(fts.AuthorScopedCalls.All(call => call.AuthorIds.Count == 0 && call.Terms.Contains("whipping")), Is.True);
         }
 
         [Test]
@@ -406,12 +415,16 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(fts.Calls, Is.Empty);
         }
 
-        [Test]
-        public async Task competing_embedded_author_should_block_path_author_override()
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        public async Task path_fallback_setting_controls_recovery_after_embedded_author_scope_miss(bool inferOwner, bool allowPathFallback)
         {
             var logger = LogManager.GetCurrentClassLogger();
             var containment = new ContainmentValidator(new TagNormalizer(), logger);
             var fts = new CompetingAuthorEditionFtsRepository();
+            var roots = inferOwner ? InterfaceProxy.Proxy<IRootFolderService>((method, _) => "/audiobooks") : null;
 
             var svc = new FileMatchingService(
                 matchingLogger: new NullMatchingUploadLogger(),
@@ -419,10 +432,10 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 containmentValidator: containment,
                 pendingAuthorImportService: null,
                 commandQueue: null,
-                authorFolderMatchingService: null,
-                rootFolderService: null,
-                configService: ConfigServiceTestProxy.Create(strictness: BookMatchingStrictness.Balanced, usePathAsTagsFallback: true),
-                authorService: new StubAuthorService(new Author { Id = 6, Name = "Frank Herbert", Path = "/audiobooks/Frank Herbert" }),
+                authorFolderMatchingService: inferOwner ? new AuthorFolderMatchingService(null, logger) : null,
+                rootFolderService: roots,
+                configService: ConfigServiceTestProxy.Create(strictness: BookMatchingStrictness.Balanced, usePathAsTagsFallback: allowPathFallback),
+                authorService: new StubAuthorService(new Author { Id = 6, Name = "Frank Herbert", Path = "/audiobooks/Frank Herbert" }, new Author { Id = 31, Name = "Brian Herbert" }),
                 eventAggregator: null,
                 authorLibraryService: null,
                 editionFtsRepository: fts,
@@ -451,9 +464,20 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 PerFileMatching = true
             });
 
-            Assert.That(result.MatchedFiles, Is.Empty);
-            Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(1));
-            Assert.That(fts.Calls, Has.Count.EqualTo(1), "A contradictory embedded author must prevent the path retry.");
+            Assert.That(fts.ScopedOwners, Has.Count.EqualTo(1));
+            Assert.That(fts.ScopedOwners.Single(), Is.EqualTo(new[] { 31 }),
+                "Only the embedded author scope should be queried before the normal fallback.");
+            Assert.That(fts.Calls, Has.Count.EqualTo(allowPathFallback ? 2 : 1));
+            if (allowPathFallback)
+            {
+                Assert.That(result.MatchedFiles.Single().EditionId, Is.EqualTo(675));
+                Assert.That(result.UnmatchedFiles, Is.Empty);
+            }
+            else
+            {
+                Assert.That(result.MatchedFiles, Is.Empty);
+                Assert.That(result.UnmatchedFiles, Has.Length.EqualTo(1));
+            }
         }
 
         [Test]
@@ -754,7 +778,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             Assert.That(result.MatchedFiles, Has.Length.EqualTo(1), "A containment-missed author value with no rival support must not block path recovery.");
             Assert.That(result.MatchedFiles.Single().EditionId, Is.EqualTo(675));
-            Assert.That(fts.Calls, Has.Count.GreaterThanOrEqualTo(2), "The path retry must run after the insufficient embedded attempt.");
+            Assert.That(fts.AuthorScopedCalls.Single().AuthorIds, Is.Empty);
+            Assert.That(fts.Calls.Single().Tokens, Does.Contain("herbert"), "The path retry must run after the insufficient embedded attempt.");
         }
 
     }
