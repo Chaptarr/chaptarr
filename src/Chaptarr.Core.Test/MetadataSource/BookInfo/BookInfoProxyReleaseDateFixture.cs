@@ -39,12 +39,10 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 nameof(IHttpClient.GetAsync) => Task.FromResult(Response((HttpRequest)args[0])),
                 _ => throw new AssertionException(method.Name)
             });
-            var cached = InterfaceProxy.Proxy<ICachedHttpResponseService>((method, args) => method.Name == nameof(ICachedHttpResponseService.Get)
-                ? Response((HttpRequest)args[0]) : throw new AssertionException(method.Name));
             var config = InterfaceProxy.Proxy<IConfigService>((method, _) => method.Name == "get_MetadataServerUrl"
                 ? "http://metadata" : throw new AssertionException(method.Name));
             var logger = LogManager.GetCurrentClassLogger();
-            return new BookInfoProxy(http, cached, null, null, null, null, null, null, config,
+            return new BookInfoProxy(http, null, null, null, null, null, null, config,
                 new MetadataRequestBuilder(config), logger, new CacheManager(),
                 new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
         }
@@ -59,65 +57,48 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         [TestCase(301, false, true)]
         [TestCase(301, false, false, true)]
         [TestCase(301, false, true, true)]
-        public void legacy_catalog_should_not_be_pruned_by_author_or_work_lookup(int workCount, bool hasIsbn, bool workLookup, bool dated = false)
+        public void provider_catalog_should_not_be_pruned_by_author_or_work_lookup(int workCount, bool hasIsbn, bool workLookup, bool dated = false)
         {
-            var resource = new NzbDrone.Core.MetadataSource.BookInfo.AuthorResource
+            JObject Work(int id) => new JObject
             {
-                ForeignId = 9001, Name = "Legacy Author", Series = new List<SeriesResource>(),
-                Works = Enumerable.Range(1, workCount).Select(id => new WorkResource
-                {
-                    ForeignId = id, Title = "Catalog Work " + id, ReleaseDate = dated ? new DateTime(2020, 5, 6) : null,
-                    Books = new List<NzbDrone.Core.MetadataSource.BookInfo.BookResource>
-                    {
-                        new() { ForeignId = id + 10000, Title = "Undated Edition " + id,
-                            Isbn13 = hasIsbn ? "9781234567890" : null, ReleaseDate = null,
-                            Contributors = new List<ContributorResource> { new() { ForeignId = 9001, Role = "Author" } } }
-                    }
-                }).ToList()
-            };
-            resource.Works.Add(new WorkResource
-            {
-                ForeignId = 20000, Title = "Other Author Work", Books = new List<NzbDrone.Core.MetadataSource.BookInfo.BookResource>
-                {
-                    new() { ForeignId = 20001, Title = "Other Edition", Contributors = new List<ContributorResource>
-                        { new() { ForeignId = 9002, Role = "Author" } } }
-                }
-            });
-            var work = new JObject
-            {
-                ["id"] = "gr:1", ["title"] = "Catalog Work 1", ["goodreadsWorkId"] = "gr:1",
+                ["id"] = $"gr:{id}", ["title"] = $"Catalog Work {id}", ["goodreadsWorkId"] = $"gr:{id}",
                 ["publicationDate"] = dated ? new JValue(new DateTime(2020, 5, 6)) : JValue.CreateNull(),
                 ["editions"] = new JArray(new JObject
                 {
-                    ["id"] = "gr:10001", ["title"] = "Undated Edition 1", ["readingFormatId"] = 2,
+                    ["id"] = $"gr:{10000 + id}", ["title"] = $"Undated Edition {id}", ["readingFormatId"] = 2,
                     ["isbn13"] = hasIsbn ? new JValue("9781234567890") : JValue.CreateNull(),
                     ["publicationDate"] = JValue.CreateNull()
                 })
             };
+            var resource = new JObject
+            {
+                ["author"] = new JObject { ["id"] = "gr:9001", ["name"] = "Catalog Author" },
+                ["books"] = new JArray(Enumerable.Range(1, workCount).Select(Work)),
+                ["series"] = new JArray()
+            };
+            var work = Work(1);
             var workPayload = new JObject
             {
                 ["work"] = work, ["editions"] = work["editions"].DeepClone(),
-                ["authors"] = new JArray(new JObject { ["name"] = resource.Name,
+                ["authors"] = new JArray(new JObject { ["name"] = "Catalog Author",
                     ["providerIds"] = new JObject { ["gr"] = "gr:9001" } })
             };
             var requests = new List<HttpRequest>();
-            var proxy = CreateProxy(JsonConvert.SerializeObject(resource), requests, workPayload.ToString());
-            var author = proxy.GetAuthorInfo("legacy-author", useCache: workLookup);
+            var proxy = CreateProxy(resource.ToString(), requests, workPayload.ToString());
+            var author = proxy.GetAuthorInfo("gr:9001");
             if (workLookup)
             {
                 var book = proxy.GetWorkInfo("gr:1").Item2;
                 Assert.That(book.Title, Is.EqualTo("Catalog Work 1"));
                 Assert.That(book.ReleaseDate, Is.EqualTo(dated ? new DateTime(2020, 5, 6) : (DateTime?)null));
                 Assert.That(book.Editions.All(edition => edition.ReleaseDate == null), Is.True);
-                Assert.That(proxy.GetAuthorInfo("legacy-author"), Is.SameAs(author));
                 Assert.That(requests[1].Url.ToString(), Does.EndWith("/api/v5/work/gr:1"));
             }
             Assert.That(requests, Has.Count.EqualTo(workLookup ? 2 : 1));
-            Assert.That(requests[0].Url.ToString(), Does.EndWith("/author/legacy-author"));
-            Assert.That(author.Books, Has.Count.EqualTo(workCount));
+            Assert.That(Uri.UnescapeDataString(requests[0].Url.ToString()), Does.Contain("/api/v5/author?id=gr:9001"));
+            Assert.That(author.Books.Select(book => book.Title).Distinct().Count(), Is.EqualTo(workCount));
             Assert.That(author.Books.All(book => book.ReleaseDate == (dated ? new DateTime(2020, 5, 6) : null) && book.Editions.All(edition => edition.ReleaseDate == null)), Is.True);
-            Assert.That(author.Books.Any(book => book.Title == "Other Author Work"), Is.False);
-            TestContext.WriteLine($"Legacy Author: {workCount} works retained with ISBN={hasIsbn}, dated={dated}, workLookup={workLookup}; {requests.Count} metadata requests.");
+            TestContext.WriteLine($"Catalog Author: {workCount} works retained with ISBN={hasIsbn}, dated={dated}, workLookup={workLookup}; {requests.Count} metadata requests.");
         }
 
         [TestCase(null)]
@@ -146,7 +127,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 ["books"] = new JArray(work), ["series"] = new JArray()
             };
             var requests = new List<HttpRequest>();
-            var author = CreateProxy(authorPayload.ToString(), requests).GetAuthorInfo("hc:9001", useCache: false);
+            var author = CreateProxy(authorPayload.ToString(), requests).GetAuthorInfo("hc:9001");
             Assert.That(author.Books, Has.Count.EqualTo(2));
             Assert.That(author.Books.All(book => book.ReleaseDate == null && book.Editions.All(edition => edition.ReleaseDate == null)), Is.True);
             Assert.That(requests, Has.Count.EqualTo(1));
@@ -192,7 +173,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                     })
                 })
             };
-            var author = CreateProxy(payload.ToString(), requests).GetAuthorInfo("hc:9001", useCache: false);
+            var author = CreateProxy(payload.ToString(), requests).GetAuthorInfo("hc:9001");
             var book = author.Books.Single(book => book.MediaType == BookMediaType.Audiobook);
             Assert.That(book.ReleaseDate, Is.EqualTo(expectedDate == null ? (DateTime?)null : DateTime.Parse(expectedDate)));
             Assert.That(book.PublicationYear, Is.EqualTo(year));

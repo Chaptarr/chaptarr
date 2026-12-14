@@ -59,13 +59,13 @@ namespace Chaptarr.Core.Test.Books
                 _author = author;
             }
 
-            public Author GetAuthorInfo(string chaptarrId, bool useCache = true) => _author;
+            public Author GetAuthorInfo(string chaptarrId) => _author;
             public RefreshResult RefreshAuthorInfo(string authorId, string etag = null, bool forceRefresh = false, string expectedPublishedETag = null, bool bypassEtag = false) => throw new NotImplementedException();
         }
 
         private sealed class NotReadyAuthorInfo : IProvideAuthorInfo
         {
-            public Author GetAuthorInfo(string chaptarrId, bool useCache = true) => throw new AuthorNotFoundException(chaptarrId);
+            public Author GetAuthorInfo(string chaptarrId) => throw new AuthorNotFoundException(chaptarrId);
             public RefreshResult RefreshAuthorInfo(string authorId, string etag = null, bool forceRefresh = false, string expectedPublishedETag = null, bool bypassEtag = false) => throw new NotImplementedException();
         }
 
@@ -427,7 +427,7 @@ namespace Chaptarr.Core.Test.Books
         {
             public bool Available { get; set; }
             public int Fetches { get; private set; }
-            public Author GetAuthorInfo(string providerId, bool useCache = true)
+            public Author GetAuthorInfo(string providerId)
             {
                 Fetches++;
                 if (!Available) throw new AuthorNotFoundException(providerId);

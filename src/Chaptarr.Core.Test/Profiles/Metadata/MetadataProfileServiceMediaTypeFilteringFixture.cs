@@ -1178,7 +1178,7 @@ namespace Chaptarr.Core.Test.Profiles.Metadata
         public void requested_narration_should_not_protect_other_amazon_only_provider_pockets(int bookCount)
         {
             var logger = LogManager.GetCurrentClassLogger();
-            var mapper = new BookInfoProxy(null, null, null, null, null, null, null, null, null, null,
+            var mapper = new BookInfoProxy(null, null, null, null, null, null, null, null, null,
                 logger, new CacheManager(), new MetadataServerHealthGate(null, new HttpServiceHealth(logger), logger));
             var convert = typeof(BookInfoProxy).GetMethod("ConvertV5BookToDomain", BindingFlags.Instance | BindingFlags.NonPublic);
             var author = new Author { Name = "Test Author" };

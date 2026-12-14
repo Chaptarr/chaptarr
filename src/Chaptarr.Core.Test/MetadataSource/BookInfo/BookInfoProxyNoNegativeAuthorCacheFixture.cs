@@ -69,7 +69,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 null,
                 null,
                 null,
-                null,
                 configService,
                 new MetadataRequestBuilder(configService),
                 logger,

@@ -109,7 +109,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -122,7 +121,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var languages = author.Books
                 .SelectMany(b => b.Editions)

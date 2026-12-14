@@ -242,10 +242,10 @@ namespace NzbDrone.Core.Books.Services
             {
                 if (_authorInfo is IProvideAuthorInfoAsync asyncAuthorInfo)
                 {
-                    return await asyncAuthorInfo.GetAuthorInfoAsync(providerId, false);
+                    return await asyncAuthorInfo.GetAuthorInfoAsync(providerId);
                 }
 
-                return _authorInfo.GetAuthorInfo(providerId, false);
+                return _authorInfo.GetAuthorInfo(providerId);
             }
             finally
             {

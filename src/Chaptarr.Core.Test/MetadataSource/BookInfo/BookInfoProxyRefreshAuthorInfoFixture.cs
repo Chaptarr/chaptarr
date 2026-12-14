@@ -105,7 +105,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -157,7 +156,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var httpClient = new RecordingHttpClient(payload);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -191,7 +189,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -228,7 +225,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -281,7 +277,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             healthService.ReportFailure(healthGate.SourceName, new WebException("metadata server unavailable"));
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -317,7 +312,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var healthGate = new MetadataServerHealthGate(configService, healthService, logger);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -377,7 +371,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -435,7 +428,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var httpClient = new RecordingHttpClient(payload);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -473,7 +465,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var httpClient = new RecordingHttpClient(terminal, getStatusCode: HttpStatusCode.Conflict);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -507,7 +498,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var httpClient = new RecordingHttpClient(terminal, getStatusCode: HttpStatusCode.Conflict);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -520,8 +510,8 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var sync = Assert.Throws<AuthorTerminalException>(() => proxy.GetAuthorInfo("hc:123", useCache: false));
-            var async = Assert.ThrowsAsync<AuthorTerminalException>(async () => await proxy.GetAuthorInfoAsync("hc:123", useCache: false));
+            var sync = Assert.Throws<AuthorTerminalException>(() => proxy.GetAuthorInfo("hc:123"));
+            var async = Assert.ThrowsAsync<AuthorTerminalException>(async () => await proxy.GetAuthorInfoAsync("hc:123"));
 
             Assert.That(sync.Code, Is.EqualTo("author_identity_ambiguous"));
             Assert.That(async.Code, Is.EqualTo(sync.Code));
@@ -542,7 +532,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var httpClient = new RecordingHttpClient(terminal, getStatusCode: HttpStatusCode.Conflict);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -555,7 +544,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            Assert.Throws<BookInfoException>(() => proxy.GetAuthorInfo("hc:123", useCache: false));
+            Assert.Throws<BookInfoException>(() => proxy.GetAuthorInfo("hc:123"));
         }
 
     }
