@@ -1524,7 +1524,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         [TestCase(BookMediaType.Ebook)]
         public async System.Threading.Tasks.Task diagnostic_trace_should_report_raw_fts_and_actual_production_rank_without_changing_the_winner(BookMediaType mediaType)
         {
-            var logger = LogManager.GetCurrentClassLogger();
+            using var factory = new LogFactory();
+            var log = new MemoryTarget { Layout = "${message}" };
+            var config = new LoggingConfiguration(factory);
+            config.AddRule(LogLevel.Trace, LogLevel.Trace, log);
+            factory.Configuration = config;
+            var logger = factory.GetLogger("FileMatchingService");
             var containment = new ContainmentValidator(new TagNormalizer(), logger);
             var candidate = new EditionFtsMatch
             {
@@ -1537,7 +1542,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 ReadingFormatId = mediaType == BookMediaType.Audiobook ? 2 : 3,
                 MatchScore = 12.5
             };
-            var fts = new StubEditionFtsRepository(new List<EditionFtsMatch> { candidate });
+            var editions = new List<EditionFtsMatch> { candidate };
+            var fts = new StubEditionFtsRepository(editions);
             var trace = new RecordingTraceSink();
             var svc = new FileMatchingService(
                 matchingLogger: new NullMatchingUploadLogger(),
@@ -1602,6 +1608,25 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             Assert.That(resultWithBrokenDiagnostics.MatchedFiles, Has.Length.EqualTo(1));
             Assert.That(resultWithBrokenDiagnostics.MatchedFiles[0].EditionId, Is.EqualTo(candidate.EditionId));
+
+            // The app log must explain the decision even without a MatchBench sink.
+            log.Logs.Clear();
+            for (var i = 0; i < 10; i++) file.AllTags[$"EXTRA{i}"] = new() { "Alpha" };
+            editions.AddRange(Enumerable.Range(1, 5).Select(i => new EditionFtsMatch
+            {
+                EditionId = candidate.EditionId + i, BookId = candidate.BookId, BookTitle = candidate.BookTitle,
+                EditionTitle = "Different Title", AuthorId = candidate.AuthorId, AuthorName = candidate.AuthorName,
+                ReadingFormatId = candidate.ReadingFormatId
+            }));
+            var ordinary = await svc.MatchFilesToLibraryAsync(new[] { file }, null, MatchingContextPresets.ForScanLocal(false));
+            Assert.That(ordinary.MatchedFiles.Single().EditionId, Is.EqualTo(candidate.EditionId));
+            var rejections = log.Logs.Where(line => line.StartsWith("[MATCH-REJECT]", StringComparison.Ordinal)).ToList();
+            Assert.That(rejections, Has.Count.EqualTo(3));
+            Assert.That(rejections, Is.All.Contains("CONTAINMENT_FAILED missing=[different, title]"));
+            Assert.That(log.Logs, Has.Some.Contains("[MATCH-RANK]").And.Contains("edition=7001"));
+            var proof = log.Logs.Single(line => line.StartsWith("[MATCH-PROOF]", StringComparison.Ordinal));
+            Assert.That(proof, Does.Contain("TITLE='Alpha'").And.Contain("ARTIST='Test Author'"));
+            Assert.That(proof.Split(" | "), Has.Length.LessThanOrEqualTo(8));
         }
 
         [TestCase(false)]
