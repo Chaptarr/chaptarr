@@ -55,6 +55,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                         <meta name="credit" content="A"/><meta property="credit">B</meta>
                         <meta property="vendor:credit" refines="#main">C</meta>
                         <meta property="vendor:description">Plot</meta>
+                        <meta name="calibre:timestamp" content="2020-01-01T10:30:00Z"/>
+                        <meta property="dcterms:modified">2021-02-03T00:00:00Z</meta>
+                        <dc:date opf:event="modification">2019-04-05</dc:date>
                         <meta name="calibre:user_metadata:#read" content="Private reading notes"/>
                         <meta property="vendor:empty"> </meta>
                       </metadata>
@@ -71,6 +74,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(tags["credit"], Is.EqualTo(new[] { "A", "B" }));
             Assert.That(tags["vendor:credit"], Is.EqualTo(new[] { "C" }));
             Assert.That(tags["vendor:description"], Is.EqualTo(new[] { "Plot" }));
+            Assert.That(tags["calibre:timestamp"].Single(), Is.EqualTo("2020-01-01T10:30:00Z"));
+            Assert.That(tags["dcterms:modified"].Single(), Is.EqualTo("2021-02-03T00:00:00Z"));
+            Assert.That(tags["date_modification"].Single(), Is.EqualTo("2019-04-05"));
             Assert.That(tags.ContainsKey("vendor:empty"), Is.False);
         }
 
@@ -138,7 +144,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 metadata.Elements.SetName("/Subtype", "/XML");
                 var xmp = """
                     <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://purl.org/dc/elements/1.1/">
-                       <rdf:Description d:description="Plot">
+                       <rdf:Description d:description="Plot" xmlns:calibre="http://calibre-ebook.com/xmp-namespace">
+                         <calibre:timestamp>2020-01-01T10:30:00Z</calibre:timestamp>
                          <d:subject>Fantasy</d:subject>
                          <d:creator><rdf:Seq><rdf:li>First</rdf:li><rdf:li>Second</rdf:li></rdf:Seq></d:creator>
                        </rdf:Description>
@@ -157,6 +164,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(tags["XMP:dc:subject"], Is.EqualTo(new[] { "Fantasy" }));
                 Assert.That(TagExclusionPolicy.IsExcludedFromMatching("XMP:dc:subject"), Is.True);
                 Assert.That(tags["XMP:dc:description"], Is.EqualTo(new[] { "Plot" }));
+                Assert.That(tags["XMP:calibre:timestamp"].Single(), Is.EqualTo("2020-01-01T10:30:00Z"));
             }
         }
 
