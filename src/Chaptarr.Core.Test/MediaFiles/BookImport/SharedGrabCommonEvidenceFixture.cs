@@ -68,7 +68,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var queries = 0;
                 var search = Proxy<IEditionFtsRepository>((method, args) =>
                 {
-                    if (method.Name == nameof(IEditionFtsRepository.RecallBooks))
+                    if ((method.Name == nameof(IEditionFtsRepository.RecallBooks) || method.Name == nameof(IEditionFtsRepository.RecallBooksForAuthors)))
                     {
                         Assert.That(args[4], Is.EqualTo(20), "File matching retains the release candidate limit on both databases.");
                         queries++;

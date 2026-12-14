@@ -91,6 +91,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
             public void EnsureIndexPopulated() => RebuildIndex();
             public bool FtsTableExists() => true;
             public void RebuildIndex() => throw new NotSupportedException();
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20) => throw new NotSupportedException();
+
             public List<EditionFtsMatch> RankEditions(IReadOnlyCollection<BookFtsMatch> recalledBooks, IReadOnlyCollection<EditionFtsFieldQuery> queries, BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null) => throw new NotSupportedException();
 
             public List<BookFtsMatch> RecallBooks(int? authorId, IEnumerable<string> tokens, BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20, bool monitoredOnly = false)

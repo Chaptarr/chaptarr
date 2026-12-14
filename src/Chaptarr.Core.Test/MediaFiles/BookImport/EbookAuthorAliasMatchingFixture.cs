@@ -81,14 +81,14 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     "GetBooksByAuthor" => catalog.ToList(),
                     _ => throw new AssertionException("Unexpected book read " + method.Name)
                 });
-                var authorService = Proxy<IAuthorService>((method, args) => author);
+                var authorService = Proxy<IAuthorService>((method, args) => method.Name == "GetAllAuthors" ? new List<Author> { author } : author);
                 var nativeFts = new EditionFtsRepository(database, logger);
                 nativeFts.RebuildIndex();
                 var recallCalls = 0;
                 var ranked = new List<EditionFtsMatch>();
                 var fts = Proxy<IEditionFtsRepository>((method, args) =>
                 {
-                    if (method.Name == nameof(IEditionFtsRepository.RecallBooks))
+                    if ((method.Name == nameof(IEditionFtsRepository.RecallBooks) || method.Name == nameof(IEditionFtsRepository.RecallBooksForAuthors)))
                     {
                         Assert.That(args[4], Is.EqualTo(20), "File matching retains the release candidate limit on both databases.");
                         recallCalls++;

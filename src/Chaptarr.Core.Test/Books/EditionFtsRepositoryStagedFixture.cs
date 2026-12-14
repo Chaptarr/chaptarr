@@ -13,6 +13,9 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Extensions;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Parser;
+using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.MediaFiles.BookImport;
+using NzbDrone.Core.MediaFiles.BookImport.Services;
 
 namespace Chaptarr.Core.Test.Books
 {
@@ -116,6 +119,58 @@ namespace Chaptarr.Core.Test.Books
             });
         }
 
+        [TestCase(DatabaseType.SQLite, BookMediaType.Audiobook)]
+        [TestCase(DatabaseType.PostgreSQL, BookMediaType.Audiobook)]
+        [TestCase(DatabaseType.SQLite, BookMediaType.Ebook)]
+        [TestCase(DatabaseType.PostgreSQL, BookMediaType.Ebook)]
+        public void candidate_author_scope_should_filter_before_cutoff_without_changing_recall_scores(DatabaseType databaseType, BookMediaType mediaType)
+        {
+            WithSeededFtsRepository(databaseType, (repository, connection) =>
+            {
+                connection.Execute("INSERT INTO \"Authors\" (\"Id\", \"Name\") VALUES (2, 'Second Author'), (3, 'Third Author')");
+                foreach (var owner in new[] { 1, 2, 3 })
+                {
+                    for (var index = 0; index < 3; index++)
+                    {
+                        var id = owner * 100 + index;
+                        connection.Execute("INSERT INTO \"Books\" (\"Id\", \"AuthorId\", \"Title\", \"MediaType\") VALUES (@id, @owner, 'Scopebeacon', @media); " +
+                            "INSERT INTO \"Editions\" (\"Id\", \"BookId\", \"Title\", \"MatchingTitle\", \"NarratorNames\", \"Images\") VALUES (@id, @id, 'Scopebeacon', 'scopebeacon', '[]', '[]');",
+                            new { id, owner, media = (int)mediaType });
+                    }
+                }
+
+                connection.Execute("INSERT INTO \"Books\" (\"Id\", \"AuthorId\", \"Title\", \"MediaType\") VALUES (400, 2, 'Scopebeacon', @media); " +
+                    "INSERT INTO \"Editions\" (\"Id\", \"BookId\", \"Title\", \"MatchingTitle\", \"NarratorNames\", \"Images\") VALUES (400, 400, 'Scopebeacon', 'scopebeacon', '[]', '[]');",
+                    new { media = mediaType == BookMediaType.Ebook ? (int)BookMediaType.Audiobook : (int)BookMediaType.Ebook });
+                RefreshProjections(connection);
+                if (databaseType == DatabaseType.SQLite) repository.RebuildIndex();
+
+                var terms = new[] { "scopebeacon" };
+                var all = repository.RecallBooks(null, terms, mediaType, limit: 0);
+                Assert.That(all, Has.Count.EqualTo(9));
+                Assert.That(all.Select(row => row.BookId), Does.Not.Contain(400));
+
+                // Deliberately exclude the original winner's owner: filtering the already
+                // capped result would yield nothing. Preserve one shared competition.
+                var owners = new[] { 1, 2, 3 }.Where(id => id != all[0].AuthorId).ToArray();
+                var expected = all.Where(row => owners.Contains(row.AuthorId)).ToList();
+                Assert.That(expected, Has.Count.EqualTo(6));
+                var largeScope = owners.Concat(Enumerable.Range(1000, 1100)).ToArray();
+                foreach (var limit in new[] { 1, 4, 20 })
+                {
+                    var scoped = repository.RecallBooksForAuthors(largeScope, terms, mediaType, null, limit);
+                    Assert.That(scoped.Select(row => (row.BookId, row.AuthorId, row.MatchScore)),
+                        Is.EqualTo(expected.Take(limit).Select(row => (row.BookId, row.AuthorId, row.MatchScore))));
+                }
+
+                var broad = repository.RecallBooks(null, terms, mediaType, limit: 4);
+                Assert.That(repository.RecallBooksForAuthors(new[] { 1, 2, 3 }, terms, mediaType, null, 4)
+                        .Select(row => (row.BookId, row.AuthorId, row.MatchScore)),
+                    Is.EqualTo(broad.Select(row => (row.BookId, row.AuthorId, row.MatchScore))));
+                Assert.That(repository.RecallBooksForAuthors(Array.Empty<int>(), terms, mediaType, null, 20), Is.Empty);
+            });
+        }
+
         [OneTimeSetUp]
         public void SetUpFixture()
         {
@@ -206,6 +261,68 @@ namespace Chaptarr.Core.Test.Books
                     Assert.That(ordinary.MatchScore, Is.EqualTo(ordinary.Stage2TitleScore));
                     Assert.That(booktrack.MatchScore, Is.EqualTo(booktrack.Stage2TitleScore));
                 });
+            });
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void production_author_first_recall_keeps_alias_owner_ahead_of_the_broad_book_cutoff(DatabaseType databaseType)
+        {
+            WithSeededFtsRepository(databaseType, (repository, connection) =>
+            {
+                var audio = (int)BookMediaType.Audiobook;
+                connection.Execute(@"DELETE FROM ""Editions""; DELETE FROM ""Books""; DELETE FROM ""Authors"";
+                    INSERT INTO ""Authors"" (""Id"", ""Name"") VALUES (1, 'Original Writer'), (2, 'Noise Writer');
+                    INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""MediaType"")
+                    VALUES (1001, 1, 'The Hidden Beacon', @audio), (1002, 1, 'The Hidden Beacon', @ebook);
+                    INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""MatchingTitle"", ""NarratorNames"", ""Images"", ""ReadingFormatId"")
+                    VALUES (1001, 1001, 'The Hidden Beacon', 'the hidden beacon', '[]', '[]', 2),
+                           (1002, 1002, 'The Hidden Beacon', 'the hidden beacon', '[]', '[]', 3);",
+                    new { audio, ebook = (int)BookMediaType.Ebook });
+                foreach (var id in Enumerable.Range(101, 25))
+                {
+                    connection.Execute(@"INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""MediaType"")
+                        VALUES (@id, 2, 'The Hidden Beacon Pen Name', @audio);
+                        INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""MatchingTitle"", ""NarratorNames"", ""Images"", ""ReadingFormatId"")
+                        VALUES (@id, @id, 'The Hidden Beacon Pen Name', 'the hidden beacon pen name', '[]', '[]', 2);", new { id, audio });
+                }
+                RefreshProjections(connection);
+                if (databaseType == DatabaseType.SQLite) repository.RebuildIndex();
+
+                var catalog = new List<Author>
+                {
+                    new() { Id = 1, Name = "Original Writer", Pseudonyms = new List<string> { "Pen Name" } },
+                    new() { Id = 2, Name = "Noise Writer" }
+                };
+                var book = new Book { Id = 1001, AuthorId = 1, Title = "The Hidden Beacon", BaseBookId = "hc:target", MediaType = BookMediaType.Audiobook };
+                var bookService = InterfaceProxy.Proxy<IBookService>((method, args) => method.Name switch
+                {
+                    "GetBook" => (int)args[0] == book.Id ? book : null,
+                    "GetBooks" => ((IEnumerable<int>)args[0]).Contains(book.Id) ? new List<Book> { book } : new List<Book>(),
+                    "GetBooksByAuthor" => (int)args[0] == book.AuthorId ? new List<Book> { book } : new List<Book>(),
+                    _ => throw new AssertionException("Unexpected book read " + method.Name)
+                });
+                var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name switch
+                {
+                    "GetAllAuthors" => catalog,
+                    "GetAuthor" => catalog.Single(item => item.Id == (int)args[0]),
+                    _ => throw new AssertionException("Unexpected author read " + method.Name)
+                });
+                var terms = new[] { "the", "hidden", "beacon", "pen", "name" };
+                Assert.That(repository.RecallBooks(null, terms, BookMediaType.Audiobook).Select(row => row.BookId), Does.Not.Contain(1001),
+                    "The old broad twenty-book cutoff must actually lose the correct owner.");
+                var logger = LogManager.GetCurrentClassLogger();
+                var matcher = new FileMatchingService(null, null, new ContainmentValidator(new TagNormalizer(), logger),
+                    null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false), authorService, null, null,
+                    repository, bookService, null, null, null, logger);
+                var file = new DiscoveredFileWithMetadata
+                {
+                    Path = "/downloads/sample.m4b",
+                    AllTags = new() { ["TITLE"] = new() { "The Hidden Beacon" }, ["COMPOSER"] = new() { "Pen Name" } }
+                };
+                var match = matcher.HolyGrailMatchFile(file, BookMediaType.Audiobook);
+                Assert.That(match?.BookId, Is.EqualTo(1001));
+                Assert.That(match.EditionId, Is.EqualTo(1001));
             });
         }
 

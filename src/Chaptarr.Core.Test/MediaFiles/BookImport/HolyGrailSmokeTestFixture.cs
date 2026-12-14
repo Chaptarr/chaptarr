@@ -31,7 +31,15 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 "GetBooksByAuthor" => books.Where(book => book.AuthorId == (int)values[0]).ToList(),
                 _ => throw new AssertionException("Unexpected book read " + method.Name)
             });
-            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, values) => new Author { Id = 77, Name = authorName });
+            var catalog = candidates.Where(item => item != null && item.AuthorId > 0)
+                .GroupBy(item => item.AuthorId)
+                .Select(group => new Author { Id = group.Key, Name = group.First().AuthorName ?? authorName }).ToList();
+            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, values) => method.Name switch
+            {
+                "GetAllAuthors" => catalog,
+                "GetAuthor" => catalog.FirstOrDefault(author => author.Id == (int)values[0]),
+                _ => throw new AssertionException("Unexpected author read " + method.Name)
+            });
             return new FileMatchingService(null, null, validator ?? new ContainmentValidator(new TagNormalizer(), logger),
                 null, null, null, null, ConfigServiceTestProxy.Create(), authorService, null, null,
                 repository ?? new StubEditionFtsRepository(candidates), bookService, null, null, null, logger);
@@ -896,6 +904,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 }
 
                 public int RecallCalls { get; private set; }
+                public List<(int Limit, int[] AuthorIds)> ScopedRecalls { get; } = new();
                 public int RankCalls { get; private set; }
                 public List<BookFtsMatch> GatedBooks { get; private set; } = new();
                 public List<EditionFtsFieldQuery> ResidualQueries { get; private set; } = new();
@@ -915,6 +924,15 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 {
                     RecallCalls++;
                     return (limit > 0 ? _recalls.Take(limit) : _recalls).ToList();
+                }
+
+                public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                    BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20)
+                {
+                    RecallCalls++;
+                    ScopedRecalls.Add((limit, candidateAuthorIds.OrderBy(id => id).ToArray()));
+                    var scoped = _recalls.Where(book => candidateAuthorIds.Contains(book.AuthorId));
+                    return (limit > 0 ? scoped.Take(limit) : scoped).ToList();
                 }
 
                 public List<EditionFtsMatch> RankEditions(
@@ -940,7 +958,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         return query.Terms.Any(term => valueTokens.Contains(term));
                     }
 
-                    var ranked = _rankedEditions.ToList();
+                    var ranked = _rankedEditions.Where(candidate => candidate != null && GatedBooks.Any(book => book.BookId == candidate.BookId)).ToList();
                     foreach (var candidate in ranked.Where(candidate =>
                                  candidate != null &&
                                  (candidate.Stage2FieldHits == null || candidate.Stage2FieldHits.Count == 0)))
@@ -994,11 +1012,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     configService: ConfigServiceTestProxy.Create(
                         strictness: BookMatchingStrictness.Balanced,
                         usePathAsTagsFallback: false),
-                    authorService: new StubAuthorService(new Author
-                    {
-                        Id = author.AuthorId,
-                        Name = author.AuthorName
-                    }),
+                    authorService: new StubAuthorService(recalls.GroupBy(book => book.AuthorId)
+                        .Select(group => new Author { Id = group.Key, Name = group.First().AuthorName }).ToArray()),
                     eventAggregator: null,
                     authorLibraryService: null,
                     editionFtsRepository: stagedFts,
@@ -1270,18 +1285,19 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             private sealed class StubAuthorService : IAuthorService
             {
-            private readonly Author _author;
+            private readonly List<Author> _authors;
 
-            public StubAuthorService(Author author)
+            public StubAuthorService(params Author[] authors)
             {
-                _author = author;
+                _authors = authors.Where(author => author != null).ToList();
             }
 
+            public int CatalogReads { get; private set; }
             public List<int> AuthorReads { get; } = new();
             public Author GetAuthor(int authorId)
             {
                 AuthorReads.Add(authorId);
-                return _author;
+                return _authors.FirstOrDefault(author => author.Id == authorId);
             }
             public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
             public List<Author> GetAuthors(IEnumerable<int> authorIds) => throw new NotImplementedException();
@@ -1293,7 +1309,11 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public List<Author> GetReportCandidates(string reportTitle) => throw new NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new NotImplementedException();
             public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new NotImplementedException();
-            public List<Author> GetAllAuthors(bool bypassCache = false) => throw new NotImplementedException();
+            public List<Author> GetAllAuthors(bool bypassCache = false)
+            {
+                CatalogReads++;
+                return _authors;
+            }
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new NotImplementedException();
             public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
@@ -1559,7 +1579,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         {
             var logger = LogManager.GetCurrentClassLogger();
             var containment = new ContainmentValidator(new TagNormalizer(), logger);
-            var authors = new StubAuthorService(new Author { Id = 1, Name = "Ryan Cahill" });
+            var authors = new StubAuthorService(new Author { Id = 1, Name = "Ryan Cahill" }, new Author { Id = 2, Name = "Frank Herbert" });
             var stagedFts = new RecordingStagedEditionFtsRepository(
                 new[]
                 {
@@ -1630,7 +1650,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(stagedFts.RecallCalls, Is.EqualTo(1));
             Assert.That(stagedFts.RankCalls, Is.EqualTo(1));
             Assert.That(stagedFts.GatedBooks.Select(book => book.BookId), Is.EquivalentTo(new[] { 101, 102 }));
-            Assert.That(authors.AuthorReads, Is.EquivalentTo(new[] { 1, 2 }), "load each recalled author's identity once, including rejected authors");
+            Assert.That(stagedFts.ScopedRecalls.Single().AuthorIds, Is.EqualTo(new[] { 1 }));
+            Assert.That(authors.CatalogReads, Is.EqualTo(1));
+            Assert.That(authors.AuthorReads, Is.Empty, "Use the same catalog proof through recall and gating, without fetching each author again.");
 
             var residualValues = stagedFts.ResidualQueries
                 .Select(query => string.Join(" ", query.Terms))
@@ -1653,6 +1675,79 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Is.EqualTo("Ryan Cahill (The Bound and The Broken)"));
             Assert.That(residualValues.Any(value => value.Contains("bound", StringComparison.OrdinalIgnoreCase)), Is.True, "series text must remain available for sibling discrimination");
             Assert.That(match.MatchedVia, Is.EqualTo("staged_field_representation"));
+        }
+
+        [Test]
+        public async System.Threading.Tasks.Task production_recall_should_use_the_real_per_value_author_gate_without_trusting_scope()
+        {
+            var authors = new[]
+            {
+                new Author { Id = 1, Name = "Steve Smith" },
+                new Author { Id = 2, Name = "Original Writer", Pseudonyms = new List<string> { "Alias Person" } },
+                new Author { Id = 3, Name = "Jim Dale" }
+            };
+            var repository = new RecordingStagedEditionFtsRepository(Array.Empty<BookFtsMatch>(), Array.Empty<EditionFtsMatch>());
+            var logger = LogManager.GetCurrentClassLogger();
+            var matcher = new FileMatchingService(new NullMatchingUploadLogger(), null,
+                new ContainmentValidator(new TagNormalizer(), logger), null, null, null, null,
+                ConfigServiceTestProxy.Create(usePathAsTagsFallback: false), new StubAuthorService(authors),
+                null, null, repository, new StubBookService(Array.Empty<Book>()), null, null, null, logger);
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = @"C:\library\Work\Work.m4b".AsOsAgnostic(),
+                DurationSeconds = 3600,
+                AllTags = new Dictionary<string, List<string>>
+                {
+                    ["TITLE"] = new() { "Steve" },
+                    ["COMPOSER"] = new() { "Smith" },
+                    ["PUBLISHER"] = new() { "Narrated by Jim Dale" },
+                    ["ARTIST"] = new() { "Written by Alias Person" }
+                }
+            };
+            var context = MatchingContextPresets.ForScanLocal(false);
+            await matcher.MatchFilesToLibraryAsync(new[] { file }, null, context);
+            Assert.That(repository.ScopedRecalls, Has.Count.EqualTo(1));
+            Assert.That(repository.ScopedRecalls[0].Limit, Is.EqualTo(20));
+            Assert.That(repository.ScopedRecalls[0].AuthorIds, Is.EqualTo(new[] { 2, 3 }));
+            Assert.That(repository.RecallCalls, Is.EqualTo(1));
+
+            await matcher.MatchFilesToLibraryAsync(new[] { file }, 1, context);
+            Assert.That(repository.RecallCalls, Is.EqualTo(2), "Explicit scope must continue to use ordinary recall.");
+            Assert.That(repository.ScopedRecalls, Has.Count.EqualTo(1));
+
+            await matcher.MatchFilesToLibraryAsync(new[] { file }, null, MatchingContextPresets.ForScanLocal(false));
+            Assert.That(repository.RecallCalls, Is.EqualTo(3));
+            Assert.That(repository.ScopedRecalls, Has.Count.EqualTo(2), "Every untrusted embedded request uses the production scope.");
+            Assert.That(repository.ScopedRecalls[1].AuthorIds, Is.EqualTo(new[] { 2, 3 }));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async System.Threading.Tasks.Task production_recall_should_use_the_existing_group_identity_proof(bool bothMembersAgree)
+        {
+            var author = new Author { Id = 1, Name = "Frank Herbert" };
+            var repository = new RecordingStagedEditionFtsRepository(Array.Empty<BookFtsMatch>(), Array.Empty<EditionFtsMatch>());
+            var logger = LogManager.GetCurrentClassLogger();
+            var matcher = new FileMatchingService(new NullMatchingUploadLogger(), null,
+                new ContainmentValidator(new TagNormalizer(), logger), null, null, null, null,
+                ConfigServiceTestProxy.Create(usePathAsTagsFallback: false), new StubAuthorService(author),
+                null, null, repository, new StubBookService(Array.Empty<Book>()), null, null, null, logger);
+
+            var files = new[] { "F H", bothMembersAgree ? "F H" : "F X" }
+                .Select((name, index) => new DiscoveredFileWithMetadata
+                {
+                    Path = $@"C:\library\Work\part{index + 1}.mp3".AsOsAgnostic(),
+                    DurationSeconds = 1000,
+                    AllTags = new Dictionary<string, List<string>>
+                    {
+                        ["TITLE"] = new() { "Known Work" },
+                        ["ARTIST"] = new() { name }
+                    }
+                }).ToArray();
+            await matcher.MatchFilesToLibraryAsync(files, null, MatchingContextPresets.ForScanLocal(false));
+
+            Assert.That(repository.ScopedRecalls, Is.Not.Empty);
+            Assert.That(repository.ScopedRecalls[0].AuthorIds.Contains(author.Id), Is.EqualTo(bothMembersAgree));
         }
 
         [Test]
@@ -3768,7 +3863,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 	                authorFolderMatchingService: null,
 	                rootFolderService: null,
 	                configService: ConfigServiceTestProxy.Create(),
-	                authorService: null,
+	                authorService: new StubAuthorService(new Author { Id = 10, Name = "Brian Herbert" }, new Author { Id = 11, Name = "Frank Herbert" }),
 	                eventAggregator: null,
 	                authorLibraryService: null,
 	                editionFtsRepository: fts,

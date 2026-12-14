@@ -158,7 +158,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Assert.That(match?.BookId, Is.EqualTo(101));
                 Assert.That(match?.EditionId, Is.EqualTo(201));
                 Assert.That(harness.Fts.AuthorScopes, Is.EqualTo(new int?[] { null }));
-                Assert.That(harness.CatalogLoads, Is.Zero);
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
             });
         }
 
@@ -183,8 +183,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     Assert.That(match.EditionId, Is.EqualTo(201));
                 }
                 Assert.That(harness.Fts.RankCalls, Is.EqualTo(rankCalls));
-                Assert.That(harness.CatalogLoads, Is.Zero);
-                Assert.That(harness.AuthorReads, Is.EqualTo(1));
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
+                Assert.That(harness.AuthorReads, Is.Zero);
             });
         }
 
@@ -204,8 +204,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Assert.That(match?.AuthorId, Is.EqualTo(11));
                 Assert.That(match?.EditionId, Is.EqualTo(201));
                 Assert.That(harness.Fts.RankCalls, Is.EqualTo(1));
-                Assert.That(harness.CatalogLoads, Is.Zero);
-                Assert.That(harness.AuthorReads, Is.EqualTo(1));
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
+                Assert.That(harness.AuthorReads, Is.Zero);
             });
         }
 
@@ -352,6 +352,13 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 {
                     new BookFtsMatch { BookId = Candidate.BookId, AuthorId = Candidate.AuthorId, AuthorName = Candidate.AuthorName, BookTitle = Candidate.BookTitle }
                 };
+            }
+
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20)
+            {
+                return RecallBooks(null, tokens, mediaType, trace, limit)
+                    .Where(book => candidateAuthorIds.Contains(book.AuthorId)).ToList();
             }
 
             public List<EditionFtsMatch> RankEditions(IReadOnlyCollection<BookFtsMatch> recalledBooks,

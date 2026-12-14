@@ -4381,9 +4381,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 fileDurationSeconds = MediaDuration.FromTimeSpan(_mediaInfoExtractor.GetDuration(file.Path));
             }
 
-            // No author pre-discovery from tags. FTS searches ALL authors — BM25 naturally
-            // ranks candidates with matching author names higher since author tokens are in the query.
-            // Only use restrictToAuthorId if the caller explicitly provides it.
+            // Explicit scope remains trusted. Otherwise embedded-tag recall first identifies
+            // plausible local owners from the observed values; their books still need full proof.
             int? authorId = unscoped ? null : restrictToAuthorId;
             string authorName = null;
             if (authorId.HasValue)
@@ -5684,6 +5683,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 var authorRejectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<int> admittedAuthorIds = null;
+                var catalogNames = new Dictionary<int, string>();
 
                 var stagedFieldQueries = new List<EditionFtsFieldQuery>();
                 var stagedGroupFields = new List<GroupPhysicalField>();
@@ -5699,7 +5700,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         Step = "staged_matching",
                         Terms = tokens.ToList()
                     });
-                    var recalledBooks = _editionFtsRepository.RecallBooks(authorId, tokens, mediaType, trace, limit: 20);
                     var authorsToConsume = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
                     var authorFields = allTags
                         .Where(pair => !IsExcludedFromMatching(pair.Key) && pair.Value != null)
@@ -5707,6 +5707,39 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         .Where(value => !string.IsNullOrWhiteSpace(value))
                         .Select(value => (Value: value, Tokens: ReleaseTitleMatchScorer.TokenizeWithSpans(value)))
                         .ToList();
+
+                    IReadOnlyList<string> NormalizeIdentityNames(IEnumerable<string> names) =>
+                        names.Where(name => !string.IsNullOrWhiteSpace(name))
+                            .Select(name => name.Trim())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+
+                    (string ProvenName, bool HasPossibleSpan) EvaluateEmbeddedAuthorNames(IReadOnlyList<string> identityNames)
+                    {
+                        var possibleSpan = false;
+                        foreach (var name in identityNames)
+                        {
+                            var expectedName = AuthorNameMatcher.PrepareName(name);
+                            foreach (var field in authorFields)
+                            {
+                                foreach (var span in AuthorNameMatcher.FindNameSpans(field.Value, field.Tokens, expectedName))
+                                {
+                                    possibleSpan = true;
+                                    if (AuthorNameMatcher.IsCoherentNameSpan(field.Value, field.Tokens, span))
+                                    {
+                                        return (name, false);
+                                    }
+                                }
+                            }
+
+                            if (TryBuildExactGroupIdentitySpanProof(name, groupMemberTags, out _))
+                            {
+                                return (name, false);
+                            }
+                        }
+
+                        return (null, possibleSpan);
+                    }
 
                     IReadOnlyList<string> ResolveAuthorIdentityNames(BookFtsMatch recalledBook)
                     {
@@ -5740,11 +5773,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 recalledBook.AuthorId);
                         }
 
-                        return names
-                            .Where(name => !string.IsNullOrWhiteSpace(name))
-                            .Select(name => name.Trim())
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .ToList();
+                        return NormalizeIdentityNames(names);
                     }
 
                     (bool Proven, bool TrustedScope, string ProvenName, IReadOnlyList<string> IdentityNames, bool HasPossibleSpan)
@@ -5756,34 +5785,77 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         }
 
                         var cacheKey = AuthorGateKey(recalledBook.AuthorId, recalledBook.AuthorName);
-                        if (!authorGateCache.TryGetValue(cacheKey, out var cached))
+                        if (!authorGateCache.TryGetValue(cacheKey, out var cached) ||
+                            (admittedAuthorIds != null && (!catalogNames.TryGetValue(recalledBook.AuthorId, out var name) ||
+                                !string.Equals(name, recalledBook.AuthorName, StringComparison.Ordinal))))
                         {
+                            // A refresh can commit a new canonical name during this match.
+                            // Do not reuse proof for the earlier catalog identity in that case.
                             var identityNames = ResolveAuthorIdentityNames(recalledBook);
                             var trustedScope = authorId.HasValue && recalledBook.AuthorId == authorId.Value;
-                            string provenName = null;
-                            if (!authorId.HasValue)
-                            {
-                                provenName = identityNames.FirstOrDefault(name =>
-                                {
-                                    var expectedName = AuthorNameMatcher.PrepareName(name);
-                                    return authorFields.Any(field => AuthorNameMatcher.ContainsAuthorName(expectedName, field.Value, field.Tokens)) ||
-                                        TryBuildExactGroupIdentitySpanProof(name, groupMemberTags, out _);
-                                });
-                            }
+                            var (provenName, possibleSpan) = authorId.HasValue
+                                ? ((string)null, false)
+                                : EvaluateEmbeddedAuthorNames(identityNames);
 
                             cached = (
                                 Proven: trustedScope || provenName != null,
                                 TrustedScope: trustedScope,
                                 ProvenName: provenName,
                                 IdentityNames: identityNames,
-                                HasPossibleSpan: !authorId.HasValue && provenName == null && identityNames
-                                    .Select(AuthorNameMatcher.PrepareName)
-                                    .Any(name => authorFields.Any(field =>
-                                        AuthorNameMatcher.FindNameSpans(field.Value, field.Tokens, name).Any())));
+                                HasPossibleSpan: possibleSpan);
                             authorGateCache[cacheKey] = cached;
+                            catalogNames[recalledBook.AuthorId] = recalledBook.AuthorName;
                         }
 
                         return cached;
+                    }
+
+                    List<BookFtsMatch> recalledBooks;
+                    // Kept small on purpose. Saving other changes for matching rework.
+                    if (!authorId.HasValue && phase == "main-tags")
+                    {
+                        var ownerTimer = Stopwatch.StartNew();
+                        admittedAuthorIds = new HashSet<int>();
+                        var authors = _authorService?.GetAllAuthors() ?? new List<Author>();
+                        foreach (var author in authors)
+                        {
+                            if (author == null || author.Id <= 0)
+                            {
+                                continue;
+                            }
+
+                            var names = NormalizeIdentityNames((author.Pseudonyms ?? new List<string>()).Prepend(author.Name));
+                            var evidence = EvaluateEmbeddedAuthorNames(names);
+                            if (evidence.ProvenName == null && !evidence.HasPossibleSpan)
+                            {
+                                continue;
+                            }
+
+                            admittedAuthorIds.Add(author.Id);
+                            catalogNames[author.Id] = author.Name;
+                            authorGateCache[AuthorGateKey(author.Id, author.Name)] =
+                                (evidence.ProvenName != null, false, evidence.ProvenName, names, evidence.HasPossibleSpan);
+                        }
+
+                        _logger.Debug("[HOLY-GRAIL][{0}] Embedded author recall: {1} catalog authors, {2} plausible owners, media {3}, {4} ms",
+                            phase, authors.Count, admittedAuthorIds.Count, mediaType, ownerTimer.ElapsedMilliseconds);
+                        if (IsMatchingTraceEnabled())
+                        {
+                            RecordTrace("fts_author_scope", rejectionPhase, filePath: filePath, data: new Dictionary<string, string>
+                            {
+                                ["authorIds"] = string.Join(",", admittedAuthorIds.OrderBy(id => id)),
+                                ["mediaType"] = mediaType.ToString(),
+                                ["elapsedMs"] = ownerTimer.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)
+                            });
+                        }
+
+                        // Book existence for this media type is enforced by the same FTS
+                        // query before its Book cutoff, not a second catalog read or profile flag.
+                        recalledBooks = _editionFtsRepository.RecallBooksForAuthors(admittedAuthorIds, tokens, mediaType, trace, limit: 20);
+                    }
+                    else
+                    {
+                        recalledBooks = _editionFtsRepository.RecallBooks(authorId, tokens, mediaType, trace, limit: 20);
                     }
 
                     var gatedBooks = new List<BookFtsMatch>();

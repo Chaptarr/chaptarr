@@ -68,7 +68,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var recalls = 0;
                 var search = Proxy<IEditionFtsRepository>((method, args) =>
                 {
-                    if (method.Name == nameof(IEditionFtsRepository.RecallBooks)) recalls++;
+                    if ((method.Name == nameof(IEditionFtsRepository.RecallBooks) || method.Name == nameof(IEditionFtsRepository.RecallBooksForAuthors))) recalls++;
                     return method.Invoke(fts, args);
                 });
                 var matcher = new FileMatchingService(Proxy<IMatchingUploadLogger>((_, _) => null), null,
