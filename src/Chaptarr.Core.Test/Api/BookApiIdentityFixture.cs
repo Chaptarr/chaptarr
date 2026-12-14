@@ -1528,7 +1528,8 @@ namespace Chaptarr.Core.Test.Api
                 var observed = Proxy<IMainDatabase>((method, args) => method.Name == nameof(IMainDatabase.OpenConnection)
                     ? CommandObserver.Wrap<IDbConnection>(database.OpenConnection(), command =>
                     {
-                        if (!command.CommandText.Contains("@asin", StringComparison.Ordinal))
+                        if (!command.CommandText.Contains("@asin", StringComparison.Ordinal) &&
+                            !command.CommandText.Contains("@isbn", StringComparison.Ordinal))
                         {
                             return;
                         }
@@ -1544,9 +1545,9 @@ namespace Chaptarr.Core.Test.Api
                 var audio = h.AddBook(BookMediaType.Audiobook);
                 var ebook = h.AddBook(BookMediaType.Ebook);
                 var selected = h.EditionService.GetEditionsByBook(audio.Id).Single();
-                selected.Asin = "B001"; h.Editions.Update(selected);
+                selected.Asin = "B001"; selected.Isbn13 = "9781596067318"; h.Editions.Update(selected);
                 selected = h.EditionService.GetEditionsByBook(ebook.Id).Single();
-                selected.AudibleASIN = "B001"; h.Editions.Update(selected);
+                selected.AudibleASIN = "B001"; selected.Isbn13 = "9781596067318"; selected.Isbn10 = "1596067314"; h.Editions.Update(selected);
                 h.Editions.InsertMany(Enumerable.Range(0, 10000).Select(i => new Edition
                 { BookId = audio.Id, Title = "Plan fixture", ForeignEditionId = "hc:" + (10000 + i) }).ToList());
                 using var connection = database.OpenConnection();
@@ -1555,13 +1556,18 @@ namespace Chaptarr.Core.Test.Api
                     connection.Execute("ANALYZE \"Editions\"");
                 }
                 Assert.That(h.Editions.FindAllByAsin("b001", BookMediaType.Audiobook).Select(item => item.BookId), Is.EqualTo(new[] { audio.Id }));
-                var plan = string.Join("\n", connection.Query<string>("EXPLAIN " + (postgres ? string.Empty : "QUERY PLAN ") + sql, parameters));
-                if (!postgres)
-                {
-                    plan = string.Join("\n", connection.Query(sql: "EXPLAIN QUERY PLAN " + sql, param: parameters).Select(row => (string)row.detail));
-                }
+                string QueryPlan() => postgres
+                    ? string.Join("\n", connection.Query<string>("EXPLAIN " + sql, parameters))
+                    : string.Join("\n", connection.Query("EXPLAIN QUERY PLAN " + sql, parameters).Select(row => (string)row.detail));
+                var plan = QueryPlan();
                 Assert.That(plan, Does.Contain(postgres ? "ix_editions_asin_upper" : "IX_Editions_Asin_Partial").IgnoreCase);
                 Assert.That(plan, Does.Contain(postgres ? "ix_editions_audibleasin_upper" : "IX_Editions_AudibleASIN_Partial").IgnoreCase);
+                Assert.That(h.Editions.FindAllByIsbn("9781596067318", BookMediaType.Ebook).Single().BookId, Is.EqualTo(ebook.Id));
+                var isbnPlan = QueryPlan();
+                Assert.That(isbnPlan, Does.Contain("ix_editions_isbn13_partial").IgnoreCase);
+                Assert.That(isbnPlan, Does.Contain("ix_editions_isbn10_partial").IgnoreCase);
+                Assert.That(h.Editions.FindAllByIsbn("1596067314").Single().BookId, Is.EqualTo(ebook.Id));
+                Assert.That(h.Editions.FindAllByIsbn("9781596067318").Select(e => e.BookId), Is.EquivalentTo(new[] { audio.Id, ebook.Id }));
                 var batched = h.EditionService.GetEditionsByProviderIds("az", new[] { "B001", "B002" });
                 Assert.That(batched["B001"].Select(item => item.BookId), Is.EquivalentTo(new[] { audio.Id, ebook.Id }));
             });

@@ -61,9 +61,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 ForeignEditionId = "az:1549103016-audiobook", NarratorNames = "Steven Pacey",
                 DurationSeconds = 71580, MatchScore = 1 };
             var matching = CreateOwnSeriesTitleMatcher(new[] { book }, new() { edition }, "Joe Abercrombie");
-            var trace = new RecordingTraceSink();
-            ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
-                .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(matching)).Value = trace;
+            var trace = CaptureTrace(matching);
             var tags = new Dictionary<string, List<string>>
             {
                 ["TITLE"] = new() { fullTitlePresent ? edition.EditionTitle : book.Title },
@@ -202,9 +200,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 new() { ["F"] = new() { "Frank Herbert" }, ["OWNER"] = new() { "Jim Dale" }, ["WORK"] = new() { "Other Book" }, ["AA2"] = new() { "Frank Herbert" } }
             };
             var matcher = CreateOwnSeriesTitleMatcher(new[] { frank, jim }, candidates, "Frank Herbert");
-            var trace = new RecordingTraceSink();
-            ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
-                .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(matcher)).Value = trace;
+            var trace = CaptureTrace(matcher);
             matcher.HolyGrailMatchFile(new DiscoveredFileWithMetadata
             {
                 Path = "/downloads/group.m4b", GroupMemberTags = members,
@@ -650,9 +646,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     ReadingFormatId = 2, ForeignEditionId = "hc:right", MatchScore = 100 }
             };
             var matching = CreateOwnSeriesTitleMatcher(new[] { left, right }, candidates);
-            var trace = new RecordingTraceSink();
-            ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
-                .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(matching)).Value = trace;
+            var trace = CaptureTrace(matching);
             var match = matching.HolyGrailMatchFile(new DiscoveredFileWithMetadata
             {
                 Path = "/downloads/independent-titles.m4b",
@@ -883,12 +877,10 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             private sealed class StubEditionFtsRepository : StagedEditionFtsStub
             {
             private readonly List<EditionFtsMatch> _results;
-            private readonly bool _throwOnSearch;
 
-            public StubEditionFtsRepository(List<EditionFtsMatch> results, bool throwOnSearch = false)
+            public StubEditionFtsRepository(List<EditionFtsMatch> results)
             {
                 _results = results ?? new List<EditionFtsMatch>();
-                _throwOnSearch = throwOnSearch;
             }
 
             public int Calls { get; private set; }
@@ -899,25 +891,23 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             protected override List<EditionFtsMatch> SelectEditions(int? authorId, IEnumerable<string> tokens, BookMediaType mediaType, int limit)
             {
                 Calls++;
-                if (_throwOnSearch)
-                {
-                    throw new AssertionException("FTS should not be called when identifier short-circuit succeeds");
-                }
-
                 return _results.Take(limit).ToList();
             }
-
-            public override List<EditionFtsMatch> RankEditions(IReadOnlyCollection<BookFtsMatch> recalledBooks,
-                IReadOnlyCollection<EditionFtsFieldQuery> fieldQueries, BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null)
-            {
-                if (_throwOnSearch)
-                {
-                    throw new AssertionException("FTS should not be called when identifier short-circuit succeeds");
-                }
-
-                return base.RankEditions(recalledBooks, fieldQueries, mediaType, trace);
             }
 
+            // Identifier recall seeds the books directly. The second stage still sees their editions.
+            private static RecordingStagedEditionFtsRepository IdentifierRanking(params Edition[] editions) =>
+                IdentifierRanking(Array.Empty<BookFtsMatch>(), editions);
+
+            private static RecordingStagedEditionFtsRepository IdentifierRanking(IEnumerable<BookFtsMatch> recalls, params Edition[] editions)
+            {
+                return new RecordingStagedEditionFtsRepository(recalls, editions.Select(e => new EditionFtsMatch
+                {
+                    EditionId = e.Id, ForeignEditionId = e.ForeignEditionId, BookId = e.BookId,
+                    EditionTitle = e.Title, BookTitle = e.Book.Title, AuthorId = e.Book.AuthorId,
+                    AuthorName = e.Book.Author?.Name, Lang = e.Language, ReadingFormatId = e.ReadingFormatId,
+                    Publisher = e.Publisher, DurationSeconds = e.DurationSeconds, NarratorNames = e.Narrator
+                }));
             }
 
             private sealed class RecordingStagedEditionFtsRepository : IEditionFtsRepository
@@ -1069,12 +1059,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         .ToList()
                 };
 
-                var trace = new RecordingTraceSink();
-                if (assertStagedSelection)
-                {
-                    ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
-                        .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service)).Value = trace;
-                }
+                var trace = assertStagedSelection ? CaptureTrace(service) : null;
 
                 var match = service.HolyGrailMatchFile(file, mediaType, restrictToAuthorId: null);
 
@@ -1145,12 +1130,15 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             private sealed class StubEditionRepository : IEditionRepository
             {
                 private readonly Dictionary<string, List<Edition>> _editionsByAsin;
+                private readonly List<Edition> _editions;
+                public int IsbnLookups { get; private set; }
 
                 public StubEditionRepository(IEnumerable<Edition> editions)
                 {
                     _editionsByAsin = new Dictionary<string, List<Edition>>(StringComparer.OrdinalIgnoreCase);
 
-                    foreach (var edition in editions ?? Array.Empty<Edition>())
+                    _editions = editions?.ToList() ?? new List<Edition>();
+                    foreach (var edition in _editions)
                     {
                         if (!string.IsNullOrWhiteSpace(edition.Asin))
                         {
@@ -1242,7 +1230,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 public void UpdateSelection(IList<Edition> editions) => throw new NotImplementedException();
                 public HashSet<string> FindExistingTitleSlugsForUniqueness(IEnumerable<string> baseTitleSlugs) => throw new NotImplementedException();
                 public Edition FindByIsbn(string isbn) => throw new NotImplementedException();
-                public List<Edition> FindAllByIsbn(string isbn) => throw new NotImplementedException();
+                public List<Edition> FindAllByIsbn(string isbn, BookMediaType? mediaType = null)
+                {
+                    IsbnLookups++;
+                    return _editions.Where(edition => (!mediaType.HasValue || edition.Book.MediaType == mediaType) &&
+                        (edition.Isbn13 == isbn || edition.Isbn10 == isbn)).ToList();
+                }
                 public int CountMissingMatchingTitles() => throw new NotImplementedException();
                 public List<Edition> GetMissingMatchingTitles(int afterId, int limit) => throw new NotImplementedException();
             }
@@ -2899,7 +2892,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 authorService: new StubAuthorService(author),
                 eventAggregator: null,
                 authorLibraryService: null,
-                editionFtsRepository: new StubEditionFtsRepository(new List<EditionFtsMatch>(), throwOnSearch: true),
+                editionFtsRepository: IdentifierRanking(edition),
                 bookService: null,
                 editionService: null,
                 editionRepository: new StubEditionRepository(new[] { edition }),
@@ -3025,7 +3018,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 authorService: new StubAuthorService(author),
                 eventAggregator: null,
                 authorLibraryService: null,
-                editionFtsRepository: new StubEditionFtsRepository(new List<EditionFtsMatch>()),
+                editionFtsRepository: IdentifierRanking(edition),
                 bookService: null,
                 editionService: null,
                 editionRepository: new StubEditionRepository(new[] { edition }),
@@ -3085,7 +3078,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 authorService: new StubAuthorService(author),
                 eventAggregator: null,
                 authorLibraryService: null,
-                editionFtsRepository: new StubEditionFtsRepository(new List<EditionFtsMatch>(), throwOnSearch: true),
+                editionFtsRepository: IdentifierRanking(edition),
                 bookService: null,
                 editionService: null,
                 editionRepository: new StubEditionRepository(new[] { edition }),
@@ -3179,6 +3172,358 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(match.Provenance.MatchedVia, Is.Not.EqualTo("provider_identifier"));
         }
 
+
+        [Test]
+        public async System.Threading.Tasks.Task multipart_isbn_cannot_stamp_a_track_missing_title_or_override_its_proven_asin()
+        {
+            var logger = LogManager.GetCurrentClassLogger();
+            var author = new Author { Id = 2, Name = "Jim Butcher" };
+            var book = new Book { Id = 3, Author = author, AuthorId = 2, Title = "Working for Bigfoot", MediaType = BookMediaType.Audiobook };
+            var first = new Edition { Id = 11, Book = book, BookId = 3, Title = book.Title, ReadingFormatId = 2, Isbn13 = "9781596067318" };
+            var second = new Edition { Id = 12, Book = book, BookId = 3, Title = book.Title, ReadingFormatId = 2, Asin = "B00ZXPSA7C" };
+            book.Editions = new List<Edition> { first, second };
+            var repo = new StubEditionRepository(book.Editions);
+            var svc = new FileMatchingService(new NullMatchingUploadLogger(), null, new ContainmentValidator(new TagNormalizer(), logger),
+                null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
+                new StubAuthorService(author), null, null, IdentifierRanking(new[]
+                {
+                    new BookFtsMatch { BookId = book.Id, BookTitle = book.Title, AuthorId = author.Id, AuthorName = author.Name }
+                }, first, second),
+                new StubBookService(new[] { book }), null, repo, null, logger);
+            var files = Enumerable.Range(1, 7).Select(i => new DiscoveredFileWithMetadata
+            {
+                Path = $"/collection/recording/{i}.mp3",
+                AllTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["custom"] = new() { first.Isbn13 }, ["writer"] = new() { author.Name }, ["album"] = new() { book.Title }
+                }
+            }).ToArray();
+            files[1].AllTags.Remove("album");
+            files[4].AllTags["code"] = new() { second.Asin };
+            var result = await svc.MatchFilesToLibraryAsync(files, null, MatchingContextPresets.ForScanLocal(false));
+            var byPath = result.MatchedFiles.ToDictionary(m => m.File.Path, m => m.EditionId);
+            Assert.That(byPath, Has.Count.EqualTo(6));
+            Assert.That(byPath.ContainsKey(files[1].Path), Is.False);
+            Assert.That(byPath[files[4].Path], Is.EqualTo(second.Id));
+            Assert.That(byPath[files[0].Path], Is.EqualTo(first.Id));
+
+            // An ordinary grouped title match also cannot suppress one member's own ISBN.
+            foreach (var item in files)
+            {
+                item.AllTags.Remove("custom");
+                item.AllTags.Remove("code");
+                item.AllTags["album"] = new() { book.Title };
+            }
+
+            second.Isbn13 = "9780399565595";
+            files[1].AllTags["other"] = new() { second.Isbn13 };
+            result = await svc.MatchFilesToLibraryAsync(files, null, MatchingContextPresets.ForScanLocal(false));
+            Assert.That(result.MatchedFiles.Single(m => m.File.Path == files[1].Path).EditionId, Is.EqualTo(second.Id));
+
+            // One file has already had its own identifiers checked before ordinary title matching.
+            var lookups = repo.IsbnLookups;
+            files[0].AllTags["other"] = new() { "9781440631849" };
+            result = await svc.MatchFilesToLibraryAsync(new[] { files[0] }, null, MatchingContextPresets.ForScanLocal(false));
+            Assert.That(result.MatchedFiles.Single().EditionId, Is.EqualTo(first.Id));
+            Assert.That(repo.IsbnLookups - lookups, Is.EqualTo(1));
+        }
+
+        private static RecordingTraceSink CaptureTrace(FileMatchingService service)
+        {
+            var trace = new RecordingTraceSink();
+            ((System.Threading.AsyncLocal<IMatchingTraceSink>)typeof(FileMatchingService)
+                .GetField("_matchingTraceSink", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(service)).Value = trace;
+            return trace;
+        }
+
+        [TestCase(BookMediaType.Ebook, BookMatchingStrictness.Strict, false)]
+        [TestCase(BookMediaType.Audiobook, BookMatchingStrictness.Strict, false)]
+        [TestCase(BookMediaType.Ebook, BookMatchingStrictness.Balanced, true)]
+        [TestCase(BookMediaType.Audiobook, BookMatchingStrictness.Balanced, true)]
+        [TestCase(BookMediaType.Ebook, BookMatchingStrictness.Aggressive, true)]
+        [TestCase(BookMediaType.Audiobook, BookMatchingStrictness.Aggressive, true)]
+        public void identifier_and_ordinary_recall_obey_the_same_match_mode(BookMediaType media, BookMatchingStrictness mode, bool accepted)
+        {
+            var author = new Author { Id = 2, Name = "Test Author" };
+            var book = new Book { Id = 3, Title = "Paper Lanterns", AuthorId = author.Id, Author = author,
+                MediaType = media, SeriesName = "Test Series", SeriesPosition = "1" };
+            var edition = new Edition { Id = 4, BookId = book.Id, Book = book, Title = book.Title, ReadingFormatId = EditionReadingFormat.NativeFor(media),
+                Isbn13 = "9781596067318", Asin = "B00ZXPSA7C" };
+            var fts = new RecordingStagedEditionFtsRepository(
+                new[] { new BookFtsMatch { BookId = book.Id, BookTitle = book.Title, AuthorId = author.Id, AuthorName = author.Name } },
+                new[] { new EditionFtsMatch { EditionId = edition.Id, BookId = book.Id, EditionTitle = edition.Title,
+                    BookTitle = book.Title, AuthorId = author.Id, AuthorName = author.Name, ReadingFormatId = edition.ReadingFormatId } });
+            var logger = LogManager.GetCurrentClassLogger();
+            var svc = new FileMatchingService(null, null, new ContainmentValidator(new TagNormalizer(), logger),
+                null, null, null, null, ConfigServiceTestProxy.Create(strictness: mode, usePathAsTagsFallback: false),
+                new StubAuthorService(author), null, null, fts, new StubBookService(new[] { book }), null,
+                new StubEditionRepository(new[] { edition }), null, logger);
+
+            var trace = CaptureTrace(svc);
+
+            foreach (var title in new[] { "Paper Lanterns (Test Series Book 2)", "Paper Lanterns - Unabridged" })
+            foreach (var code in new[] { null, edition.Asin, edition.Isbn13 })
+            {
+                var file = new DiscoveredFileWithMetadata
+                {
+                    Path = media == BookMediaType.Audiobook ? "/books/file.m4b" : "/books/file.epub",
+                    AllTags = new() { ["title"] = new() { title }, ["author"] = new() { author.Name } }
+                };
+                if (code != null) file.AllTags["custom"] = new() { code };
+                trace.Events.Clear();
+                var recalls = fts.RecallCalls;
+                var ranks = fts.RankCalls;
+                var match = svc.HolyGrailMatchFile(file, media);
+                Assert.That(match?.EditionId, Is.EqualTo(accepted ? edition.Id : (int?)null), $"{mode} {title} {code}");
+                Assert.That(fts.RecallCalls - recalls, Is.EqualTo(code != null && accepted ? 0 : 1));
+                Assert.That(fts.RankCalls - ranks, Is.EqualTo(code != null && !accepted ? 2 : 1));
+                if (accepted) Assert.That(match.Provenance.Mode, Is.EqualTo(mode.ToString()));
+                if (!accepted && code != null)
+                {
+                    var phase = code == edition.Asin ? "asin" : "isbn";
+                    var failure = trace.Events.Single(e => e.EventType == "identifier_rejected");
+                    Assert.That(failure.Phase, Is.EqualTo(phase));
+                    Assert.That(trace.Events.Any(e => e.EventType == "candidate_rejected" &&
+                        e.Phase == phase && e.Reason == failure.Reason), Is.True);
+                    Assert.That(trace.Events.Any(e => e.Phase == "main-tags"), Is.True);
+                }
+            }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async System.Threading.Tasks.Task shared_isbn_checks_the_work_before_choosing_an_allowed_copy(bool sameWork)
+        {
+            var author = new Author { Id = 2, Name = "Test Author" };
+            var books = new[] { "hc:123", sameWork ? "hc:123" : "hc:456" }.Select((work, index) => new Book
+            {
+                Id = index + 1, Author = author, AuthorId = author.Id, Title = "Half a King",
+                MediaType = BookMediaType.Ebook, HardcoverBookId = work, BaseBookId = index == 0 ? null : "hc:123"
+            }).ToArray();
+            var editions = new[] { books[0], books[1], books[0] }.Select((book, index) => new Edition
+            {
+                Id = 10 + index, Book = book, BookId = book.Id, Title = book.Title, ReadingFormatId = 3,
+                Isbn13 = "9780804178334", ForeignEditionId = index == 2 ? "gr:222" : "gr:111"
+            }).ToList();
+            var fts = new RecordingStagedEditionFtsRepository(Array.Empty<BookFtsMatch>(), editions.Select(e => new EditionFtsMatch
+            {
+                AuthorId = author.Id, AuthorName = author.Name, BookId = e.BookId, BookTitle = e.Book.Title,
+                EditionId = e.Id, ForeignEditionId = e.ForeignEditionId, EditionTitle = e.Title, ReadingFormatId = 3
+            }));
+            var logger = LogManager.GetCurrentClassLogger();
+            var svc = new FileMatchingService(new NullMatchingUploadLogger(), null, new ContainmentValidator(new TagNormalizer(), logger),
+                null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
+                new StubAuthorService(author), null, null, fts, new StubBookService(books), null, new StubEditionRepository(editions), null, logger);
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = "/books/example.epub",
+                AllTags = new() { ["title"] = new() { books[0].Title }, ["code"] = new() { editions[0].Isbn13 }, ["name"] = new() { author.Name } }
+            };
+            var context = MatchingContextPresets.ForManualPreview(allowPathFallback: false);
+            context.HardAllowedBookIds = new List<int> { books[1].Id };
+            var result = await svc.MatchFilesToLibraryAsync(new[] { file }, null, context);
+            if (!sameWork)
+            {
+                Assert.That(result.MatchedFiles, Is.Empty, "Scope cannot resolve a cross-work ISBN");
+                Assert.That(fts.RecallCalls, Is.Positive);
+                return;
+            }
+
+            Assert.That(result.MatchedFiles.Single().EditionId, Is.EqualTo(11));
+            Assert.That(fts.RecallCalls, Is.Zero);
+            Assert.That(fts.RankCalls, Is.EqualTo(1), "Even one remaining in-scope copy needs the shared ISBN checks");
+        }
+
+        [TestCase("Half a King", "9780804178334", "2014-07-15", "2014-07-03")]
+        [TestCase("Just for the Summer", "9781538704448", "2024-04-02", "2024-04-02")]
+        [TestCase("Worst Wingman Ever", "9781662519635", "2024-01-23", "2024-01-23", "The Improbable Meet-Cute")]
+        public void shared_isbn_ranks_only_the_proven_editions_without_global_recall(string title, string isbn, string day, string otherDay, string collection = null)
+        {
+            var author = new Author { Id = 2, Name = "Test Author" };
+            var book = new Book { Id = 3, Title = title, AuthorId = author.Id, Author = author, MediaType = BookMediaType.Ebook };
+            var rows = Enumerable.Range(1, 3).Select(id => new Edition
+            {
+                Id = id, BookId = book.Id, Book = book, Title = title, ForeignEditionId = $"gr:{id}",
+                Isbn13 = id == 1 ? "9780399565595" : isbn, Monitored = id == 1, ReadingFormatId = 3,
+                Asin = id == 1 ? "B00ZXPSA7C" : null,
+                ReleaseDate = DateTime.ParseExact(id == 1 ? otherDay : day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                Publisher = id == 3 ? "North Publishing" : "Other Press"
+            }).ToList();
+            if (collection != null)
+            {
+                rows[2].Title = $"{title} ({collection} collection)";
+                rows[2].Asin = "B0CL7H4JD9";
+            }
+
+            var repo = new StubEditionRepository(rows);
+            var recall = new BookFtsMatch { AuthorId = author.Id, AuthorName = author.Name, BookId = book.Id, BookTitle = title };
+            var ranked = rows.Select(e => new EditionFtsMatch
+            {
+                AuthorId = author.Id, AuthorName = author.Name, BookId = book.Id, BookTitle = title,
+                EditionId = e.Id, ForeignEditionId = e.ForeignEditionId, EditionTitle = e.Title, ReadingFormatId = 3,
+                Monitored = e.Monitored, Publisher = e.Publisher, ReleaseDate = e.ReleaseDate, MatchScore = e.Monitored ? 10 : 1
+            }).ToList();
+            var fts = new RecordingStagedEditionFtsRepository(new[] { recall }, ranked);
+            var logger = LogManager.GetCurrentClassLogger();
+            var svc = new FileMatchingService(null, null, new ContainmentValidator(new TagNormalizer(), logger),
+                null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
+                new StubAuthorService(author), null, null, fts, new StubBookService(new[] { book }), null, repo, null, logger);
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = "/books/example.epub",
+                AllTags = new() { ["title"] = new() { title }, ["custom"] = new() { "urn:isbn:" + isbn },
+                    ["writer"] = new() { author.Name }, ["date"] = new() { day }, ["imprint"] = new() { "North Publishing" } }
+            };
+
+            if (collection != null)
+            {
+                file.AllTags["title"] = new() { $"{title} ({collection})" };
+                file.AllTags["code"] = new() { rows[2].Asin };
+            }
+
+            var match = svc.HolyGrailMatchFile(file, BookMediaType.Ebook);
+            Assert.That(match?.EditionId, Is.EqualTo(3));
+            Assert.That(fts.RecallCalls, Is.Zero);
+            Assert.That(fts.RankCalls, Is.EqualTo(1));
+            var expectedLookups = collection == null ? 1 : 0;
+            Assert.That(repo.IsbnLookups, Is.EqualTo(expectedLookups));
+            Assert.That(match.Provenance.SupportingSignals.Single(s => s.Type == "provider_identifier").Observed,
+                Is.EqualTo(collection == null ? "urn:isbn:" + isbn : rows[2].Asin));
+
+            Assert.That(match.Provenance.SupportingSignals.Any(s => s.Type == "title" && s.Observed == file.AllTags["title"].Single()), Is.True);
+
+            file.AllTags["code"] = new() { rows[0].Asin };
+            Assert.That(svc.HolyGrailMatchFile(file, BookMediaType.Ebook)?.EditionId, Is.EqualTo(1));
+            Assert.That(repo.IsbnLookups, Is.EqualTo(expectedLookups), "A proven ASIN must skip even a shared ISBN lookup");
+            file.AllTags.Remove("code");
+
+            // A shared number cannot rescue an unproven edition title.
+            rows[1].Title = rows[2].Title = ranked[1].EditionTitle = ranked[2].EditionTitle = "Unrelated Title";
+            var trace = CaptureTrace(svc);
+            var ordinary = svc.HolyGrailMatchFile(file, BookMediaType.Ebook);
+            Assert.That(trace.Events.Where(e => e.Phase == "isbn" && e.EventType == "candidate_rejected")
+                .Select(e => e.EditionId), Is.EquivalentTo(new[] { 2, 3 }));
+            Assert.That(ordinary?.EditionId, Is.EqualTo(1));
+            Assert.That(fts.RecallCalls, Is.EqualTo(1));
+            Assert.That(ordinary.Provenance.SupportingSignals.Any(s => s.Type == "provider_identifier"), Is.False);
+        }
+
+        [TestCase("matching", 11)]
+        [TestCase("isbn10", 11)]
+        [TestCase("isbn10x", 11)]
+        [TestCase("prefix", 11)]
+        [TestCase("audio", 11)]
+        [TestCase("stand-in", 0)]
+        [TestCase("only", 0)]
+        [TestCase("missing-author", 0)]
+        [TestCase("wrong-author", 0)]
+        [TestCase("wrong-title", 0)]
+        [TestCase("blank-edition-title", 0)]
+        [TestCase("excluded-title", 0)]
+        [TestCase("excluded-id", 0)]
+        [TestCase("filename-id", 0)]
+        [TestCase("bad-checksum", 0)]
+        [TestCase("isbn-is-title", 0)]
+        [TestCase("ambiguous", 0)]
+        [TestCase("shared-asin", 0)]
+        [TestCase("unresolved-isbn-title", 0)]
+        [TestCase("multiple", 0)]
+        [TestCase("asin-first", 12)]
+        [TestCase("unknown-asin", 11)]
+        [TestCase("failed-asin-proof", 11)]
+        public void isbn_shortcut_requires_native_format_and_embedded_title(string scenario, int expected)
+        {
+            var logger = LogManager.GetCurrentClassLogger();
+            var author = new Author { Id = 2, Name = "Jim Butcher" };
+            var media = scenario is "audio" or "stand-in" ? BookMediaType.Audiobook : BookMediaType.Ebook;
+            var book = new Book { Id = 3, Title = "Working for Bigfoot", AuthorId = author.Id, Author = author, MediaType = media };
+            var isbn = scenario == "bad-checksum" ? "9781596067319" : "9781596067318";
+            var first = new Edition
+            {
+                Id = 11, Book = book, BookId = book.Id, ForeignEditionId = "gr:11", GoodreadsEditionId = 11,
+                Title = scenario switch { "blank-edition-title" => "", "isbn-is-title" => isbn, "unresolved-isbn-title" => "9781440631849", _ => book.Title },
+                ReadingFormatId = scenario == "stand-in" ? EditionReadingFormat.Ebook : EditionReadingFormat.NativeFor(media),
+                Isbn13 = isbn, Isbn10 = scenario == "isbn10x" ? "080442957X" : "1596067314"
+            };
+            var second = new Edition
+            {
+                Id = 12, Book = book, BookId = book.Id, ForeignEditionId = "gr:12", GoodreadsEditionId = 12,
+                Title = scenario == "failed-asin-proof" ? "Storm Front" : book.Title,
+                ReadingFormatId = EditionReadingFormat.NativeFor(media), Asin = "B00ZXPSA7C",
+                Isbn13 = scenario is "ambiguous" or "shared-asin" ? isbn : "9780399565595"
+            };
+            if (scenario == "shared-asin") first.Asin = second.Asin;
+            if (scenario is "ambiguous" or "shared-asin")
+            {
+                second.BookId = 4;
+                second.Book = new Book { Id = 4, Title = book.Title, AuthorId = author.Id, Author = author, MediaType = media };
+            }
+            if (scenario == "isbn-is-title")
+            {
+                book.Title = isbn;
+                book.HardcoverBookId = "hc:123";
+                first.Publisher = "Example Press";
+            }
+            book.Editions = new List<Edition> { first, second };
+            var repo = new StubEditionRepository(book.Editions);
+            var fts = IdentifierRanking(first, second);
+            var svc = new FileMatchingService(null, null, new ContainmentValidator(new TagNormalizer(), logger),
+                null, null, null, null, ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
+                new StubAuthorService(author), null, null, fts, new StubBookService(new[] { book }), null, repo, null, logger);
+            var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var id = scenario switch
+            {
+                "prefix" => "URN: ISBN: 978-1-59606-731-8",
+                "isbn10" => first.Isbn10, "isbn10x" => "0-8044-2957-x", _ => isbn
+            };
+            if (scenario != "filename-id") tags[scenario == "excluded-id" ? "description" : "custom"] = new() { id };
+            if (scenario is not ("only" or "missing-author")) tags["credit"] = new() { scenario == "wrong-author" ? "Another Person" : author.Name };
+            if (scenario is not ("only" or "isbn-is-title")) tags[scenario == "excluded-title" ? "comment" : "other"] =
+                new() { scenario == "wrong-title" ? "Cold Days" : book.Title };
+            if (scenario == "unresolved-isbn-title") tags["other"] = new() { first.Title };
+            if (scenario == "multiple") tags["other-id"] = new() { second.Isbn13 };
+            if (scenario is "asin-first" or "failed-asin-proof") tags["third"] = new() { second.Asin };
+            if (scenario == "unknown-asin") tags["third"] = new() { "B000000000" };
+            var file = new DiscoveredFileWithMetadata { Path = "/books/Jim Butcher - Working for Bigfoot 9781596067318.epub", AllTags = tags };
+            if (scenario == "isbn-is-title")
+            {
+                tags["imprint"] = new() { first.Publisher };
+                file.GroupMemberTags = new[] { tags, new Dictionary<string, List<string>>(tags) };
+            }
+            var trace = CaptureTrace(svc);
+            var match = svc.HolyGrailMatchFile(file, media, scenario == "only" ? author.Id : null);
+            if (scenario is "unknown-asin" or "ambiguous")
+            {
+                var failure = trace.Events.Single(e => e.EventType == "identifier_rejected");
+                Assert.That(failure.Phase, Is.EqualTo(scenario == "unknown-asin" ? "asin" : "isbn"));
+                Assert.That(failure.Reason, Is.EqualTo(scenario == "unknown-asin" ? "NO_IDENTIFIER_HIT" : "AMBIGUOUS_IDENTIFIER"));
+            }
+            if (scenario == "isbn-is-title")
+            {
+                Assert.That(file.GroupMemberTags.Select(member => member["custom"].Single()), Is.All.EqualTo(isbn));
+            }
+            if (expected == 0)
+            {
+                Assert.That(match, Is.Null);
+                return;
+            }
+
+            Assert.That(fts.RecallCalls, Is.Zero, "An identifier hit skips global recall");
+            Assert.That(fts.RankCalls, Is.EqualTo(scenario == "failed-asin-proof" ? 2 : 1));
+            Assert.That(match?.EditionId, Is.EqualTo(expected));
+            var signal = match.Provenance.SupportingSignals.Single(item => item.Type == "provider_identifier");
+            Assert.That(signal.Detail, Does.Contain(expected == 12 ? "ASIN" : "ISBN"));
+            Assert.That(signal.Observed, Is.EqualTo(expected == 12 ? second.Asin : id));
+            Assert.That(repo.IsbnLookups, Is.EqualTo(expected == 12 ? 0 : 1));
+            if (expected == 11)
+            {
+                var value = match.Provenance.EvidenceValues.Single(v => v.Value == id);
+                Assert.That(value.Fields, Does.Contain("custom"));
+                var range = value.Ranges.Single(r => r.Type == "provider_identifier");
+                Assert.That(value.Value[range.Start..range.End], Is.EqualTo(id.Replace("URN: ISBN: ", "")));
+            }
+        }
+
         [Test]
         public void provider_identifier_may_use_exact_numeric_edition_title_proof()
         {
@@ -3204,7 +3549,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             };
             book.Editions = new List<Edition> { edition };
             var bookService = new StubBookService(new[] { book });
-            var fts = new StubEditionFtsRepository(new List<EditionFtsMatch>(), throwOnSearch: true);
+            var fts = IdentifierRanking(edition);
             var service = new FileMatchingService(
                 matchingLogger: null,
                 v5MatchingService: null,
@@ -3272,7 +3617,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Asin = "B0NUMERIC2"
             };
             book.Editions = new List<Edition> { edition };
-            var fts = new StubEditionFtsRepository(new List<EditionFtsMatch>());
+            var fts = IdentifierRanking(edition);
             var service = new FileMatchingService(
                 matchingLogger: null,
                 v5MatchingService: null,
@@ -3304,8 +3649,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             var match = service.HolyGrailMatchFile(file, BookMediaType.Audiobook, restrictToAuthorId: null);
 
-            Assert.That(fts.Calls, Is.GreaterThan(0));
+            Assert.That(fts.RecallCalls, Is.GreaterThan(0));
             Assert.That(match, Is.Null);
+
+            file.AllTags["TITLE"] = new() { book.Title };
+            Assert.That(service.HolyGrailMatchFile(file, BookMediaType.Audiobook)?.EditionId, Is.EqualTo(edition.Id),
+                "A legacy ASIN can still use an exact title when the edition title is empty");
         }
 
         [Test]
@@ -3429,7 +3778,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 authorService: new StubAuthorService(author),
                 eventAggregator: null,
                 authorLibraryService: null,
-                editionFtsRepository: new StubEditionFtsRepository(new List<EditionFtsMatch>(), throwOnSearch: true),
+                editionFtsRepository: IdentifierRanking(canonicalEdition, copyEdition),
                 bookService: null,
                 editionService: null,
                 editionRepository: new StubEditionRepository(new[] { canonicalEdition, copyEdition }),

@@ -212,7 +212,7 @@ namespace Chaptarr.Core.Test.Datastore
             TestContext.Progress.WriteLine($"SQLite audiobook {operation} plan: {string.Join(" | ", plan.Select(row => row.Detail))}");
         }
 
-        private static void SeedLargeLibrary(IDbConnection connection, bool postgres)
+        internal static void SeedLargeLibrary(IDbConnection connection, bool postgres)
         {
             const int books = 700000;
             const int editions = 1300000;
@@ -229,11 +229,13 @@ namespace Chaptarr.Core.Test.Datastore
                 ("Books", books, $@"INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""CleanTitle"", ""MediaType"", ""Added"", ""AnyEditionOk"", ""ProviderIds"") {identity}
                     SELECT id, (id % {authors}) + 1, 'Work title ' || id, 'worktitle' || id, CASE WHEN id % 20 = 0 THEN 1 ELSE 0 END,
                     CURRENT_TIMESTAMP, TRUE, '{{""work"":[""hc:' || id || '"",""gr:' || id || '""]}}' FROM ({rows}) n"),
-                ("Editions", editions, $@"INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""Monitored"", ""ProviderIds"") {identity}
+                ("Editions", editions, $@"INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Title"", ""Monitored"", ""ProviderIds"", ""Isbn10"", ""Isbn13"") {identity}
                     SELECT id, ((id-1) % {books}) + 1,
                     CASE WHEN id % 7 = 0 THEN '$' WHEN id % 7 = 1 THEN '""É' WHEN id % 7 = 2 THEN '[ ' WHEN id % 7 = 3 THEN '¿' ELSE '' END ||
                     'Edition title ' || id || ' with a representative longer title and subtitle',
-                    id <= {books} AND id % 20 <> 1, '{{""edition"":[""hc:' || id || '"",""gr:' || id || '""]}}' FROM ({rows}) n")
+                    id <= {books} AND id % 20 <> 1, '{{""edition"":[""hc:' || id || '"",""gr:' || id || '""]}}',
+                    CASE WHEN id % 5 <> 0 THEN CAST(1000000000 + id AS TEXT) END,
+                    CASE WHEN id % 6 <> 0 THEN CAST(9780000000000 + id AS TEXT) END FROM ({rows}) n")
             })
             {
                 for (var first = 1; first <= count; first += 10000)
