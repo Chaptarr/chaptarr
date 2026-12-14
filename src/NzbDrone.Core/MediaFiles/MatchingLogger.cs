@@ -442,10 +442,8 @@ namespace NzbDrone.Core.MediaFiles
                     continue;
                 }
 
-                if (PathDerivedTagKeys.Contains(tag.Key))
+                if (PathDerivedTagKeys.Contains(tag.Key) || TagExclusionPolicy.IsPrivateMetadata(tag.Key))
                 {
-                    // Path-derived synthetic tags can leak user/share names.
-                    // Uploads already drop these keys; keep local JSON logs safer too.
                     continue;
                 }
 

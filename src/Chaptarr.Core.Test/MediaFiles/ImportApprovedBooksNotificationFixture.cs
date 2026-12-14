@@ -141,6 +141,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<string> OperationOrder { get; set; }
 
             public Dictionary<string, List<string>> ReadAllTags(System.IO.Abstractions.IFileInfo file) => new();
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(System.IO.Abstractions.IFileInfo file) => throw new NotImplementedException();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(System.IO.Abstractions.IFileInfo file) => (new Dictionary<string, List<string>>(), null);
             public string ReadAllTagsAsJson(System.IO.Abstractions.IFileInfo file) => "{}";
             public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null)

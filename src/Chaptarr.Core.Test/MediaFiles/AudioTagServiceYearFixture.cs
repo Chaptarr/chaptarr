@@ -168,7 +168,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                 if (expectedYear == 0)
                 {
-                    Assert.That(extracted["DATE"], Is.Empty);
+                    Assert.That(extracted, Does.Not.ContainKey("DATE"));
                     Assert.That(extracted, Does.Not.ContainKey("ID3v2:TDRC"));
                     Assert.That(extracted, Does.Not.ContainKey("ID3v2:TYER"));
                 }

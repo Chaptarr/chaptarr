@@ -103,7 +103,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<string> ReadAllTagsAndDurationPaths { get; } = new List<string>();
 
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => Tags;
-            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file)
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => throw new InvalidOperationException("Cached read on explicit refresh");
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file)
             {
                 ReadAllTagsAndDurationPaths.Add(file.FullName);
                 return (Tags, DurationSeconds);
@@ -164,21 +165,36 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void refresh_files_uses_stored_evidence_without_rereading_fresh_rows()
+        public void refresh_reads_unchanged_files_without_rewriting_identical_metadata()
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateAudioFile(1, "/books/one.mp3", modified, 100, "Stored Title", 321);
             var context = CreateContext(new[] { file }, current => (true, current.Size, current.Modified));
 
+            context.Metadata.Tags["title"] = new() { "Stored Title" };
             context.Sut.Execute(new RefreshUnmappedFilesCommand
             {
                 MediaType = "audiobook",
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.Empty);
+            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.EqualTo(new[] { file.Path }));
             Assert.That(context.Media.Updated, Is.Empty);
             Assert.That(context.Media.Deleted, Is.Empty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void successful_empty_read_clears_old_tags_and_only_reuses_unchanged_duration(bool changed)
+        {
+            var modified = DateTime.UtcNow;
+            var file = CreateAudioFile(1, "/books/one.mp3", modified, 100, "Old", 321);
+            file.MediaInfo = MediaDuration.CreateMediaInfo(321);
+            var context = CreateContext(new[] { file }, _ => (true, changed ? 120 : 100, modified));
+            context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
+            Assert.That(context.Media.Updated, Is.EqualTo(new[] { file }));
+            Assert.That(file.AllTags, Is.Empty);
+            Assert.That(MediaDuration.GetStoredDurationSeconds(file), Is.EqualTo(changed ? null : (int?)321));
         }
 
         [Test]
@@ -210,7 +226,7 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void refresh_files_backfills_quality_and_media_type_without_rereading_fresh_rows()
+        public void refresh_files_backfills_quality_and_media_type_when_rereading_fresh_rows()
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateAudioFile(1, "/books/one.mp3", modified, 100, "Stored Title", 321);
@@ -223,7 +239,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.Empty);
+            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.EqualTo(new[] { file.Path }));
             Assert.That(context.Media.Updated, Is.EqualTo(new[] { file }));
             Assert.That(file.Quality, Is.Not.Null);
             Assert.That(file.MediaType, Is.EqualTo("audiobook"));

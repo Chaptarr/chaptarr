@@ -314,6 +314,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     { "MP4:©cpy", new List<string> { "© 1990 another author and series" } },
                     { "XIPH:COPYRIGHT", new List<string> { "Copyright boilerplate" } },
                     { "rights", new List<string> { "All rights reserved" } },
+                    { "calibre:user_metadata:#notes", new List<string> { "Private" } },
                     { "ASIN", new List<string> { "B0WRONG" } }
                 }
             };
@@ -356,6 +357,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("MP4:©cpy"));
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("XIPH:COPYRIGHT"));
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("rights"));
+            Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Not.Contain("calibre:user_metadata:#notes"));
             var titleEvidence = provenance.EvidenceValues.Single(value => value.Value == pinnedEdition.Title);
             Assert.That(titleEvidence.Fields, Does.Contain("TITLE"));
             Assert.That(titleEvidence.Fields, Does.Contain("ALBUM"));

@@ -13021,11 +13021,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 });
             }
 
-            provenance.ExcludedSignals = embeddedTags.Keys
-                .Where(TagExclusionPolicy.IsExcludedFromMatching)
-                .Where(field => !string.IsNullOrWhiteSpace(field))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(field => field, StringComparer.OrdinalIgnoreCase)
+            provenance.ExcludedSignals = TagExclusionPolicy.ReportableExclusions(embeddedTags.Keys)
                 .Select(field => new MatchSignal
                 {
                     Type = "ignored_tag",
@@ -13336,12 +13332,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             match.Provenance.Route = route;
             match.Provenance.MatchedVia ??= match.MatchedVia;
 
-            foreach (var field in (embeddedTags ?? new Dictionary<string, List<string>>())
-                         .Keys
-                         .Where(TagExclusionPolicy.IsExcludedFromMatching)
-                         .Where(field => !string.IsNullOrWhiteSpace(field))
-                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                         .OrderBy(field => field, StringComparer.OrdinalIgnoreCase))
+            foreach (var field in TagExclusionPolicy.ReportableExclusions(embeddedTags?.Keys ?? Enumerable.Empty<string>()))
             {
                 if (match.Provenance.ExcludedSignals.Any(signal =>
                         signal != null &&

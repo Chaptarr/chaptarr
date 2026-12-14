@@ -16,7 +16,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
             var parts = tags
                 .Where(kv => kv.Value != null && !TagExclusionPolicy.IsExcludedFromMatching(kv.Key))
-                .SelectMany(kv => kv.Value)
+                .SelectMany(kv => kv.Value.Where(value => !TagExclusionPolicy.IsLegacyId3Placeholder(kv.Key, value)))
                 .Select(v => v?.Trim())
                 .Where(v => !string.IsNullOrWhiteSpace(v) && v.Length < 500)
                 .Select(v => v.ToLowerInvariant())

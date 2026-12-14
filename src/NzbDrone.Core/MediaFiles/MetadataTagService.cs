@@ -23,6 +23,7 @@ namespace NzbDrone.Core.MediaFiles
     {
         Dictionary<string, List<string>> ReadAllTags(IFileInfo file);
         (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file);
+        (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file);
         string ReadAllTagsAsJson(IFileInfo file);
         void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null);
         void SyncTags(List<Edition> books);
@@ -95,7 +96,7 @@ namespace NzbDrone.Core.MediaFiles
                 result = _eBookTagService.ReadAllTags(file);
             }
 
-            CleanupTags(result);
+            TagExclusionPolicy.Clean(result);
             if (!isAudio)
             {
                 CacheTagsAndDuration(file, result, null, TagExtractionResult.Classify(result));
@@ -120,6 +121,11 @@ namespace NzbDrone.Core.MediaFiles
                 return (persistedTags, persistedDurationSeconds);
             }
 
+            return ReadFreshTagsAndDuration(file);
+        }
+
+        public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file)
+        {
             var stopwatch = Stopwatch.StartNew();
 
             Dictionary<string, List<string>> tags;
@@ -134,7 +140,7 @@ namespace NzbDrone.Core.MediaFiles
                 tags = _eBookTagService.ReadAllTags(file);
             }
 
-            CleanupTags(tags);
+            TagExclusionPolicy.Clean(tags);
 
             stopwatch.Stop();
             _logger.Debug("[PERFORMANCE] ReadAllTagsAndDuration for '{0}' took {1}ms, tags={2}, duration={3}",
@@ -158,42 +164,6 @@ namespace NzbDrone.Core.MediaFiles
 
             // Convert to JSON with compact formatting
             return JsonConvert.SerializeObject(tags, Formatting.None);
-        }
-
-        private void CleanupTags(Dictionary<string, List<string>> tags)
-        {
-            // Global cleanup: drop synthetic extraction noise keys upfront for all media types.
-            // Keep this aligned with the canonical policy helper so raw extraction stays stable.
-            try
-            {
-                if (tags == null || tags.Count == 0)
-                {
-                    return;
-                }
-
-                var toRemove = new List<string>();
-                foreach (var k in tags.Keys)
-                {
-                    if (string.IsNullOrWhiteSpace(k))
-                    {
-                        continue;
-                    }
-
-                    if (TagExclusionPolicy.IsExtractionNoiseKey(k))
-                    {
-                        toRemove.Add(k);
-                    }
-                }
-
-                foreach (var k in toRemove)
-                {
-                    tags.Remove(k);
-                }
-            }
-            catch (System.Exception ex)
-            {
-                _logger.Trace(ex, "[TAG-EXTRACT] Failed to remove encode keys (global) from tags");
-            }
         }
 
         private bool TryGetCachedTags(IFileInfo file, out Dictionary<string, List<string>> cachedTags)
@@ -257,7 +227,7 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             tags = DeserializeTags(tagsJson);
-            CleanupTags(tags);
+            TagExclusionPolicy.Clean(tags);
 
             if (!TagExtractionResult.TryParseStorageValue(extractionStatus, out disposition))
             {
@@ -270,6 +240,15 @@ namespace NzbDrone.Core.MediaFiles
                     durationSeconds = null;
                     return false;
                 }
+            }
+
+            // Classify only after resolving legacy cache hits. A known placeholder-only
+            // read succeeded, unlike an ambiguous empty row from an old reader.
+            var cleaned = TagExclusionPolicy.WithoutLegacyId3Placeholders(tags);
+            if (!ReferenceEquals(tags, cleaned))
+            {
+                tags = cleaned;
+                disposition = TagExtractionResult.Classify(tags);
             }
 
             return true;

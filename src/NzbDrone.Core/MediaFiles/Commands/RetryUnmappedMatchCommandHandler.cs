@@ -81,27 +81,25 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 return;
             }
 
-            var paths = files.Select(file => file.Path).Distinct(PathEqualityComparer.Instance).ToList();
-            var purged = _ingestQueueRepository.PurgePaths(paths);
-            _logger.Debug("[UNMAPPED-RETRY] Purged {0} stale staging rows before retrying {1} unmapped files", purged, files.Count);
-
             var byPath = files
                 .Where(file => !string.IsNullOrWhiteSpace(file.Path))
                 .GroupBy(file => file.Path, PathEqualityComparer.Instance)
                 .ToDictionary(group => group.Key, group => group.First(), PathEqualityComparer.Instance);
 
             var discovered = new List<DiscoveredFileWithMetadata>();
+            var updated = new List<BookFile>();
             var skipped = 0;
 
             foreach (var file in files)
             {
-                var metadata = BuildDiscoveredFile(file);
+                var metadata = BuildDiscoveredFile(file, out var changed);
                 if (metadata == null)
                 {
                     skipped++;
                     continue;
                 }
 
+                if (changed) updated.Add(file);
                 discovered.Add(metadata);
             }
 
@@ -113,7 +111,9 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 return;
             }
 
-            _logger.Info("[UNMAPPED-RETRY] Matching {0} unmapped files from stored evidence ({1} skipped)", discovered.Count, skipped);
+            if (updated.Count > 0) _mediaFileService.Update(updated);
+            var purged = _ingestQueueRepository.PurgePaths(discovered.Select(file => file.Path));
+            _logger.Info("[UNMAPPED-RETRY] Matching {0} files from fresh metadata ({1} skipped, {2} stale staging rows purged)", discovered.Count, skipped, purged);
 
             var matchedPaths = new HashSet<string>(PathEqualityComparer.Instance);
             var alreadyLinkedPaths = new HashSet<string>(PathEqualityComparer.Instance);
@@ -167,8 +167,9 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 skipped);
         }
 
-        private DiscoveredFileWithMetadata BuildDiscoveredFile(BookFile file)
+        private DiscoveredFileWithMetadata BuildDiscoveredFile(BookFile file, out bool changed)
         {
+            changed = false;
             if (file == null || string.IsNullOrWhiteSpace(file.Path))
             {
                 return null;
@@ -191,33 +192,17 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 return null;
             }
 
-            var refreshed = UnmappedFileStoredEvidence.TryRefreshIfNeeded(
-                file,
-                fileInfo,
-                _metadataTagService,
-                _logger,
-                "[UNMAPPED-RETRY]",
-                out var evidence);
-
-            if (evidence.FileChanged && !refreshed)
-            {
-                _logger.Debug("[UNMAPPED-RETRY] Skipping changed file with unavailable refreshed evidence: {0}", file.Path);
+            if (!UnmappedFileStoredEvidence.TryRefresh(file, fileInfo, _metadataTagService, _logger, "[UNMAPPED-RETRY]", out changed))
                 return null;
-            }
-
-            if (refreshed && evidence.Mutated)
-            {
-                _mediaFileService.Update(file);
-            }
 
             return new DiscoveredFileWithMetadata
             {
                 Path = file.Path,
                 Size = fileInfo.Length,
                 Modified = MediaFileFreshness.GetLastWriteUtc(fileInfo),
-                AllTags = evidence.Tags,
-                DurationSeconds = evidence.DurationSeconds,
-                Quality = UnmappedFileStoredEvidence.ResolveQuality(file, file.Path)
+                AllTags = file.AllTags,
+                DurationSeconds = file.DurationSeconds,
+                Quality = file.Quality
             };
         }
 

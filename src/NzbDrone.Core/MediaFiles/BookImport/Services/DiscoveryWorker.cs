@@ -1024,7 +1024,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                 files.Add(discovered);
                 if (string.Equals(path, candidate.Path, StringComparison.OrdinalIgnoreCase))
                 {
-                    candidateTags = CloneTags(tags);
+                    candidateTags = CloneTags(discovered.AllTags);
                 }
             }
 

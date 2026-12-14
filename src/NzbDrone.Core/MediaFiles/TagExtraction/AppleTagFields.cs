@@ -62,12 +62,15 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
             if (!string.IsNullOrEmpty(value)) tag.SetDashBox(mean, name, value);
         }
 
+        internal static (string Mean, string Name) Identity(Box box) =>
+            ((box.GetChild(new ByteVector("mean")) as AppleAdditionalInfoBox)?.Text,
+             (box.GetChild(new ByteVector("name")) as AppleAdditionalInfoBox)?.Text);
+
         internal static IEnumerable<(string Mean, string Name, string Value)> Read(AppleTag tag)
         {
             foreach (var box in tag.Where(box => box.BoxType == new ByteVector("----")))
             {
-                var mean = (box.GetChild(new ByteVector("mean")) as AppleAdditionalInfoBox)?.Text;
-                var name = (box.GetChild(new ByteVector("name")) as AppleAdditionalInfoBox)?.Text;
+                var (mean, name) = Identity(box);
                 foreach (var data in box.Children.OfType<AppleDataBox>())
                 {
                     yield return (mean, name, data.Text);

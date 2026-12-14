@@ -76,9 +76,31 @@ namespace Chaptarr.Core.Test.MediaFiles
         public void is_extraction_noise_key_should_match_current_cleanup_rules_only()
         {
             Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("ENCODEDBY"), Is.True);
-            Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("__custom"), Is.True);
+            Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("__custom"), Is.False);
+            Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("ID3v2:TXXX:encoded_creator"), Is.False);
             Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("genre"), Is.False);
             Assert.That(TagExclusionPolicy.IsExtractionNoiseKey("title"), Is.False);
+        }
+
+        [TestCase("MP4:----:example:description")]
+        [TestCase("MP4:ldes")]
+        [TestCase("XIPH:CHAPTER001NAME")]
+        [TestCase("XIPH:CUESHEET")]
+        [TestCase("ASF:WM/Genre")]
+        [TestCase("ASF:WM/Description")]
+        [TestCase("APE:Lyrics")]
+        [TestCase("se:long-description")]
+        [TestCase("se:subject")]
+        [TestCase("calibre:series_index")]
+        [TestCase("MP4:SRNM")]
+        [TestCase("EPUB:subject")]
+        [TestCase("EXTH:subject")]
+        [TestCase("XMP:dc:description")]
+        public void display_only_text_is_retained_but_not_searchable(string key)
+        {
+            Assert.That(TagExclusionPolicy.IsExtractionNoiseKey(key), Is.False);
+            Assert.That(TagExclusionPolicy.IsExcludedFromMatching(key), Is.True);
+            Assert.That(TagExclusionPolicy.IsExcludedFromMatching("XIPH:CHAPTERAUTHOR"), Is.False);
         }
 
         [Test]
