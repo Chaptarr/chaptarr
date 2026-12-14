@@ -238,25 +238,28 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         [Test]
         public void audiobook_narrator_and_duration_outweigh_an_exact_release_day()
         {
-            var editions = new[] { 2016, 2022 }.Select(year => new EditionFtsMatch
+            var editions = new[] { 2022, 2016 }.Select(year => new EditionFtsMatch
             {
-                EditionId = year, BookId = 1, AuthorId = 25, AuthorName = "Test Author",
+                EditionId = year, Monitored = year == 2022, BookId = 1, AuthorId = 25, AuthorName = "Test Author",
                 EditionTitle = "Paper Lanterns", BookTitle = "Paper Lanterns", ReadingFormatId = 2,
                 NarratorNames = "Alice Reader", DurationSeconds = 36000, ReleaseDate = new DateTime(year, 9, 8)
             }).ToList();
             var file = new DiscoveredFileWithMetadata
             {
                 Path = "/audio/book.m4b", DurationSeconds = 36000,
-                AllTags = new() { ["title"] = new() { "Paper Lanterns" }, ["voice"] = new() { "Alice Reader" },
-                    ["custom"] = new() { "2016-09-08" } }
+                AllTags = new() { ["title"] = new() { "Paper Lanterns" }, ["voice"] = new() { "Alice Reader" } }
             };
 
             int? Winner() => CreateSut(editions).HolyGrailMatchFile(file, BookMediaType.Audiobook, 25)?.EditionId;
+            Assert.That(Winner(), Is.EqualTo(2022), "Without a date the monitored recording wins");
+            file.AllTags["custom"] = new() { "2016-09-08" };
             Assert.That(Winner(), Is.EqualTo(2016), "The date breaks a tie between recordings");
-            editions[0].DurationSeconds = null;
+
+            var dated = editions[1];
+            dated.DurationSeconds = null;
             Assert.That(Winner(), Is.EqualTo(2022), "Both narrators match, but only one recording has a matching duration");
-            editions[0].DurationSeconds = 36000;
-            editions[0].NarratorNames = null;
+            dated.DurationSeconds = 36000;
+            dated.NarratorNames = null;
             Assert.That(Winner(), Is.EqualTo(2022), "Both durations match, but only one recording credits the narrator");
         }
 
