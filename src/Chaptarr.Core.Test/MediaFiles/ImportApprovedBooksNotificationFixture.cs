@@ -1082,8 +1082,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(eventAggregator.Events.OfType<BookAddedEvent>(), Is.Empty);
         }
 
-        [Test]
-        public void should_publish_book_file_added_event_when_adopting_existing_unmapped_file()
+        [TestCase("read")]
+        [TestCase("failed")]
+        [TestCase("empty")]
+        public void should_publish_book_file_added_event_when_adopting_existing_unmapped_file(string readResult)
         {
             var qualityProfile = new QualityProfile
             {
@@ -1135,7 +1137,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Path = path,
                 EditionId = 0,
                 DateAdded = originalDateAdded,
-                CalibreId = 41
+                CalibreId = 41,
+                AllTags = new() { ["title"] = new() { "Previous" } },
+                MediaInfo = new MediaInfoModel { TagRead = new FileTagRead(1, 100, originalDateAdded.Ticks) }
             };
 
             var mediaFileService = new StubMediaFileService
@@ -1194,6 +1198,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Part = 1,
                 PartCount = 1
             };
+            if (readResult == "failed") localBook.RawTags = null;
+            if (readResult == "empty") localBook.RawTags.AllTags.Clear();
 
             var results = service.Import(
                 new List<ImportDecision<LocalBook>> { new(localBook) },
@@ -1215,6 +1221,12 @@ namespace Chaptarr.Core.Test.MediaFiles
             orphan = mediaFileService.FileAtPath;
             Assert.That(orphan.DateAdded, Is.GreaterThan(originalDateAdded));
             Assert.That(orphan.CalibreId, Is.EqualTo(41));
+            if (readResult == "empty")
+                Assert.That(orphan.AllTags, Is.Empty);
+            else
+                Assert.That(orphan.AllTags["title"].Single(), Is.EqualTo(readResult == "failed" ? "Previous" : edition.Title));
+            if (readResult == "failed")
+                Assert.That(orphan.MediaInfo.TagRead, Is.EqualTo(new FileTagRead(1, 100, originalDateAdded.Ticks)));
 
             var addedEvents = eventAggregator.Events.OfType<BookFileAddedEvent>().ToList();
             Assert.That(addedEvents, Has.Count.EqualTo(1));
