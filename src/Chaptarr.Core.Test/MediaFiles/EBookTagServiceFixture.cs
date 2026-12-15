@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using Chaptarr.Core.Test.Common;
+using NzbDrone.Common.Disk;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
@@ -212,16 +213,21 @@ namespace Chaptarr.Core.Test.MediaFiles
                     });
                     var reader = new EBookTagService(null, null, null, null, null, Logger);
                     var service = TagServiceTestFactory.Metadata(null, reader, Logger, null);
-                    Assert.That(UnmappedFileStoredEvidence.TryRefresh(file, info, service, Logger, "Test", out var changed), Is.True);
-                    Assert.That(changed, Is.True);
-                    repository.Update(file);
+                    var media = new MediaFileService(repository, null, null, null, Logger);
+                    var disk = Proxy<IDiskProvider>((_, _) => info);
+                    var reads = new UnmappedFileStoredEvidence(disk, service, Logger, "Test");
+                    Assert.That(reads.TryRefresh(file, out _), Is.True);
+                    Assert.That(reads.Updated, Is.EqualTo(1));
+                    reads.Save(media);
                     var saved = repository.Get(file.Id);
                     var visible = new Dictionary<string, List<string>>(saved.AllTags, StringComparer.OrdinalIgnoreCase);
                     Assert.That(visible["CUSTOM:Description"], Is.EqualTo(new[] { "Other title" }));
                     var evidence = saved.AllTags.Where(p => !TagExclusionPolicy.IsExcludedFromMatching(p.Key)).SelectMany(p => p.Value);
                     Assert.That(evidence, Does.Contain("Real credit").And.Not.Contain("Other title"));
-                    Assert.That(UnmappedFileStoredEvidence.TryRefresh(saved, info, service, Logger, "Test", out changed), Is.True);
-                    Assert.That(changed, Is.False);
+                    var second = new UnmappedFileStoredEvidence(disk, service, Logger, "Test");
+                    Assert.That(second.TryRefresh(saved, out _), Is.True);
+                    Assert.That(second.Reused, Is.EqualTo(1));
+                    Assert.That(second.Reread, Is.Zero);
                 }
                 finally
                 {

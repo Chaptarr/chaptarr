@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO.Abstractions;
+using System.Diagnostics;
 using System.Linq;
 using NLog;
 using NzbDrone.Common.Disk;
@@ -38,21 +38,19 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
         public void Execute(RefreshUnmappedFilesCommand message)
         {
+            var timer = Stopwatch.StartNew();
             var selection = message.UnmappedFiles ?? new UnmappedFilesSelection { Scope = "all" };
             var files = ResolveUnmappedFiles(selection, message.MediaType);
 
             if (!files.Any())
             {
-                _logger.Debug("[UNMAPPED-REFRESH] No currently unmapped files matched scope '{0}' and mediaType '{1}'",
+                _logger.Info("[UNMAPPED-REFRESH] No currently unmapped files matched scope '{0}' and mediaType '{1}', reread=0, reused=0, elapsedMs={2}",
                     selection.Scope,
-                    message.MediaType ?? "all");
+                    message.MediaType ?? "all", timer.ElapsedMilliseconds);
                 return;
             }
 
-            var updated = new List<BookFile>();
-            var unchanged = 0;
-            var unavailable = 0;
-            var failed = 0;
+            var reads = new UnmappedFileStoredEvidence(_diskProvider, _metadataTagService, _logger, "[UNMAPPED-REFRESH]");
             var processed = 0;
             var progressInterval = GetProgressInterval(files.Count);
 
@@ -60,69 +58,18 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
             foreach (var file in files)
             {
-                try
+                reads.TryRefresh(file, out _);
+                processed++;
+                if (ShouldPublishProgress(processed, files.Count, progressInterval))
                 {
-                    if (file == null || string.IsNullOrWhiteSpace(file.Path))
-                    {
-                        continue;
-                    }
-
-                    IFileInfo fileInfo;
-                    try
-                    {
-                        fileInfo = _diskProvider.GetFileInfo(file.Path);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Debug(ex, "[UNMAPPED-REFRESH] Could not stat '{0}'", file.Path);
-                        failed++;
-                        continue;
-                    }
-
-                    if (fileInfo == null || !fileInfo.Exists)
-                    {
-                        unavailable++;
-                        _logger.Warn("[UNMAPPED-REFRESH][FILE-NOT-VISIBLE] Leaving unmapped row unchanged for '{0}'. A trustworthy root scan owns missing-file cleanup.", file.Path);
-                        continue;
-                    }
-
-                    if (UnmappedFileStoredEvidence.TryRefresh(file, fileInfo, _metadataTagService, _logger, "[UNMAPPED-REFRESH]", out var changed))
-                    {
-                        if (changed)
-                        {
-                            updated.Add(file);
-                        }
-                        else
-                        {
-                            unchanged++;
-                        }
-                    }
-                    else
-                    {
-                        failed++;
-                    }
-                }
-                finally
-                {
-                    processed++;
-                    if (ShouldPublishProgress(processed, files.Count, progressInterval))
-                    {
-                        PublishProgress("Refreshing file metadata", processed, files.Count, file?.Path);
-                    }
+                    PublishProgress("Refreshing file metadata", processed, files.Count, file.Path);
                 }
             }
 
-            if (updated.Any())
-            {
-                _mediaFileService.Update(updated);
-            }
-
-            _logger.Info("[UNMAPPED-REFRESH] Refresh complete: selected={0}, updated={1}, unavailablePreserved={2}, unchanged={3}, failed={4}",
-                files.Count,
-                updated.Count,
-                unavailable,
-                unchanged,
-                failed);
+            reads.Save(_mediaFileService);
+            _logger.Info("[UNMAPPED-REFRESH] Refresh complete: selected={0}, updated={1}, unavailablePreserved={2}, unchanged={3}, failed={4}, reread={5}, reused={6}, elapsedMs={7}",
+                files.Count, reads.Updated, reads.Unavailable, reads.Reread + reads.Reused - reads.Updated,
+                reads.Failed, reads.Reread, reads.Reused, timer.ElapsedMilliseconds);
 
             PublishProgress("File metadata refresh complete", files.Count, files.Count, null);
         }

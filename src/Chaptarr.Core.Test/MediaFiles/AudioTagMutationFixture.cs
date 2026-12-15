@@ -17,6 +17,7 @@ using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.MediaFiles.TagExtraction;
 using NzbDrone.Core.Messaging.Events;
+using NzbDrone.Core.Parser.Model;
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
 
 namespace Chaptarr.Core.Test.MediaFiles
@@ -758,14 +759,19 @@ namespace Chaptarr.Core.Test.MediaFiles
             var download = Path.Combine(_directory, "download" + extension);
             if (!_disk.TryCreateHardLink(file.Path, download)) Assert.Ignore("Filesystem does not support hardlinks");
             var original = File.ReadAllBytes(download);
+            var read = new FileTagRead(1, file.Size, file.Modified.Ticks);
+            file.MediaInfo = new MediaInfoModel { TagRead = read };
             _service.WriteTags(file, false);
+            Assert.That(file.MediaInfo.TagRead, Is.Null);
             Assert.That(_events, Has.Count.EqualTo(1));
             Assert.That(File.ReadAllBytes(download), Is.EqualTo(original));
             Assert.That(_service.ReadAllTags(file.Path)["PUBLISHER"], Does.Contain(file.Edition.Publisher));
             File.Delete(download);
             Assert.That(_disk.TryCreateHardLink(file.Path, download), Is.True);
             var written = File.ReadAllBytes(file.Path);
+            file.MediaInfo.TagRead = read;
             _service.WriteTags(file, false);
+            Assert.That(file.MediaInfo.TagRead, Is.EqualTo(read));
             Assert.Multiple(() =>
             {
                 Assert.That(_events, Has.Count.EqualTo(1));

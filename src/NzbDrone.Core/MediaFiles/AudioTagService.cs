@@ -191,6 +191,7 @@ namespace NzbDrone.Core.MediaFiles
             var fileInfo = _diskProvider.GetFileInfo(path);
             trackfile.Size = fileInfo.Length;
             trackfile.Modified = fileInfo.LastWriteTimeUtc;
+            if (trackfile.MediaInfo != null) trackfile.MediaInfo.TagRead = null;
 
             if (trackfile.Id > 0)
             {
