@@ -508,6 +508,7 @@ namespace NzbDrone.Core.Books.Calibre
             var changed = current.LastWriteTimeUtc != file.Modified;
             file.Size = current.Length;
             file.Modified = current.LastWriteTimeUtc;
+            if (file.MediaInfo != null) file.MediaInfo.TagRead = null;
 
             if (file.Id > 0)
             {

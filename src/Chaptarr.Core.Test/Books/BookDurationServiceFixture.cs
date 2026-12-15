@@ -118,7 +118,8 @@ namespace Chaptarr.Core.Test.Books
         public void should_backfill_missing_duration_seconds_once()
         {
             var book = new Book { Id = 11, Title = "Legacy Duration", MediaType = BookMediaType.Audiobook };
-            var file = new BookFile { Path = "/books/legacy.m4b", MediaInfo = new MediaInfoModel() };
+            var lastRead = new FileTagRead(1, 200, DateTime.UtcNow.Ticks);
+            var file = new BookFile { Path = "/books/legacy.m4b", MediaInfo = new MediaInfoModel { TagRead = lastRead } };
 
             var (service, _, mediaProxy, extractorProxy) = CreateService(book, new List<BookFile> { file });
             extractorProxy.ExtractedDuration = TimeSpan.FromHours(2);
@@ -127,6 +128,7 @@ namespace Chaptarr.Core.Test.Books
 
             Assert.That(extractorProxy.ExtractCalls, Is.EqualTo(1));
             Assert.That(file.DurationSeconds, Is.EqualTo(7200));
+            Assert.That(file.MediaInfo.TagRead, Is.EqualTo(lastRead));
             Assert.That(mediaProxy.UpdatedFiles, Is.EqualTo(new[] { file }));
             Assert.That(book.DurationMinutes, Is.EqualTo(120));
         }

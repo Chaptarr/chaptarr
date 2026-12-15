@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO.Abstractions;
+using System.Diagnostics;
 using System.Linq;
 using NLog;
 using NzbDrone.Common;
@@ -70,50 +70,51 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
         public void Execute(RetryUnmappedMatchCommand message)
         {
+            var timer = Stopwatch.StartNew();
             var selection = message.UnmappedFiles ?? new UnmappedFilesSelection { Scope = "all" };
             var files = ResolveUnmappedFiles(selection, message.MediaType);
 
             if (!files.Any())
             {
-                _logger.Debug("[UNMAPPED-RETRY] No currently unmapped files matched scope '{0}' and mediaType '{1}'",
+                _logger.Info("[UNMAPPED-RETRY] No currently unmapped files matched scope '{0}' and mediaType '{1}', reread=0, reused=0, elapsedMs={2}",
                     selection.Scope,
-                    message.MediaType ?? "all");
+                    message.MediaType ?? "all", timer.ElapsedMilliseconds);
                 return;
             }
 
-            var byPath = files
-                .Where(file => !string.IsNullOrWhiteSpace(file.Path))
-                .GroupBy(file => file.Path, PathEqualityComparer.Instance)
-                .ToDictionary(group => group.Key, group => group.First(), PathEqualityComparer.Instance);
-
-            var discovered = new List<DiscoveredFileWithMetadata>();
-            var updated = new List<BookFile>();
-            var skipped = 0;
-
+            var reads = new UnmappedFileStoredEvidence(_diskProvider, _metadataTagService, _logger, "[UNMAPPED-RETRY]");
+            var discovered = new List<DiscoveredFileWithMetadata>(files.Count);
             foreach (var file in files)
             {
-                var metadata = BuildDiscoveredFile(file, out var changed);
-                if (metadata == null)
-                {
-                    skipped++;
-                    continue;
-                }
+                if (!reads.TryRefresh(file, out var info)) continue;
 
-                if (changed) updated.Add(file);
-                discovered.Add(metadata);
+                discovered.Add(new DiscoveredFileWithMetadata
+                {
+                    Path = file.Path,
+                    Size = info.Length,
+                    Modified = MediaFileFreshness.GetLastWriteUtc(info),
+                    // JSON round trips don't preserve the reader's case-insensitive dictionary.
+                    AllTags = file.AllTags.Comparer.Equals(StringComparer.OrdinalIgnoreCase)
+                        ? file.AllTags
+                        : new Dictionary<string, List<string>>(file.AllTags, StringComparer.OrdinalIgnoreCase),
+                    DurationSeconds = MediaDuration.GetStoredDurationSeconds(file),
+                    Quality = file.Quality
+                });
             }
 
+            var skipped = reads.Unavailable + reads.Failed;
             if (!discovered.Any())
             {
-                _logger.Debug("[UNMAPPED-RETRY] No retryable unmapped files remained after freshness checks (selected={0}, skipped={1})",
-                    files.Count,
-                    skipped);
+                _logger.Info("[UNMAPPED-RETRY] No retryable unmapped files remained (selected={0}, skipped={1}, reread=0, reused=0, elapsedMs={2})",
+                    files.Count, skipped, timer.ElapsedMilliseconds);
                 return;
             }
 
-            if (updated.Count > 0) _mediaFileService.Update(updated);
+            reads.Save(_mediaFileService);
+            var byPath = files.ToDictionary(file => file.Path, PathEqualityComparer.Instance);
             var purged = _ingestQueueRepository.PurgePaths(discovered.Select(file => file.Path));
-            _logger.Info("[UNMAPPED-RETRY] Matching {0} files from fresh metadata ({1} skipped, {2} stale staging rows purged)", discovered.Count, skipped, purged);
+            _logger.Info("[UNMAPPED-RETRY] Matching {0} files from file metadata ({1} skipped, {2} stale staging rows purged), reread={3}, reused={4}, readMs={5}",
+                discovered.Count, skipped, purged, reads.Reread, reads.Reused, timer.ElapsedMilliseconds);
 
             var matchedPaths = new HashSet<string>(PathEqualityComparer.Instance);
             var alreadyLinkedPaths = new HashSet<string>(PathEqualityComparer.Instance);
@@ -163,53 +164,14 @@ namespace NzbDrone.Core.MediaFiles.Commands
                 MarkUnmatchedAttempts(finalUnmatched, byPath);
             }
 
-            _logger.Info("[UNMAPPED-RETRY] Retry match complete: localImported={0}, serverImported={1}, alreadyLinked={2}, unmatched={3}, applyFailed={4}, queuedAuthors={5}, skipped={6}",
+            _logger.Info("[UNMAPPED-RETRY] Retry match complete: localImported={0}, serverImported={1}, alreadyLinked={2}, unmatched={3}, applyFailed={4}, queuedAuthors={5}, skipped={6}, reread={7}, reused={8}, elapsedMs={9}",
                 localImported,
                 serverImported,
                 alreadyLinkedPaths.Count,
                 finalUnmatched.Count,
                 applyFailedPaths.Count,
                 queuedAuthors,
-                skipped);
-        }
-
-        private DiscoveredFileWithMetadata BuildDiscoveredFile(BookFile file, out bool changed)
-        {
-            changed = false;
-            if (file == null || string.IsNullOrWhiteSpace(file.Path))
-            {
-                return null;
-            }
-
-            IFileInfo fileInfo;
-            try
-            {
-                fileInfo = _diskProvider.GetFileInfo(file.Path);
-            }
-            catch (Exception ex)
-            {
-                _logger.Debug(ex, "[UNMAPPED-RETRY] Could not stat '{0}'", file.Path);
-                return null;
-            }
-
-            if (fileInfo == null || !fileInfo.Exists)
-            {
-                _logger.Debug("[UNMAPPED-RETRY] Skipping missing file '{0}'", file.Path);
-                return null;
-            }
-
-            if (!UnmappedFileStoredEvidence.TryRefresh(file, fileInfo, _metadataTagService, _logger, "[UNMAPPED-RETRY]", out changed))
-                return null;
-
-            return new DiscoveredFileWithMetadata
-            {
-                Path = file.Path,
-                Size = fileInfo.Length,
-                Modified = MediaFileFreshness.GetLastWriteUtc(fileInfo),
-                AllTags = file.AllTags,
-                DurationSeconds = file.DurationSeconds,
-                Quality = file.Quality
-            };
+                skipped, reads.Reread, reads.Reused, timer.ElapsedMilliseconds);
         }
 
         private int ImportMatches(

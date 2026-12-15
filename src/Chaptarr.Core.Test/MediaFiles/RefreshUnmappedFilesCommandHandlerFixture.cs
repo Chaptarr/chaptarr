@@ -12,6 +12,7 @@ using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.Messaging.Events;
+using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
 
 namespace Chaptarr.Core.Test.MediaFiles
@@ -92,7 +93,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<BookFile> GetFilesWithBasePath(string path, string mediaType) => throw new NotImplementedException();
             public BookFile GetFileWithPath(string path) => throw new NotImplementedException();
             public List<BookFile> GetFileWithPath(List<string> path) => throw new NotImplementedException();
-            public void UpdateMediaInfo(List<BookFile> bookFiles) => throw new NotImplementedException();
+            public List<BookFile> MediaInfoUpdates { get; } = new();
+            public void UpdateMediaInfo(List<BookFile> bookFiles) => MediaInfoUpdates.AddRange(bookFiles);
             public List<BookFile> GetFilesByAuthorAndMediaType(int authorId, string mediaType) => throw new NotImplementedException();
         }
 
@@ -169,7 +171,12 @@ namespace Chaptarr.Core.Test.MediaFiles
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateAudioFile(1, "/books/one.mp3", modified, 100, "Stored Title", 321);
-            var context = CreateContext(new[] { file }, current => (true, current.Size, current.Modified));
+            using var logs = new LogFactory();
+            var output = new NLog.Targets.MemoryTarget { Layout = "${message}" };
+            var config = new NLog.Config.LoggingConfiguration();
+            config.AddRule(LogLevel.Info, LogLevel.Fatal, output);
+            logs.Configuration = config;
+            var context = CreateContext(new[] { file }, current => (true, current.Size, current.Modified), logs.GetLogger("refresh"));
 
             context.Metadata.Tags["title"] = new() { "Stored Title" };
             context.Sut.Execute(new RefreshUnmappedFilesCommand
@@ -178,9 +185,39 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
+            context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
             Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.EqualTo(new[] { file.Path }));
+            Assert.That(context.Media.MediaInfoUpdates, Is.EqualTo(new[] { file }));
+            Assert.That(file.MediaInfo.TagRead, Is.EqualTo(new FileTagRead(UnmappedFileStoredEvidence.ReaderVersion, 100, modified.Ticks)));
+            Assert.That(output.Logs, Has.Some.Contains("reread=1, reused=0, elapsedMs="));
+            Assert.That(output.Logs, Has.Some.Contains("reread=0, reused=1, elapsedMs="));
             Assert.That(context.Media.Updated, Is.Empty);
             Assert.That(context.Media.Deleted, Is.Empty);
+        }
+
+        [TestCase("old-reader")]
+        [TestCase("size")]
+        [TestCase("timestamp")]
+        [TestCase("missing-tags")]
+        public void refresh_checks_the_actual_read_even_if_the_file_row_already_has_current_stats(string change)
+        {
+            var modified = DateTime.UtcNow;
+            var file = CreateAudioFile(1, "/books/one.mp3", modified, 100, "Old", 321);
+            file.MediaInfo = MediaDuration.CreateMediaInfo(321);
+            file.MediaInfo.TagRead = new FileTagRead(
+                UnmappedFileStoredEvidence.ReaderVersion - (change == "old-reader" ? 1 : 0),
+                change == "size" ? 99 : 100,
+                change == "timestamp" ? modified.Ticks - 1 : modified.Ticks);
+            if (change == "missing-tags") file.AllTags = null;
+            var context = CreateContext(new[] { file }, _ => (true, 100, modified));
+            context.Metadata.Tags["TITLE"] = new() { "New" };
+            context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
+            context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
+
+            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.EqualTo(new[] { file.Path }));
+            Assert.That(context.Media.Updated, Is.EqualTo(new[] { file }));
+            Assert.That(file.AllTags["TITLE"], Is.EqualTo(new[] { "New" }));
+            Assert.That(file.DurationSeconds, Is.EqualTo(change is "size" or "timestamp" ? null : (int?)321));
         }
 
         [TestCase(false)]
@@ -193,6 +230,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             var context = CreateContext(new[] { file }, _ => (true, changed ? 120 : 100, modified));
             context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
             Assert.That(context.Media.Updated, Is.EqualTo(new[] { file }));
+            context.Sut.Execute(new RefreshUnmappedFilesCommand { MediaType = "audiobook" });
+            Assert.That(context.Metadata.ReadAllTagsAndDurationPaths, Is.EqualTo(new[] { file.Path }));
             Assert.That(file.AllTags, Is.Empty);
             Assert.That(MediaDuration.GetStoredDurationSeconds(file), Is.EqualTo(changed ? null : (int?)321));
         }
@@ -369,7 +408,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             };
         }
 
-        private static TestContext CreateContext(IEnumerable<BookFile> files, Func<BookFile, (bool Exists, long Size, DateTime Modified)> diskInfo)
+        private static TestContext CreateContext(IEnumerable<BookFile> files, Func<BookFile, (bool Exists, long Size, DateTime Modified)> diskInfo, Logger logger = null)
         {
             var fileList = files.ToList();
             var media = new StubMediaFileService { UnmappedFiles = fileList };
@@ -389,7 +428,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 metadata,
                 disk,
                 events,
-                LogManager.GetCurrentClassLogger());
+                logger ?? LogManager.GetCurrentClassLogger());
 
             return new TestContext(sut, media, metadata, events);
         }
