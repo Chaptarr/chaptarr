@@ -3174,7 +3174,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
 
         [Test]
-        [Ignore("I'll revisit this as part of the larger matching rework")]
+        [Explicit("I'll revisit this as part of the larger matching rework")]
         public async System.Threading.Tasks.Task multipart_isbn_cannot_stamp_a_track_missing_title_or_override_its_proven_asin()
         {
             var logger = LogManager.GetCurrentClassLogger();
