@@ -150,12 +150,18 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
             var existingAuthorImported = RematchExistingSuggestedAuthors(finalUnmatched, byPath, matchedPaths, alreadyLinkedPaths, applyFailedPaths);
             serverImported += existingAuthorImported;
-            finalUnmatched = finalUnmatched
-                .Where(unmatched => unmatched?.File?.Path != null && !matchedPaths.Contains(unmatched.File.Path))
-                .ToList();
+            // Apply failures already recorded their own reason against the current file.
+            finalUnmatched.RemoveAll(item => matchedPaths.Contains(item.File.Path) || applyFailedPaths.Contains(item.File.Path));
 
-            MarkUnmatchedAttempts(finalUnmatched, byPath);
-            var queuedAuthors = QueueSuggestedAuthorImports(finalUnmatched, byPath);
+            int queuedAuthors;
+            try
+            {
+                queuedAuthors = QueueSuggestedAuthorImports(finalUnmatched, byPath);
+            }
+            finally
+            {
+                MarkUnmatchedAttempts(finalUnmatched, byPath);
+            }
 
             _logger.Info("[UNMAPPED-RETRY] Retry match complete: localImported={0}, serverImported={1}, alreadyLinked={2}, unmatched={3}, applyFailed={4}, queuedAuthors={5}, skipped={6}",
                 localImported,
@@ -413,7 +419,6 @@ namespace NzbDrone.Core.MediaFiles.Commands
                                     partition,
                                     existingAuthor,
                                     group.Suggestion.ProviderId);
-                                CopyApplyFailureReasons(acceptedMatches, partition, applyFailedPaths);
 
                                 _logger.Debug(
                                     "[UNMAPPED-RETRY] Existing suggested author {0} {1} rematch imported {2}/{3} files",
@@ -604,35 +609,6 @@ namespace NzbDrone.Core.MediaFiles.Commands
             }
         }
 
-        private void CopyApplyFailureReasons(
-            IEnumerable<FileMatch> matches,
-            IReadOnlyCollection<RootBoundSuggestedAuthorRetryItem> partition,
-            IReadOnlySet<string> applyFailedPaths)
-        {
-            if (applyFailedPaths == null || applyFailedPaths.Count == 0)
-            {
-                return;
-            }
-
-            var itemsByPath = partition
-                .Where(item => item?.Item?.Unmatched?.File?.Path != null)
-                .GroupBy(item => item.Item.Unmatched.File.Path, PathEqualityComparer.Instance)
-                .ToDictionary(group => group.Key, group => group.First(), PathEqualityComparer.Instance);
-
-            foreach (var match in matches ?? Array.Empty<FileMatch>())
-            {
-                if (match?.File?.Path == null ||
-                    !applyFailedPaths.Contains(match.File.Path) ||
-                    !itemsByPath.TryGetValue(match.File.Path, out var item))
-                {
-                    continue;
-                }
-
-                var stored = _mediaFileService.GetFileWithPath(match.File.Path);
-                item.Item.Unmatched.Reason = stored?.MatchDetails ?? "APPLY_NOT_COMPLETED";
-            }
-        }
-
         private static void SetUnmatchedReason(
             IEnumerable<RootBoundSuggestedAuthorRetryItem> items,
             string reason)
@@ -685,7 +661,7 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
             if (updated.Any())
             {
-                _mediaFileService.Update(updated);
+                _mediaFileService.UpdateMatchAttempts(updated);
             }
         }
 
@@ -701,30 +677,18 @@ namespace NzbDrone.Core.MediaFiles.Commands
 
                 bookFile.LastMatchAttempt = DateTime.UtcNow;
                 bookFile.MatchDetails = reasonCode;
-                _mediaFileService.Update(bookFile);
+                _mediaFileService.UpdateMatchAttempts(new List<BookFile> { bookFile });
             }
             catch (Exception ex)
             {
-                _logger.Debug(ex, "[UNMAPPED-RETRY] Failed persisting apply failure for '{0}'", path);
+                _logger.Warn(ex, "[UNMAPPED-RETRY] Could not save apply failure {0} for '{1}'", reasonCode, path);
             }
         }
 
         private int QueueSuggestedAuthorImports(IEnumerable<UnmatchedFile> unmatchedFiles, IReadOnlyDictionary<string, BookFile> byPath)
         {
-            var unmatchedList = (unmatchedFiles ?? Array.Empty<UnmatchedFile>())
-                .Where(unmatched => unmatched?.File?.Path != null && unmatched.PotentialAuthors?.Any() == true)
-                .ToList();
-
-            if (!unmatchedList.Any())
-            {
-                return 0;
-            }
-
             var queued = 0;
-            var now = DateTime.UtcNow;
-            var updatedFiles = new List<BookFile>();
-
-            foreach (var group in BuildSuggestedAuthorGroups(unmatchedList, byPath))
+            foreach (var group in BuildSuggestedAuthorGroups(unmatchedFiles, byPath))
             {
                 var suggestion = group.Suggestion;
                 var suggestions = group.Items
@@ -735,16 +699,9 @@ namespace NzbDrone.Core.MediaFiles.Commands
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 var affectedFiles = group.Items
-                    .Select(item => item.Unmatched.File.Path)
-                    .Where(path => byPath.ContainsKey(path))
-                    .Select(path => byPath[path])
+                    .Select(item => byPath[item.Unmatched.File.Path])
                     .Distinct()
                     .ToList();
-
-                if (!affectedFiles.Any())
-                {
-                    continue;
-                }
 
                 var existingAuthor = FindExistingSuggestedAuthor(suggestion.ProviderId);
                 if (existingAuthor != null)
@@ -756,64 +713,39 @@ namespace NzbDrone.Core.MediaFiles.Commands
                     continue;
                 }
 
+                string reason;
                 if (!TryBuildPendingAuthorImportConfig(suggestions, affectedFiles, out var config, out var error))
                 {
-                    foreach (var file in affectedFiles)
-                    {
-                        file.LastMatchAttempt = now;
-                        file.MatchDetails = $"AUTHOR_IMPORT_CONFIG_FAILED:{error}";
-                        updatedFiles.Add(file);
-                    }
-
+                    reason = $"AUTHOR_IMPORT_CONFIG_FAILED:{error}";
                     _logger.Warn("[UNMAPPED-RETRY] Could not queue suggested author {0} for {1} files: {2}",
-                        suggestion.ProviderId,
-                        affectedFiles.Count,
-                        error);
-                    continue;
+                        suggestion.ProviderId, affectedFiles.Count, error);
                 }
-
-                try
+                else
                 {
-                    var pendingId = _pendingAuthorImportService
-                        .EnqueueAsync(suggestion.ProviderId, config, "RetryUnmappedMatch")
-                        .GetAwaiter()
-                        .GetResult();
-
-                    queued++;
-
-                    foreach (var file in affectedFiles)
+                    try
                     {
-                        file.LastMatchAttempt = now;
-                        file.MatchDetails = BuildPendingAuthorImportMatchDetails(pendingId, suggestion.ProviderId, bookProviderEvidence);
-                        updatedFiles.Add(file);
-                    }
+                        var pendingId = _pendingAuthorImportService
+                            .EnqueueAsync(suggestion.ProviderId, config, "RetryUnmappedMatch")
+                            .GetAwaiter()
+                            .GetResult();
 
-                    _logger.Info("[UNMAPPED-RETRY] Queued suggested author {0} for {1} unmapped files (pendingId={2})",
-                        suggestion.ProviderId,
-                        affectedFiles.Count,
-                        pendingId);
+                        queued++;
+                        reason = BuildPendingAuthorImportMatchDetails(pendingId, suggestion.ProviderId, bookProviderEvidence);
+                        _logger.Info("[UNMAPPED-RETRY] Queued suggested author {0} for {1} unmapped files (pendingId={2})",
+                            suggestion.ProviderId, affectedFiles.Count, pendingId);
+                    }
+                    catch (Exception ex)
+                    {
+                        reason = $"AUTHOR_IMPORT_QUEUE_FAILED:{suggestion.ProviderId}";
+                        _logger.Warn(ex, "[UNMAPPED-RETRY] Failed to queue suggested author {0} for {1} unmapped files",
+                            suggestion.ProviderId, affectedFiles.Count);
+                    }
                 }
-                catch (Exception ex)
+
+                foreach (var item in group.Items)
                 {
-                    foreach (var file in affectedFiles)
-                    {
-                        file.LastMatchAttempt = now;
-                        file.MatchDetails = $"AUTHOR_IMPORT_QUEUE_FAILED:{suggestion.ProviderId}";
-                        updatedFiles.Add(file);
-                    }
-
-                    _logger.Warn(ex, "[UNMAPPED-RETRY] Failed to queue suggested author {0} for {1} unmapped files",
-                        suggestion.ProviderId,
-                        affectedFiles.Count);
+                    item.Unmatched.Reason = reason;
                 }
-            }
-
-            if (updatedFiles.Any())
-            {
-                _mediaFileService.Update(updatedFiles
-                    .GroupBy(file => file.Id)
-                    .Select(group => group.First())
-                    .ToList());
             }
 
             return queued;
