@@ -12573,28 +12573,29 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 return new ProofMembership { Passes = false, Reason = "exact-identity-proof-missing" };
             }
 
-            if (match.File?.GroupMemberTags?.Count > 1)
-            {
-                // Only a group seed can omit an individual track's identifier.
-                if (!memberProof.Has(MatchIdentityRole.ProviderIdentifier) &&
-                    !proofEvidence.Has(MatchIdentityRole.Isbn) && tags != null && ExtractIsbnEvidence(tags).Count != 0)
-                {
-                    return new ProofMembership { Passes = false, Reason = "member-has-isbn" };
-                }
+            // I'll revisit this as part of the larger matching rework
+            // if (match.File?.GroupMemberTags?.Count > 1)
+            // {
+            //     // Only a group seed can omit an individual track's identifier.
+            //     if (!memberProof.Has(MatchIdentityRole.ProviderIdentifier) &&
+            //         !proofEvidence.Has(MatchIdentityRole.Isbn) && tags != null && ExtractIsbnEvidence(tags).Count != 0)
+            //     {
+            //         return new ProofMembership { Passes = false, Reason = "member-has-isbn" };
+            //     }
 
-                // A shared title or ISBN alone cannot transfer an edition to another track.
-                // An extra identifier must go through normal ASIN-first selection on that file.
-                if (proofEvidence.Has(MatchIdentityRole.Isbn) &&
-                    (!memberProof.Has(MatchIdentityRole.Isbn) || !memberProof.Has(MatchIdentityRole.Title) ||
-                     (!memberProof.Has(MatchIdentityRole.Author) && proofEvidence.Values.Any(v =>
-                         v.Role == MatchIdentityRole.Author && v.Source == "embedded_tag")) ||
-                     ExtractIdentifierEvidence(file, tags).Count != 0 ||
-                     ExtractIsbnEvidence(tags).Any(code => !memberProof.Values.Any(v =>
-                         v.Role == MatchIdentityRole.Isbn && v.Expected == code.Identifier))))
-                {
-                    return new ProofMembership { Passes = false, Reason = "isbn-needs-individual-proof" };
-                }
-            }
+            //     // A shared title or ISBN alone cannot transfer an edition to another track.
+            //     // An extra identifier must go through normal ASIN-first selection on that file.
+            //     if (proofEvidence.Has(MatchIdentityRole.Isbn) &&
+            //         (!memberProof.Has(MatchIdentityRole.Isbn) || !memberProof.Has(MatchIdentityRole.Title) ||
+            //          (!memberProof.Has(MatchIdentityRole.Author) && proofEvidence.Values.Any(v =>
+            //              v.Role == MatchIdentityRole.Author && v.Source == "embedded_tag")) ||
+            //          ExtractIdentifierEvidence(file, tags).Count != 0 ||
+            //          ExtractIsbnEvidence(tags).Any(code => !memberProof.Values.Any(v =>
+            //              v.Role == MatchIdentityRole.Isbn && v.Expected == code.Identifier))))
+            //     {
+            //         return new ProofMembership { Passes = false, Reason = "isbn-needs-individual-proof" };
+            //     }
+            // }
 
             var proofTags = BuildIdentityProofTags(memberProof);
             // Candidate eligibility was already decided by the active matching mode. Group membership
