@@ -293,6 +293,29 @@ function getBookUpdateActions(itemToAdd, addedBook, mediaType) {
   };
 }
 
+// The add result card decides "already in your library" by matching foreignAuthorId
+// against loaded authors. The added author's preferred provider id can differ from the
+// search result's (for example a Goodreads result for an author Chaptarr stores under
+// its Hardcover id), so stamp the new author id onto the result the user just added.
+function markAddedAuthorResult(getState, foreignAuthorId, authorId) {
+  if (!foreignAuthorId || !(authorId > 0)) {
+    return [];
+  }
+
+  const items = getState().search.items || [];
+  let changed = false;
+  const updatedItems = items.map((item) => {
+    if (item.author && item.author.foreignAuthorId === foreignAuthorId && !(item.author.id > 0)) {
+      changed = true;
+      return { ...item, author: { ...item.author, id: authorId } };
+    }
+
+    return item;
+  });
+
+  return changed ? [set({ section, items: updatedItems })] : [];
+}
+
 //
 // Action Handlers
 
@@ -464,6 +487,7 @@ export const actionHandlers = handleThunks({
         fetchReq.done((authorData) => {
           dispatch(batchActions([
             updateItem({ section: 'authors', ...authorData }),
+            ...markAddedAuthorResult(getState, foreignAuthorId, authorId),
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
@@ -486,6 +510,7 @@ export const actionHandlers = handleThunks({
         fetchReq.fail(() => {
           // Even if fetch fails, mark as added with minimal state
           dispatch(batchActions([
+            ...markAddedAuthorResult(getState, foreignAuthorId, authorId),
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
