@@ -152,7 +152,7 @@ namespace Chaptarr.Http.REST
             }
         }
 
-        protected void BroadcastResourceChange(ModelAction action, TResource resource)
+        protected void BroadcastResourceChange(ModelAction action, TResource resource, bool? refreshBookLists = null)
         {
             if (!_signalRBroadcaster.IsConnected)
             {
@@ -164,7 +164,7 @@ namespace Chaptarr.Http.REST
                 var signalRMessage = new SignalRMessage
                 {
                     Name = Resource,
-                    Body = new ResourceChangeMessage<TResource>(resource, action),
+                    Body = new ResourceChangeMessage<TResource>(resource, action, refreshBookLists),
                     Action = action
                 };
 

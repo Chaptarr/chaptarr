@@ -15,6 +15,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.CustomFormats;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Organizer;
@@ -35,8 +36,8 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var config = InterfaceProxy.Proxy<IConfigService>((method, _) => method.Name == "get_MetadataServerUrl"
                 ? "http://metadata" : throw new AssertionException(method.Name));
             logger ??= LogManager.GetCurrentClassLogger();
-            return new BookInfoProxy(http, null, null, null, null, null, null, null, config, null,
-                logger, new CacheManager(), new MetadataServerHealthGate(config, new MetadataServerHealthService(logger), logger));
+            return new BookInfoProxy(http, null, null, null, null, null, null, config, null,
+                logger, new CacheManager(), new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
         }
 
         // Constructed V5 payload: two upstream pockets share a work ID; each has both formats.
@@ -70,7 +71,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         [TestCase(null)]
         public void numeric_primary_series_and_all_memberships_reach_every_same_format_pocket(long? seriesId)
         {
-            var author = CreateProxy(Payload(seriesId)).GetAuthorInfo("gr:38550", useCache: false);
+            var author = CreateProxy(Payload(seriesId)).GetAuthorInfo("gr:38550");
             Assert.That(author.Books, Has.Count.EqualTo(4));
             foreach (var book in author.Books)
             {
@@ -109,7 +110,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 logging.AddRule(debug ? LogLevel.Debug : LogLevel.Info, LogLevel.Warn, messages);
                 factory.Configuration = logging;
 
-                var author = CreateProxy(payload, factory.GetLogger(nameof(BookInfoProxyPrimarySeriesFixture))).GetAuthorInfo("gr:38550", useCache: false);
+                var author = CreateProxy(payload, factory.GetLogger(nameof(BookInfoProxyPrimarySeriesFixture))).GetAuthorInfo("gr:38550");
 
                 Assert.That(author.Books, Has.Count.EqualTo(6));
                 var warnings = messages.Logs.Where(message => message.StartsWith("Warn|[SERIES-V5]")).ToList();
@@ -128,7 +129,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             [Values(BookMediaType.Audiobook, BookMediaType.Ebook)] BookMediaType mediaType,
             [Values(null, 135117L, 999L)] long? seriesId)
         {
-            var remote = CreateProxy(Payload(seriesId)).GetAuthorInfo("gr:38550", useCache: false);
+            var remote = CreateProxy(Payload(seriesId)).GetAuthorInfo("gr:38550");
             DualDatabaseFixture.Run(postgres, database =>
             {
                 var events = InterfaceProxy.Proxy<IEventAggregator>((_, _) => null);
@@ -178,7 +179,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         {
             var payload = Payload();
             foreach (var book in payload["books"].Cast<JObject>()) book.Remove("seriesId");
-            var author = CreateProxy(payload).GetAuthorInfo("gr:38550", useCache: false);
+            var author = CreateProxy(payload).GetAuthorInfo("gr:38550");
             foreach (var book in author.Books)
             {
                 Assert.That(book.SeriesId, Is.Null);
@@ -191,7 +192,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         {
             var payload = Payload();
             payload["series"] = new JArray();
-            var author = CreateProxy(payload).GetAuthorInfo("gr:38550", useCache: false);
+            var author = CreateProxy(payload).GetAuthorInfo("gr:38550");
             Assert.That(author.Books.All(book => book.SeriesLinks.Count == 0), Is.True);
             Assert.That(author.Series, Is.Empty);
         }
@@ -200,7 +201,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         public void series_id_outside_the_local_integer_range_must_not_wrap_to_another_series()
         {
             var error = Assert.Throws<BookInfoException>(() => CreateProxy(Payload((long)int.MaxValue + 1))
-                .GetAuthorInfo("gr:38550", useCache: false));
+                .GetAuthorInfo("gr:38550"));
             Assert.That(error.InnerException, Is.TypeOf<OverflowException>());
         }
     }

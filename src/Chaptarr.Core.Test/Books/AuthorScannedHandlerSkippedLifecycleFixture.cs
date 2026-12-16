@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
 using NzbDrone.Common.Messaging;
@@ -28,10 +29,10 @@ namespace Chaptarr.Core.Test.Books
             var events = new StubEventAggregator();
             var subject = new AuthorScannedHandler(
                 DispatchProxy.Create<IBookMonitoredService, BookMonitoredServiceProxy>(),
-                DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(), queue,
+                AuthorServiceFor(author), queue,
                 DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(), events,
                 LogManager.GetCurrentClassLogger(),
-                Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => null));
+                InterfaceProxy.Proxy<IBookService>((_, _) => null), FixturePendingAuthorImports.Empty());
 
             subject.Handle(new AuthorScannedEvent(author));
             Assert.That(author.AddOptions, Is.SameAs(options));
@@ -66,10 +67,10 @@ namespace Chaptarr.Core.Test.Books
             var queue = new StubCommandQueueManager();
             var subject = new AuthorScannedHandler(
                 DispatchProxy.Create<IBookMonitoredService, BookMonitoredServiceProxy>(),
-                DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(), queue,
+                AuthorServiceFor(author), queue,
                 DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(), new StubEventAggregator(),
                 LogManager.GetCurrentClassLogger(),
-                Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => null));
+                InterfaceProxy.Proxy<IBookService>((_, _) => null), FixturePendingAuthorImports.Empty());
             subject.Handle(new AuthorScannedEvent(author));
             Assert.That(queue.Pushed.OfType<MissingBookSearchCommand>().Single().MediaType, Is.EqualTo(expected));
             Assert.That(author.AddOptions, Is.Null);
@@ -84,7 +85,7 @@ namespace Chaptarr.Core.Test.Books
             if (mode.HasValue) options.Monitor = mode;
             var author = new Author { Id = 7, Name = "New Author", AddOptions = options };
             var monitoredService = DispatchProxy.Create<IBookMonitoredService, BookMonitoredServiceProxy>();
-            var authorService = DispatchProxy.Create<IAuthorService, AuthorServiceProxy>();
+            var authorService = AuthorServiceFor(author);
             var bookAddedService = DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>();
             var queue = new StubCommandQueueManager();
             var events = new StubEventAggregator();
@@ -94,7 +95,7 @@ namespace Chaptarr.Core.Test.Books
                 queue,
                 bookAddedService,
                 events,
-                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((method, args) => { queue.Pushed.Add(new BulkSyncFormatMonitoringCommand((List<int>)args[0])); return null; }));
+                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), InterfaceProxy.Proxy<IBookService>((method, args) => { queue.Pushed.Add(new BulkSyncFormatMonitoringCommand((List<int>)args[0])); return null; }), FixturePendingAuthorImports.Empty());
 
             subject.Handle(new AuthorScanSkippedEvent(author, AuthorScanSkippedReason.NoFolderEvidence));
 
@@ -130,14 +131,14 @@ namespace Chaptarr.Core.Test.Books
                 }
             };
             var monitoredService = DispatchProxy.Create<IBookMonitoredService, BookMonitoredServiceProxy>();
-            var authorService = DispatchProxy.Create<IAuthorService, AuthorServiceProxy>();
+            var authorService = AuthorServiceFor(author);
             var subject = new AuthorScannedHandler(
                 monitoredService,
                 authorService,
                 new StubCommandQueueManager(),
                 DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(),
                 new StubEventAggregator(),
-                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()));
+                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()), FixturePendingAuthorImports.Empty());
 
             subject.Handle(new AuthorScannedEvent(author));
 
@@ -173,17 +174,17 @@ namespace Chaptarr.Core.Test.Books
             var monitoredService = DispatchProxy.Create<IBookMonitoredService, BookMonitoredServiceProxy>();
             var subject = new AuthorScannedHandler(
                 monitoredService,
-                DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                AuthorServiceFor(author),
                 queue,
                 DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(),
                 new StubEventAggregator(),
-                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((method, args) =>
+                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), InterfaceProxy.Proxy<IBookService>((method, args) =>
                 {
                     Assert.That(method.Name, Is.EqualTo(nameof(IBookService.SyncMonitoredAcrossFormats)));
                     Assert.That(((BookMonitoredServiceProxy)(object)monitoredService).Calls, Has.Count.EqualTo(2));
                     queue.Pushed.Add(new BulkSyncFormatMonitoringCommand((List<int>)args[0]));
                     return null;
-                }));
+                }), FixturePendingAuthorImports.Empty());
 
             subject.Handle(new AuthorScannedEvent(author));
 
@@ -207,17 +208,17 @@ namespace Chaptarr.Core.Test.Books
             var queue = new StubCommandQueueManager();
             var subject = new AuthorScannedHandler(
                 monitoredService,
-                DispatchProxy.Create<IAuthorService, AuthorServiceProxy>(),
+                AuthorServiceFor(author),
                 queue,
                 DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(),
                 new StubEventAggregator(),
-                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((method, args) =>
+                LogManager.GetLogger(nameof(AuthorScannedHandlerSkippedLifecycleFixture)), InterfaceProxy.Proxy<IBookService>((method, args) =>
                 {
                     Assert.That(method.Name, Is.EqualTo(nameof(IBookService.SyncMonitoredAcrossFormats)));
                     Assert.That(((BookMonitoredServiceProxy)(object)monitoredService).Calls, Has.Count.EqualTo(1));
                     queue.Pushed.Add(new BulkSyncFormatMonitoringCommand((List<int>)args[0]));
                     return null;
-                }));
+                }), FixturePendingAuthorImports.Empty());
 
             subject.Handle(new AuthorScannedEvent(author));
 
@@ -240,15 +241,17 @@ namespace Chaptarr.Core.Test.Books
         {
             var authors = new List<Author>
             {
-                new() { Id = 1, Name = "First", AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.All, SearchForMissingBooks = true } },
-                new() { Id = 2, Name = "Second", AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.All, SearchForMissingBooks = true } }
+                new() { Id = 1, Name = "First", AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.All, SearchForMissingBooks = true, InitialFormatSyncNotBefore = DateTime.UtcNow.AddSeconds(-1) } },
+                new() { Id = 2, Name = "Second", AddOptions = new AddAuthorOptions { Monitor = MonitorTypes.All, SearchForMissingBooks = true, InitialFormatSyncNotBefore = DateTime.UtcNow.AddSeconds(-1) } }
             };
             var saved = new Dictionary<int, AddAuthorOptions>();
             var monitoring = new List<int>();
             var fail = true;
-            var service = Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IAuthorService>((method, args) =>
+            var service = InterfaceProxy.Proxy<IAuthorService>((method, args) =>
             {
                 if (method.Name == nameof(IAuthorService.GetAuthors)) return authors;
+                if (method.Name == nameof(IAuthorService.GetExistingAuthors))
+                    return authors.Where(author => ((IEnumerable<int>)args[0]).Contains(author.Id)).ToList();
                 Assert.That(method.Name, Is.EqualTo(nameof(IAuthorService.SetAddOptions)));
                 var author = (Author)args[0];
                 if (fail && failingStep == "clear" && author.Id == 1 && author.AddOptions == null)
@@ -262,7 +265,7 @@ namespace Chaptarr.Core.Test.Books
                     throw new InvalidOperationException("Search queue unavailable");
             } };
             var subject = new AuthorScannedHandler(
-                Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookMonitoredService>((_, args) =>
+                InterfaceProxy.Proxy<IBookMonitoredService>((_, args) =>
                 {
                     var author = (Author)args[0];
                     monitoring.Add(author.Id);
@@ -270,7 +273,7 @@ namespace Chaptarr.Core.Test.Books
                     return null;
                 }), service, queue, DispatchProxy.Create<IBookAddedService, BookAddedServiceProxy>(),
                 new StubEventAggregator(), LogManager.GetCurrentClassLogger(),
-                Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => null));
+                InterfaceProxy.Proxy<IBookService>((_, _) => null), FixturePendingAuthorImports.Empty());
             var command = new BulkSyncFormatMonitoringCommand(new List<int> { 1, 2 }) { InitialSetupAttempt = 1 };
             subject.Execute(command);
             Assert.That(authors[1].AddOptions, Is.Null);
@@ -288,6 +291,39 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(authors[0].AddOptions, Is.Null);
             Assert.That(saved[1], Is.Null);
             if (failingStep != "monitor") Assert.That(monitoring.Count(id => id == 1), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void scan_notifies_after_a_reload_or_recent_search_failure([Values(1, 2)] int failedReads)
+        {
+            var author = new Author
+            {
+                Id = 12,
+                AddOptions = new AddAuthorOptions { AwaitingMetadata = true }
+            };
+            var reads = 0;
+            var searches = 0;
+            var service = InterfaceProxy.Proxy<IAuthorService>((method, _) =>
+            {
+                Assert.That(method.Name, Is.EqualTo(nameof(IAuthorService.GetExistingAuthors)));
+                if (++reads <= failedReads) throw new InvalidOperationException("Author read unavailable");
+                return new List<Author> { author };
+            });
+            var events = new StubEventAggregator();
+            var subject = new AuthorScannedHandler(null, service, new StubCommandQueueManager(),
+                InterfaceProxy.Proxy<IBookAddedService>((_, _) =>
+                {
+                    searches++;
+                    throw new InvalidOperationException("Recent catalog unavailable");
+                }), events, LogManager.GetCurrentClassLogger(), InterfaceProxy.Proxy<IBookService>((_, _) => null),
+                FixturePendingAuthorImports.Empty());
+
+            subject.Handle(new AuthorScannedEvent(author));
+
+            Assert.That(reads, Is.EqualTo(2));
+            Assert.That(searches, Is.EqualTo(failedReads == 1 ? 1 : 0));
+            Assert.That(events.PublishedEvents.OfType<AuthorScanCompletedEvent>().Single().Author.Id, Is.EqualTo(author.Id));
+            Assert.That(author.AddOptions.InitialFormatSyncNotBefore, Is.Null);
         }
 
         public class BookMonitoredServiceProxy : DispatchProxy
@@ -310,12 +346,25 @@ namespace Chaptarr.Core.Test.Books
             }
         }
 
+        private static IAuthorService AuthorServiceFor(Author author)
+        {
+            var service = DispatchProxy.Create<IAuthorService, AuthorServiceProxy>();
+            ((AuthorServiceProxy)(object)service).SavedAuthor = author;
+            return service;
+        }
+
         public class AuthorServiceProxy : DispatchProxy
         {
+            public Author SavedAuthor { get; set; }
             public Author RemovedAddOptionsFor { get; private set; }
 
             protected override object Invoke(MethodInfo targetMethod, object[] args)
             {
+                if (targetMethod?.Name == nameof(IAuthorService.GetExistingAuthors))
+                {
+                    var ids = (IEnumerable<int>)args[0];
+                    return ids.Contains(SavedAuthor.Id) ? new List<Author> { SavedAuthor } : new List<Author>();
+                }
                 if (targetMethod?.Name == nameof(IAuthorService.SetAddOptions))
                 {
                     RemovedAddOptionsFor = (Author)args[0];

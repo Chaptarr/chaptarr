@@ -95,9 +95,9 @@ namespace Chaptarr.Core.Test.Backup
                 var timer = Stopwatch.StartNew();
                 stopping.Cancel();
                 result["host_stopping"] = stopping.IsCancellationRequested;
-                result["native_backend_stopped"] = SpinWait.SpinUntil(() => Waiting().Count == 0, TimeSpan.FromSeconds(5));
+                result["native_backend_stopped"] = SpinWait.SpinUntil(() => Waiting().Count == 0, TestDeadline.Watchdog);
                 result["native_stop_milliseconds"] = timer.ElapsedMilliseconds;
-                result["restore_exited_after_stop"] = WaitForOperation(task, TimeSpan.FromSeconds(15));
+                result["restore_exited_after_stop"] = WaitForOperation(task, TestDeadline.Watchdog);
                 result["recovery_finish_milliseconds"] = timer.ElapsedMilliseconds;
                 result["blocked_backends_after_stop"] = Waiting().Count;
             }
@@ -229,7 +229,7 @@ namespace Chaptarr.Core.Test.Backup
                     host.StopAsync().GetAwaiter().GetResult();
                 }
                 if (host == null) application.StopAsync(CancellationToken.None).GetAwaiter().GetResult();
-                Assert.That(observer.Finished.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(observer.Finished.Wait(TestDeadline.Watchdog), Is.True);
                 result["host_stopping"] = lifetime.ApplicationStopping.IsCancellationRequested;
                 result["host_stopped"] = lifetime.ApplicationStopped.IsCancellationRequested;
                 result["active_token_cancelled"] = token.IsCancellationRequested;
@@ -247,7 +247,7 @@ namespace Chaptarr.Core.Test.Backup
                 if (!observer.Finished.IsSet) manager.Cancel(command.Id);
                 Assert.That(observer.Finished.Wait(TimeSpan.FromSeconds(10)), Is.True, "Private diagnostic backup must exit during cleanup");
                 executor.Handle(new ApplicationShutdownRequested());
-                Assert.That(SpinWait.SpinUntil(() => admin.ExecuteScalar<int>("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = database }) == 0, TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(SpinWait.SpinUntil(() => admin.ExecuteScalar<int>("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = database }) == 0, TestDeadline.Watchdog), Is.True);
                 result["cleanup_completed"] = true;
                 result["archives_after_cleanup"] = Directory.GetFileSystemEntries(service.GetBackupFolder(BackupType.Manual)).Length;
                 result["temporary_entries_after_cleanup"] = Directory.GetFileSystemEntries(folders.TempFolder).Length;

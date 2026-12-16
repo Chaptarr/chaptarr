@@ -63,7 +63,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Import(request);
                 var subject = new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger),
                     h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger,
-                    Proxy<IBookService>((_, _) => throw new InvalidOperationException("Reconcile database unavailable")));
+                    Proxy<IBookService>((_, _) => throw new InvalidOperationException("Reconcile database unavailable")), h.Pending);
                 subject.Handle(new AuthorScannedEvent(h.Author));
 
                 var persisted = new AuthorRepository(database, h.Events, h.Logger).Get(h.Author.Id);
@@ -96,7 +96,7 @@ namespace Chaptarr.Core.Test.Books
                 Assert.That(retry.AuthorIds, Is.EqualTo(new[] { h.Author.Id }));
                 Assert.That(retry.Trigger, Is.EqualTo(CommandTrigger.Scheduled));
                 new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger), h.Authors, h.Queue,
-                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books).Execute(retry);
+                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending).Execute(retry);
 
                 Assert.That(unwanted.Select(b => h.BookRows.Get(b.Id).IsMonitored()), Is.All.False);
                 Assert.That(h.BookRows.Get(wantedTwin.Id).IsMonitored(), Is.True);
@@ -121,7 +121,7 @@ namespace Chaptarr.Core.Test.Books
                         Assert.That(method.Name, Is.EqualTo(nameof(IBookService.SyncMonitoredAcrossFormats)));
                         syncCalls++;
                         throw new InvalidOperationException("Reconcile unavailable");
-                    }));
+                    }), h.Pending);
                 Handler().Handle(new AuthorScannedEvent(h.Author));
                 var metadataReads = h.MetadataFetches;
                 var originalCommands = h.Commands.Count;
@@ -174,7 +174,7 @@ namespace Chaptarr.Core.Test.Books
                         AwaitingMetadata = state == "waiting-metadata",
                         MetadataUnavailable = state == "unavailable"
                     };
-                    repository.Update(author);
+                    h.Authors.SetAddOptions(author);
                     Assert.That(repository.GetDueInitialFormatSync(now), Is.EqualTo(state == "due" ? new[] { author.Id } : Array.Empty<int>()), state);
                 }
             });
@@ -230,20 +230,23 @@ namespace Chaptarr.Core.Test.Books
             {
                 var h = new Harness(database);
                 h.Import(h.Request());
-                var before = h.Author.AddOptions.InitialFormatSyncFailureCount;
+                var author = h.Author;
+                author.AddOptions.InitialFormatSyncNotBefore = DateTime.UtcNow.AddMinutes(-1);
+                h.Authors.SetAddOptions(author);
+                var before = h.AuthorRows.Get(author.Id).AddOptions;
                 var calls = 0;
                 var handler = new AuthorScannedHandler(Proxy<IBookMonitoredService>((_, _) =>
                 {
                     calls++;
                     throw new OperationCanceledException("setup cancelled");
-                }), h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books);
+                }), h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending);
                 Assert.Throws<OperationCanceledException>(() => handler.Execute(
                     new BulkSyncFormatMonitoringCommand(new() { h.Author.Id }) { InitialSetupAttempt = 1 }));
                 Assert.That(calls, Is.EqualTo(1));
                 var stored = h.AuthorRows.Get(h.Author.Id).AddOptions;
                 Assert.That(stored, Is.Not.Null);
-                Assert.That(stored.InitialFormatSyncFailureCount, Is.EqualTo(before));
-                Assert.That(stored.InitialFormatSyncNotBefore, Is.Null);
+                Assert.That(stored.InitialFormatSyncFailureCount, Is.EqualTo(before.InitialFormatSyncFailureCount));
+                Assert.That(stored.InitialFormatSyncNotBefore, Is.EqualTo(before.InitialFormatSyncNotBefore));
                 Assert.That(h.SearchTargets, Is.Empty);
             });
         }

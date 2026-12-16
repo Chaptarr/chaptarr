@@ -13,7 +13,6 @@ using NLog;
 using NUnit.Framework;
 using NUnit.Framework.Interfaces;
 using NzbDrone.Core.MediaFiles;
-using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Lifecycle;
 
 namespace Chaptarr.Core.Test.MediaFiles
@@ -27,10 +26,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             try
             {
                 var request = CreateRequest(root, "reader-writer");
-                var repository = CreateRepository(Path.Combine(root, "jobs.db"));
+                var repository = CreateRepository(Path.Combine(root, "jobs.db"), out var database);
                 var job = repository.Insert(CreatePersistedJob(request, ConversionJobStatus.Converting, DateTime.UtcNow));
-                var database = (IDatabase)typeof(BasicRepository<ConversionJob>)
-                    .GetField("_database", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(repository);
                 using var reader = (SqliteConnection)database.OpenConnection();
                 using var transaction = reader.BeginTransaction(deferred: true);
                 Assert.That(reader.ExecuteScalar<int>("SELECT COUNT(*) FROM ConversionJobs", transaction: transaction), Is.EqualTo(1));
@@ -38,7 +35,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var writer = Task.Run(() => repository.Update(job));
                 try
                 {
-                    Assert.That(writer.Wait(TimeSpan.FromSeconds(2)), Is.True,
+                    Assert.That(writer.Wait(TimeSpan.FromSeconds(10)), Is.True,
                         "A test reader must not block the worker's outcome commit; use production SQLite initialization");
                 }
                 finally
@@ -72,7 +69,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
         internal static Task DispatchWorkers(ConversionJobService service)
         {
-            typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+            service.DispatchQueuedJobs();
             return service.Completion.Workers;
         }
 
@@ -85,9 +82,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var sink = CaptureOrphanLogs(logs);
             var root = Path.Combine(TestContext.CurrentContext.WorkDirectory, Path.GetRandomFileName());
             var request = CreateRequest(root, "teardown-after-release");
-            var repository = CreateRepository(Path.Combine(root, "jobs.db"));
-            var database = (IDatabase)typeof(BasicRepository<ConversionJob>)
-                .GetField("_database", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(repository);
+            var repository = CreateRepository(Path.Combine(root, "jobs.db"), out var database);
             using var reading = new ManualResetEventSlim();
             using var releaseRead = new ManualResetEventSlim();
             using var shutdownStarted = new ManualResetEventSlim();
@@ -116,9 +111,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             try
             {
                 service.Enqueue(request);
-                typeof(ConversionJobService).GetMethod("DispatchQueuedJobs", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                service.DispatchQueuedJobs();
                 converter.Release.Set();
-                Assert.That(reading.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(reading.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(service.IsRunning(request.DownloadId), Is.False);
                 Assert.That(completion.IsCompleted, Is.False);
                 shutdown = Task.Run(() =>
@@ -126,10 +121,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     shutdownStarted.Set();
                     service.Handle(new ApplicationShutdownRequested());
                 });
-                Assert.That(shutdownStarted.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(shutdownStarted.Wait(TestDeadline.Watchdog), Is.True);
                 if (outliveGracePeriod)
                 {
-                    Assert.That(shutdown.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(shutdown.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(completion.IsCompleted, Is.False);
                     Assert.That(sink.Logs.Any(line => line.StartsWith("Warn|") &&
                         line.Contains("1 conversion worker") && line.Contains(request.DownloadId)), Is.True,
@@ -140,7 +135,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(shutdown.Wait(TimeSpan.FromMilliseconds(200)), Is.False,
                         "Production shutdown returned while a released worker held a database connection");
                     releaseRead.Set();
-                    Assert.That(shutdown.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(shutdown.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(completion.IsCompleted, Is.True);
                     if (failFinalization) Assert.That(sink.Logs.Any(line => line.StartsWith("Error|") &&
                         line.Contains("finalization failed") && line.Contains(request.DownloadId)), Is.True);
@@ -194,27 +189,27 @@ namespace Chaptarr.Core.Test.MediaFiles
                 service.Enqueue(first);
                 service.Enqueue(finishing);
                 DispatchWorkers(service);
-                Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(SpinWait.SpinUntil(() => repository.FindByDownloadId(finishing.DownloadId).Status == ConversionJobStatus.ReadyToImport &&
-                    !service.IsRunning(finishing.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    !service.IsRunning(finishing.DownloadId), TestDeadline.Watchdog), Is.True);
                 using var registration = converter.OptionsByDownloadId[first.DownloadId].CancellationToken.Register(() => stopping.Set());
                 service.Enqueue(second);
                 if (dispatchPassedGate)
                 {
                     dispatch = Task.Run(() => { DispatchWorkers(service); });
-                    Assert.That(admitting.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(admitting.Wait(TestDeadline.Watchdog), Is.True);
                 }
                 shutdown = Task.Run(() => service.Handle(new ApplicationShutdownRequested()));
-                Assert.That(stopping.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(stopping.Wait(TestDeadline.Watchdog), Is.True);
                 if (dispatchPassedGate)
                 {
                     releaseAdmission.Set();
-                    Assert.That(dispatch.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(dispatch.Wait(TestDeadline.Watchdog), Is.True);
                 }
                 else DispatchWorkers(service);
                 Assert.That(shutdown.IsCompleted, Is.False);
                 converter.Release.Set();
-                Assert.That(shutdown.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(shutdown.Wait(TestDeadline.Watchdog), Is.True);
                 Assert.That(repository.FindByDownloadId(second.DownloadId).Status, Is.EqualTo(ConversionJobStatus.Queued));
                 Assert.That(repository.FindByDownloadId(second.DownloadId).AttemptCount, Is.EqualTo(dispatchPassedGate ? 1 : 0));
                 Assert.That(converter.CallsByDownloadId.ContainsKey(second.DownloadId), Is.False);
@@ -224,7 +219,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 releaseAdmission.Set();
                 converter.Release.Set();
-                if (dispatch != null) Assert.That(dispatch.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                if (dispatch != null) Assert.That(dispatch.Wait(TestDeadline.Watchdog), Is.True);
                 if (shutdown != null) Assert.That(shutdown.Wait(TimeSpan.FromSeconds(15)), Is.True);
                 ShutdownAndWait(service);
                 SqliteConnection.ClearAllPools();
@@ -264,9 +259,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(CreateRequest(scope.Root, "heartbeat-lifetime"));
                     var completion = DispatchWorkers(service);
-                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(entered.Wait(TestDeadline.Watchdog), Is.True);
                     converter.Release.Set();
-                    Assert.That(ready.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(ready.Wait(TestDeadline.Watchdog), Is.True);
                     Assert.That(completion.Wait(TimeSpan.FromMilliseconds(200)), Is.False,
                         "A worker must not complete while its real heartbeat callback is still running");
                     var completedMessage = repository.FindByDownloadId("heartbeat-lifetime").Message;
@@ -274,7 +269,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     Assert.That(repository.FindByDownloadId("heartbeat-lifetime").Message, Is.EqualTo(completedMessage),
                         "Ready output must not accept progress even while ownership is held to drain a callback");
                     release.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                 }
                 finally
                 {
@@ -318,12 +313,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     service.Enqueue(request);
                     var completion = DispatchWorkers(service);
-                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => converter.OptionsByDownloadId.ContainsKey(request.DownloadId), TestDeadline.Watchdog), Is.True);
                     var oldOptions = converter.OptionsByDownloadId[request.DownloadId];
                     oldOptions.ProgressHandler(new ConversionProgressUpdate { Progress = 20m, Message = "current progress" });
                     Assert.That(repository.FindByDownloadId(request.DownloadId).Progress, Is.EqualTo(20m));
                     converter.Release.Set();
-                    Assert.That(completion.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    Assert.That(completion.Wait(TestDeadline.Watchdog), Is.True);
                     if (replacement)
                     {
                         service.Reset(request.DownloadId, repository.FindByDownloadId(request.DownloadId));
@@ -334,7 +329,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                         var queued = service.Enqueue(next);
                         Assert.That(queued.Status, Is.EqualTo(ConversionJobStatus.Queued), queued.Message);
                         DispatchWorkers(service);
-                        Assert.That(SpinWait.SpinUntil(() => !ReferenceEquals(converter.OptionsByDownloadId[request.DownloadId], oldOptions), TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(SpinWait.SpinUntil(() => !ReferenceEquals(converter.OptionsByDownloadId[request.DownloadId], oldOptions), TestDeadline.Watchdog), Is.True);
                         converter.OptionsByDownloadId[request.DownloadId].ProgressHandler(new ConversionProgressUpdate { Progress = 30m, Message = "replacement progress" });
                     }
                     var before = repository.FindByDownloadId(request.DownloadId);

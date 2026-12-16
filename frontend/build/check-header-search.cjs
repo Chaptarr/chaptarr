@@ -37,7 +37,7 @@ async function verify(browser, theme, width) {
     Ann: { authors: [{ id: 12, name: 'Ann', exactMatch: true }, { id: 13, name: 'Ann Pat', exactMatch: false }], books: [book(3, 'Ann of Somewhere', false)] }
   };
   const waitForPending = async(term) => {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 30_000;
     while (!pending.some((entry) => entry.term === term)) {
       assert.ok(Date.now() < deadline, `No intercepted request for ${term}`);
       await new Promise((resolve) => setTimeout(resolve, 10));

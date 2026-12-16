@@ -33,13 +33,15 @@ namespace Chaptarr.Core.Test.Books
                 var writes = 0;
                 var authorService = Proxy<IAuthorService>((method, args) =>
                 {
+                    if (method.Name == nameof(IAuthorService.GetExistingAuthors))
+                        return h.Authors.GetExistingAuthors((IEnumerable<int>)args[0]);
                     Assert.That(method.Name, Is.EqualTo(nameof(IAuthorService.SetAddOptions)));
                     if (++writes == 1) throw new InvalidOperationException("Checkpoint write unavailable");
                     h.Authors.SetAddOptions((Author)args[0]);
                     return null;
                 });
                 new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger),
-                    authorService, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books)
+                    authorService, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending)
                     .Handle(new AuthorScannedEvent(author));
 
                 var stored = h.AuthorRows.Get(author.Id).AddOptions;
@@ -63,7 +65,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Import(h.Request("both", false));
                 var subject = new AuthorScannedHandler(Proxy<IBookMonitoredService>((_, _) =>
                     throw new InvalidOperationException("First monitoring write unavailable")),
-                    h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books);
+                    h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending);
                 if (skipped) subject.Handle(new AuthorScanSkippedEvent(h.Author, AuthorScanSkippedReason.NoFolderEvidence));
                 else subject.Handle(new AuthorScannedEvent(h.Author));
 
@@ -79,7 +81,7 @@ namespace Chaptarr.Core.Test.Books
                 var retry = h.Commands.OfType<BulkSyncFormatMonitoringCommand>().Single();
                 Assert.That(retry.AuthorIds, Is.EqualTo(new[] { saved.Id }));
                 new AuthorScannedHandler(new BookMonitoredService(h.Authors, h.Books, h.Logger),
-                    h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books).Execute(retry);
+                    h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending).Execute(retry);
                 Assert.That(h.AuthorRows.Get(saved.Id).AddOptions, Is.Null);
                 Assert.That(h.BookRows.GetBooksByAuthorId(saved.Id).All(book => book.IsMonitored()), Is.True);
             });
@@ -102,7 +104,7 @@ namespace Chaptarr.Core.Test.Books
                     if (options.MediaType == BookMediaType.Ebook) throw new InvalidOperationException("Second media unavailable");
                     realMonitoring.SetBookMonitoredStatus((Author)args[0], options, initialSetup: true);
                     return null;
-                }), h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books);
+                }), h.Authors, h.Queue, Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending);
                 subject.Handle(new AuthorScannedEvent(h.Author));
 
                 var saved = h.AuthorRows.Get(h.Author.Id);
@@ -118,7 +120,7 @@ namespace Chaptarr.Core.Test.Books
                 FormatRetryTick(h, database);
                 var retry = h.Commands.OfType<BulkSyncFormatMonitoringCommand>().Single();
                 new AuthorScannedHandler(realMonitoring, h.Authors, h.Queue,
-                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books).Execute(retry);
+                    Proxy<IBookAddedService>((_, _) => null), h.Events, h.Logger, h.Books, h.Pending).Execute(retry);
 
                 var ebook = h.BookRows.GetBooksByAuthorId(saved.Id).Single(book => book.MediaType == BookMediaType.Ebook);
                 Assert.That(h.BookRows.Get(audio.Id).IsMonitored(), Is.False,
@@ -154,8 +156,11 @@ namespace Chaptarr.Core.Test.Books
                 var expected = authors.OrderBy(author => author.AddOptions.InitialFormatSyncNotBefore).ThenBy(author => author.Id).ToList();
                 var first = h.AuthorRows.GetDueInitialFormatSync(now);
                 Assert.That(first, Is.EqualTo(expected.Take(100).Select(author => author.Id)));
-                foreach (var author in expected.Take(100)) author.AddOptions = null;
-                h.AuthorRows.UpdateMany(expected.Take(100).ToList());
+                foreach (var author in expected.Take(100))
+                {
+                    author.AddOptions = null;
+                    h.Authors.SetAddOptions(author);
+                }
                 Assert.That(h.AuthorRows.GetDueInitialFormatSync(now), Is.EqualTo(expected.Skip(100).Select(author => author.Id)));
             });
         }

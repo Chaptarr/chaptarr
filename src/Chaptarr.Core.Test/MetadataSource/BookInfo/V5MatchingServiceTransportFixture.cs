@@ -31,6 +31,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             }
 
             public void DownloadFile(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
+            public void DownloadFile(HttpRequest request, string fileName) => throw new System.NotImplementedException();
             public HttpResponse Get(HttpRequest request) => throw new NotImplementedException();
             public HttpResponse<T> Get<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public HttpResponse Head(HttpRequest request) => throw new NotImplementedException();
@@ -154,6 +155,27 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 Assert.That(request.Headers.ContentType, Is.EqualTo("application/json"));
                 Assert.That(request.ContentData, Is.Not.Null.And.Not.Empty);
             });
+        }
+
+        [Test]
+        public void legacy_id3_markers_are_not_query_or_tag_evidence_but_literal_text_is()
+        {
+            var http = new RecordingHttpClient();
+            var service = CreateService(http);
+            var tags = new Dictionary<string, List<string>>
+            {
+                ["iD3v2:CHAP"] = new() { "[Unknown Frame]" },
+                ["ID3v2:UFID:test"] = new() { "[Binary Data]" },
+                ["ID3v2:BIN:PRIV"] = new() { "[Binary Data]" },
+                ["ID3v2:TIT2"] = new() { "Piranesi" },
+                ["ID3v2:TXXX:Notes"] = new() { "[Unknown Frame]" },
+                ["Custom"] = new() { "Includes [Binary Data]" }
+            };
+            service.SearchV5Matching(null, tags, "audiobook", "/books/01.mp3");
+            var body = JsonConvert.DeserializeObject<V5MatchRequest>(Encoding.UTF8.GetString(http.Requests.Single().ContentData));
+            Assert.That(body.q, Is.EqualTo("piranesi [unknown frame] includes [binary data]"));
+            Assert.That(body.tags.Keys, Is.EquivalentTo(new[] { "ID3v2:TIT2", "ID3v2:TXXX:Notes", "Custom", "file_name" }));
+            Assert.That(body.tags["ID3v2:TXXX:Notes"], Is.EqualTo(new[] { "[Unknown Frame]" }));
         }
 
         [Test]

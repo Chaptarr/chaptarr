@@ -39,6 +39,7 @@ namespace NzbDrone.Core.MediaFiles
         void ValidateReplacementFiles(List<BookFile> replacedFiles, IReadOnlyCollection<ManualImportReplacementFile> confirmedFiles);
         void Update(BookFile bookFile);
         void Update(List<BookFile> bookFiles);
+        void UpdateMatchAttempts(List<BookFile> bookFiles) => throw new NotSupportedException();
         (int Relinked, int Reclassified) RelinkAndClassifyFilesByBook(int bookId, int? editionId, NzbDrone.Core.Books.BookMediaType mediaType, AudioProductionCorrection correction, IDbConnection connection, IDbTransaction transaction);
         void Delete(BookFile bookFile, DeleteMediaFileReason reason);
         void DeleteMany(List<BookFile> bookFiles, DeleteMediaFileReason reason);
@@ -91,6 +92,7 @@ namespace NzbDrone.Core.MediaFiles
         }
         BookFile Get(int id);
         List<BookFile> Get(IEnumerable<int> ids);
+        List<BookFile> GetExisting(IEnumerable<int> ids);
         List<BookFile> GetFilesWithBasePath(string path);
         List<BookFile> GetFilesWithBasePath(string path, string mediaType);
         List<BookFile> GetFileWithPath(List<string> path);
@@ -265,6 +267,11 @@ namespace NzbDrone.Core.MediaFiles
         public void Update(List<BookFile> bookFiles)
         {
             _mediaFileRepository.UpdateMany(bookFiles);
+        }
+
+        public void UpdateMatchAttempts(List<BookFile> bookFiles)
+        {
+            _mediaFileRepository.SetFields(bookFiles, file => file.LastMatchAttempt, file => file.MatchDetails);
         }
 
         public void Delete(BookFile bookFile, DeleteMediaFileReason reason)
@@ -503,6 +510,14 @@ namespace NzbDrone.Core.MediaFiles
         public BookFile Get(int id)
         {
             return _mediaFileRepository.Get(id);
+        }
+
+        public List<BookFile> GetExisting(IEnumerable<int> ids)
+        {
+            var timer = Stopwatch.StartNew();
+            var files = _mediaFileRepository.GetExisting(ids);
+            _logger.Debug("Loaded {0} existing selected files in {1} ms", files.Count, timer.ElapsedMilliseconds);
+            return files;
         }
 
         public List<BookFile> Get(IEnumerable<int> ids)

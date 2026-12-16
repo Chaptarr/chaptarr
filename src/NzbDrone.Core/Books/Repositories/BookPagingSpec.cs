@@ -22,6 +22,8 @@ namespace NzbDrone.Core.Books
 
     public class PagedBookResource
     {
+        public const int MaxPageSize = 500;
+
         public List<Book> Records { get; set; } = new List<Book>();
         public int TotalCount { get; set; }
         public int Offset { get; set; }

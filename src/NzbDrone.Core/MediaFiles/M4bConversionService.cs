@@ -465,9 +465,11 @@ namespace NzbDrone.Core.MediaFiles
                 EncodedBy = source.EncodedBy,
                 UseFilenamesAsChapters = source.UseFilenamesAsChapters,
                 IgnoreSourceTags = source.IgnoreSourceTags,
+                PreservedForDurationMismatch = source.PreservedForDurationMismatch,
                 ChaptersTxtContent = source.ChaptersTxtContent,
                 ProviderChapterCount = source.ProviderChapterCount,
                 CoverPolicySignature = source.CoverPolicySignature,
+                MatchedCoverContentHash = source.MatchedCoverContentHash,
                 ManifestJson = source.ManifestJson
             };
         }
@@ -630,7 +632,7 @@ namespace NzbDrone.Core.MediaFiles
                 if (actualDifference > allowedDifference)
                 {
                     return ConversionOutputValidationResult.Fail(
-                        $"Converted M4B duration looks wrong. Source duration is about {FormatDuration(expectedDuration)} but output is {FormatDuration(outputDuration)}; allowed difference is {FormatDuration(allowedDifference)}.", readableAudio: true);
+                        $"Converted M4B duration looks wrong. Source duration is about {MediaDuration.FormatDuration(expectedDuration)} but output is {MediaDuration.FormatDuration(outputDuration)}; allowed difference is {MediaDuration.FormatDuration(allowedDifference)}.", readableAudio: true);
                 }
             }
 
@@ -957,15 +959,6 @@ namespace NzbDrone.Core.MediaFiles
             return needles.Any(needle => text.Contains(needle));
         }
 
-        private static string FormatDuration(TimeSpan duration)
-        {
-            if (duration.TotalHours >= 1)
-            {
-                return $"{(int)duration.TotalHours}h {duration.Minutes:D2}m";
-            }
-
-            return $"{duration.TotalMinutes:0.#}m";
-        }
     }
 
     internal sealed class ConversionFailure
@@ -1259,9 +1252,11 @@ namespace NzbDrone.Core.MediaFiles
         public string EncodedBy { get; set; }
         public bool UseFilenamesAsChapters { get; set; }
         public bool IgnoreSourceTags { get; set; }
+        public bool PreservedForDurationMismatch { get; set; }
         public string ChaptersTxtContent { get; set; }
         public int? ProviderChapterCount { get; set; }
         public string CoverPolicySignature { get; set; }
+        public string MatchedCoverContentHash { get; set; }
         public string ManifestJson { get; set; }
     }
 

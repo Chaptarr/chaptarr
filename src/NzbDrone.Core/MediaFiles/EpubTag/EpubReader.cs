@@ -1,69 +1,65 @@
+using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Threading.Tasks;
+using System.Xml.Linq;
+using NzbDrone.Core.MediaFiles.TagExtraction;
 using VersOne.Epub.Internal;
 
 namespace VersOne.Epub
 {
-    public static class EpubReader
+    internal static class EpubReader
     {
-        /// <summary>
-        /// Opens the book synchronously without reading its whole content. Holds the handle to the EPUB file.
-        /// </summary>
-        /// <param name="filePath">path to the EPUB file</param>
-        /// <returns></returns>
-        public static EpubBookRef OpenBook(string filePath)
+        internal static void ReadTags(string path, Dictionary<string, List<string>> tags)
         {
-            return OpenBookAsync(filePath).Result;
-        }
+            using var archive = ZipFile.OpenRead(path);
+            var package = RootFilePathReader.GetRootFilePathAsync(archive).GetAwaiter().GetResult();
+            using var stream = archive.GetEntry(package)?.Open() ?? throw new InvalidDataException("EPUB package not found");
+            var document = XmlUtils.LoadDocumentAsync(stream).GetAwaiter().GetResult();
+            XNamespace opf = "http://www.idpf.org/2007/opf";
+            var metadata = document.Element(opf + "package")?.Element(opf + "metadata")
+                ?? throw new InvalidDataException("EPUB metadata not found");
 
-        /// <summary>
-        /// Opens the book asynchronously without reading its whole content. Holds the handle to the EPUB file.
-        /// </summary>
-        /// <param name="filePath">path to the EPUB file</param>
-        /// <returns></returns>
-        public static Task<EpubBookRef> OpenBookAsync(string filePath)
-        {
-            if (!File.Exists(filePath))
+            foreach (var node in metadata.Elements())
             {
-                if (!filePath.StartsWith(@"\\?\"))
+                // EPUB 2 uses name/content. EPUB 3 uses property/element text, including refinements.
+                var key = node.Name.LocalName;
+                var value = node.Value;
+                string Attribute(string name) => node.Attributes().FirstOrDefault(a => a.Name.LocalName == name)?.Value;
+                tags.AddTag("file-as", Attribute("file-as"));
+                switch (key)
                 {
-                    filePath = @"\\?\" + filePath;
+                    case "meta":
+                        key = Attribute("property") ?? Attribute("name");
+                        value = Attribute("content") ?? value;
+                        if (key == "calibre:series") tags.AddTag("series", value);
+                        if (key == "calibre:series_index") tags.AddTag("series-part", value);
+                        break;
+                    case "identifier":
+                        var scheme = Attribute("scheme") ?? "unknown";
+                        key = $"identifier_{scheme}";
+                        if (scheme.Equals("isbn", StringComparison.OrdinalIgnoreCase) ||
+                            scheme.Equals("asin", StringComparison.OrdinalIgnoreCase)) tags.AddTag(scheme, value);
+                        break;
+                    case "creator":
+                        key = "creator_" + (Attribute("role") ?? "creator");
+                        tags.AddTag("author", value);
+                        tags.AddTag("authors", value);
+                        break;
+                    case "contributor":
+                        key = "contributor_" + (Attribute("role") ?? "contributor");
+                        break;
+                    case "date" when Attribute("event") is string kind:
+                        key = "date_" + kind;
+                        break;
+                    case "subject":
+                        key = "EPUB:subject";
+                        break;
                 }
 
-                if (!File.Exists(filePath))
-                {
-                    throw new FileNotFoundException("Specified epub file not found.", filePath);
-                }
+                tags.AddTag(key, value);
             }
-
-            return OpenBookAsync(GetZipArchive(filePath));
-        }
-
-        private static async Task<EpubBookRef> OpenBookAsync(ZipArchive zipArchive, string filePath = null)
-        {
-            EpubBookRef result = null;
-            try
-            {
-                result = new EpubBookRef(zipArchive);
-                result.FilePath = filePath;
-                result.Schema = await SchemaReader.ReadSchemaAsync(zipArchive).ConfigureAwait(false);
-                result.Title = result.Schema.Package.Metadata.Titles.FirstOrDefault() ?? string.Empty;
-                result.AuthorList = result.Schema.Package.Metadata.Creators.Select(creator => creator.Creator).ToList();
-                result.Author = string.Join(", ", result.AuthorList);
-                return result;
-            }
-            catch
-            {
-                result?.Dispose();
-                throw;
-            }
-        }
-
-        private static ZipArchive GetZipArchive(string filePath)
-        {
-            return ZipFile.OpenRead(filePath);
         }
     }
 }

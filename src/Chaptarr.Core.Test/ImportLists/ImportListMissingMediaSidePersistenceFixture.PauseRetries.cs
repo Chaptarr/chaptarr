@@ -33,7 +33,7 @@ namespace Chaptarr.Core.Test.ImportLists
                 stored.RejectBookSearches = false;
                 new AuthorScannedHandler(new BookMonitoredService(stored.AuthorService, stored.Books, stored.Logger),
                     stored.AuthorService, stored.Queue, new BookAddedService(new CacheManager(), stored.Queue, stored.Books, stored.Logger),
-                    stored.Events, stored.Logger, stored.Books).Handle(new AuthorScannedEvent(stored.Authors.Get(stored.Author.Id)));
+                    stored.Events, stored.Logger, stored.Books, stored.Pending).Handle(new AuthorScannedEvent(stored.Authors.Get(stored.Author.Id)));
                 var searches = stored.Commands.OfType<BookSearchCommand>().ToList();
                 Assert.That(searches, Has.Count.EqualTo(1));
                 Assert.That(searches.Single().Trigger, Is.Not.EqualTo(CommandTrigger.Manual));

@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using NLog;
+using NLog.Config;
+using NLog.Targets;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.MediaFiles;
@@ -126,6 +129,42 @@ namespace Chaptarr.Core.Test.MediaFiles
             var firstSource = document.RootElement.GetProperty("sources")[0];
             Assert.That(firstSource.GetProperty("path").GetString(), Is.EqualTo("/books/cd01.mp3"));
             Assert.That(firstSource.GetProperty("tags").GetProperty("ID3v2:TIT2")[0].GetString(), Is.EqualTo("Harry Potter And The Goblet Of Fire - CD 01"));
+        }
+
+        [TestCase("clean", true, 9499, 10000, true)]
+        [TestCase("clean", true, 9500, 10000, false)]
+        [TestCase("clean", true, 10500, 10000, false)]
+        [TestCase("clean", true, 10501, 10000, true)]
+        [TestCase("clean", true, 0, 10000, false)]
+        [TestCase("clean", true, 9499, null, false)]
+        [TestCase("clean", false, 22860, 112860, false)]
+        [TestCase("preserve", true, 22860, 112860, false)]
+        public void only_clean_with_a_known_duration_mismatch_inherits_source_tags_without_edition_overrides(
+            string mode, bool enabled, int seconds, int? listed, bool preserveSource)
+        {
+            var sources = new[] { LocalBook("01.mp3", "Chapter One", "Source Album"), LocalBook("02.mp3", "Chapter Two", "Source Album") };
+            var book = new Book { Title = "Matched Edition", SeriesLinks = new List<SeriesBookLink>() };
+            var edition = new Edition { Title = book.Title, DurationSeconds = listed };
+            using var logs = new LogFactory();
+            var messages = new MemoryTarget { Layout = "${level}: ${message}" };
+            var logging = new LoggingConfiguration();
+            logging.AddRule(LogLevel.Info, LogLevel.Info, messages);
+            logs.Configuration = logging;
+            var options = ConversionTagProposalBuilder.BuildOptions(sources, book, new Author(), edition,
+                ContainmentValidator, mode, enabled, TimeSpan.FromSeconds(seconds), logs.GetLogger("conversion-duration"));
+
+            var durationUnavailable = mode == ConversionTagModes.Clean && enabled && seconds == 0;
+            Assert.That(messages.Logs, durationUnavailable
+                ? Has.One.EqualTo("Info: Skipped the M4B conversion tag duration check for Matched Edition: the source audio duration is unavailable.")
+                : Is.Empty);
+
+            using var manifest = JsonDocument.Parse(options.ManifestJson);
+            Assert.That(manifest.RootElement.GetProperty("preservedForDurationMismatch").GetBoolean(), Is.EqualTo(preserveSource));
+            Assert.That(options.PreservedForDurationMismatch, Is.EqualTo(preserveSource));
+            Assert.That(options.Mode, Is.EqualTo(preserveSource ? ConversionTagModes.Preserve : mode));
+            Assert.That(options.IgnoreSourceTags, Is.EqualTo(!preserveSource && mode == ConversionTagModes.Clean));
+            Assert.That(options.Name, Is.EqualTo(preserveSource ? null : edition.Title));
+            Assert.That(options.Album, Is.EqualTo(preserveSource ? null : edition.Title));
         }
 
         private static ConversionTagOptions BuildOptions(IReadOnlyList<LocalBook> sources, string mode)

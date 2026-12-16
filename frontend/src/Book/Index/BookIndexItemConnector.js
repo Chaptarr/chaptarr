@@ -5,7 +5,7 @@ import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import * as commandNames from 'Commands/commandNames';
 import { executeCommand } from 'Store/Actions/commandActions';
-import createBookAuthorSelector from 'Store/Selectors/createBookAuthorSelector';
+import createAuthorSelector from 'Store/Selectors/createAuthorSelector';
 import createBookQualityProfileSelector from 'Store/Selectors/createBookQualityProfileSelector';
 import createBookSelector from 'Store/Selectors/createBookSelector';
 import createExecutingCommandsSelector from 'Store/Selectors/createExecutingCommandsSelector';
@@ -33,7 +33,7 @@ function selectShowSearchAction() {
 function createMapStateToProps() {
   // Create per-instance selectors once to maintain memoization
   const selectBook = createBookSelector();
-  const selectAuthor = createBookAuthorSelector();
+  const selectAuthor = createAuthorSelector();
   const selectQualityProfile = createBookQualityProfileSelector();
   const selectShowSearch = selectShowSearchAction();
   const selectExecutingCommands = createExecutingCommandsSelector();
@@ -65,13 +65,13 @@ function createMapStateToProps() {
     
     // Get dependent data using cached selectors
     const authorFromStore = selectAuthor(state, { authorId: book.authorId });
-    const author = book.author ?? authorFromStore ?? {
+    const author = authorFromStore ?? book.author ?? {
       id: book.authorId,
       authorName: extractAuthorName(book.authorTitle, book.title),
       path: '',
       titleSlug: undefined
     };
-    const qualityProfile = selectQualityProfile(state, { bookId: book.id });
+    const qualityProfile = selectQualityProfile(state, { book, author });
     const showSearchAction = selectShowSearch(state, ownProps);
     const executingCommands = selectExecutingCommands(state);
     

@@ -837,6 +837,8 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
                     AutoUnmonitorPreviouslyDownloadedBooks = _configService.AutoUnmonitorPreviouslyDownloadedBooks,
                     WriteAudioTags = _configService.WriteAudioTags,
                     ScrubAudioTags = _configService.ScrubAudioTags,
+                    EmbedCoverArt = _configService.EmbedCoverArt,
+                    RequireAudioTagDurationMatch = _configService.RequireAudioTagDurationMatch,
                     WriteBookTags = _configService.WriteBookTags,
                     UpdateCovers = _configService.UpdateCovers,
                     EmbedMetadata = _configService.EmbedMetadata,
@@ -869,6 +871,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
                     AudiobookConversionNoUpscale = _configService.AudiobookConversionNoUpscale,
                     AudiobookConversionAudioChannels = _configService.AudiobookConversionAudioChannels,
                     AudiobookConversionTagMode = _configService.AudiobookConversionTagMode,
+                    AudiobookConversionPreserveTagsOnDurationMismatch = _configService.AudiobookConversionPreserveTagsOnDurationMismatch,
                     EbookConversionEnabled = _configService.EbookConversionEnabled,
                     EbookConversionTargetFormat = _configService.EbookConversionTargetFormat,
                     NamingConfig = _namingConfigService.GetConfig()

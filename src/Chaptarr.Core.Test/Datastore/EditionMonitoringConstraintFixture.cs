@@ -102,27 +102,11 @@ namespace Chaptarr.Core.Test.Datastore
             });
         }
 
-        // Historical migration fixtures use the historical columns, not today's INSERT shape.
-        private static T InsertLegacy<T>(IMainDatabase db, T model) where T : ModelBase
-        {
-            using var connection = db.OpenConnection();
-            var table = TableMapping.Mapper.TableNameMapping(typeof(T));
-            var excluded = TableMapping.Mapper.ExcludeProperties(typeof(T)).Select(property => property.Name).ToHashSet();
-            string[] columns;
-            using (var reader = connection.ExecuteReader($"SELECT * FROM \"{table}\" WHERE 1 = 0"))
-                columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName)
-                    .Where(name => name != "Id" && !excluded.Contains(name) && typeof(T).GetProperty(name) != null).ToArray();
-            var parameters = new DynamicParameters();
-            foreach (var name in columns) parameters.Add(name, typeof(T).GetProperty(name).GetValue(model));
-            model.Id = connection.ExecuteScalar<int>($"INSERT INTO \"{table}\" ({string.Join(",", columns.Select(name => $"\"{name}\""))}) VALUES ({string.Join(",", columns.Select(name => $"@{name}"))}) RETURNING \"Id\"", parameters);
-            return model;
-        }
-
         private static Book AddLegacyBook(IMainDatabase db, BookMediaType mediaType = BookMediaType.Audiobook, bool anyEditionOk = true)
         {
-            var author = InsertLegacy(db, new Author { Name = "Test Author", CleanName = "testauthor", SortName = "testauthor",
+            var author = DualDatabaseFixture.InsertLegacy(db, new Author { Name = "Test Author", CleanName = "testauthor", SortName = "testauthor",
                 TitleSlug = Guid.NewGuid().ToString(), Path = "/fixture/author", Added = DateTime.UtcNow });
-            return InsertLegacy(db, new Book { Title = "Test Book", CleanTitle = "testbook", TitleSlug = Guid.NewGuid().ToString(),
+            return DualDatabaseFixture.InsertLegacy(db, new Book { Title = "Test Book", CleanTitle = "testbook", TitleSlug = Guid.NewGuid().ToString(),
                 AuthorId = author.Id, MediaType = mediaType, AnyEditionOk = anyEditionOk, Added = DateTime.UtcNow });
         }
 
@@ -130,7 +114,7 @@ namespace Chaptarr.Core.Test.Datastore
         {
             private readonly IMainDatabase _legacyDatabase;
             public LegacyEditions(IMainDatabase db) : base(db, Events) { _legacyDatabase = db; }
-            public override Edition Insert(Edition edition) => InsertLegacy(_legacyDatabase, edition);
+            public override Edition Insert(Edition edition) => DualDatabaseFixture.InsertLegacy(_legacyDatabase, edition);
             public override Edition Update(Edition edition)
             {
                 using var connection = _database.OpenConnection();
@@ -303,7 +287,7 @@ namespace Chaptarr.Core.Test.Datastore
 
         [TestCase(false)]
         [TestCase(true)]
-        public void migration_repairs_duplicates_using_files_then_pins_then_insertion_ranking_without_churn(bool postgres)
+        public void repair_selects_by_files_then_pins_then_ranking_and_queues_covers_after_commit(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, db =>
             {
@@ -317,7 +301,7 @@ namespace Chaptarr.Core.Test.Datastore
                     var second = editions.Insert(NewEdition(book, scenario != 6, format: scenario == 4 ? 3 : 2, votes: scenario is 6 or 7 ? 100000 : 10, manual: scenario == 1));
                     if (scenario is 0 or 6)
                     {
-                        InsertLegacy(db, new BookFile
+                        DualDatabaseFixture.InsertLegacy(db, new BookFile
                         {
                             EditionId = second.Id, Path = $"/fixture/{book.Id}/book.m4b", Size = 1,
                             DateAdded = DateTime.UtcNow, Modified = DateTime.UtcNow,
@@ -342,7 +326,20 @@ namespace Chaptarr.Core.Test.Datastore
                 Assert.That(editions.All().Where(edition => edition.Monitored).Select(edition => edition.Id), Is.EquivalentTo(expected));
                 Assert.That(connection.Query<(int Id, int EditionId)>("SELECT \"Id\",\"EditionId\" FROM \"BookFiles\""), Is.EqualTo(filesBefore));
                 Assert.That(editions.Get(unselected.Id).Monitored, Is.False);
-                new FixMultipleMonitoredEditions(db).Clean();
+                var queued = new List<int>();
+                var selectedWhenQueued = new List<bool>();
+                var queue = Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<NzbDrone.Core.Messaging.Commands.IManageCommandQueue>((_, args) =>
+                {
+                    queued.AddRange(((NzbDrone.Core.MediaCover.Commands.DownloadBookMediaCommand)args[0]).BookIds);
+                    selectedWhenQueued.Add(editions.Get(unselected.Id).Monitored);
+                    return new NzbDrone.Core.Messaging.Commands.CommandModel();
+                });
+                var housekeeper = new FixMultipleMonitoredEditions(db, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  queue);
+                housekeeper.Clean();
+                Assert.That(selectedWhenQueued, Is.EqualTo(new[] { true }), "Queue only after the selection commits; assertions must be outside the retry catch");
+                Assert.That(queued, Is.EqualTo(new[] { unselected.BookId }));
+                housekeeper.Clean();
+                Assert.That(queued, Is.EqualTo(new[] { unselected.BookId }));
                 Assert.That(editions.All().Where(edition => edition.Monitored).Select(edition => edition.Id), Is.EquivalentTo(expected.Append(unselected.Id)));
                 Assert.That(editions.All().Count(edition => edition.ManualAdd), Is.EqualTo(2),
                     "monitoring repair must preserve independent retention pins, including losing pins");

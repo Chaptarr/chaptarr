@@ -4,7 +4,6 @@ using System.Data;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
-using System.Reflection;
 using System.Threading;
 using Chaptarr.Core.Test.Common;
 using Chaptarr.Core.Test.Download;
@@ -387,7 +386,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 else fileRows.ReplaceMany((List<BookFile>)args[0], (List<BookFile>)args[1]);
                 return null;
             }
-            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name == nameof(IAuthorService.GetAuthors) ? new List<Author> { author } : author);
+            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) =>
+                method.Name is nameof(IAuthorService.GetAuthors) or nameof(IAuthorService.GetAllAuthors) ? new List<Author> { author } : author);
             var editionService = new EditionService(editionRows, events, logger);
             var bookService = new BookService(bookRows, editionService, events, authorService, media, null,
                 new SeriesBookLinkRepository(db, events), null, logger);
@@ -435,7 +435,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var checkedSizes = new List<long>();
             var bonusPolicyInputs = new List<LocalBook>();
             var approved = new ImportApprovedBooks(media, tags, new StubMediaInfoExtractor(), authorService, bookService, editionService,
-                new StubRecycleBinProvider(), Proxy<IExtraService>(), mover, history, downloads, events,
+                new StubRecycleBinProvider(), Proxy<IExtraService>(), mover, history, downloads, events, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(), new SeriesBookLinkService(new SeriesBookLinkRepository(db, events)), Proxy<ISeriesService>(), Proxy<IQualityProfileService>(),
                 converter, logger, configService: converting ? CreateConfigService() : null, conversionJobService: jobs,
                 customFormatCalculationService: InterfaceProxy.Proxy<ICustomFormatCalculationService>((method, args) =>
@@ -727,7 +727,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(incompleteImports, Is.Zero);
                 Assert.That(conversionFailures, Is.Zero);
                 Assert.That(histories.GetByBook(included.Id, EntityHistoryEventType.BookFileImported), Has.Count.EqualTo(1));
-                typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(jobs, null);
+                jobs.Reconcile();
                 subject.Import(tracked);
                 Assert.That(converter.ConvertCalls, Is.EqualTo(1));
                 Assert.That(fileRows.GetFilesByBook(included.Id), Has.Count.EqualTo(1));

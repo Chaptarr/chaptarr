@@ -207,10 +207,24 @@ INSERT INTO ""BookFiles"" (""Id"", ""EditionId"", ""Size"") VALUES
             var author = repository.AuthorStatistics(1);
             var audio = repository.AuthorStatistics("audiobook");
             var authorEbook = repository.AuthorStatistics(1, "ebook");
+            var scoped = repository.GetBookStatistics(new[] { 1, 2, 6, 7, 6 }).OrderBy(stat => stat.BookId).ToList();
+            var empty = repository.GetBookStatistics(Array.Empty<int>());
 
             Assert.Multiple(() =>
             {
-                Assert.That(commandCount, Is.EqualTo(4), "Each repository call must remain one query");
+                Assert.That(commandCount, Is.EqualTo(5), "Each non-empty repository call must remain one query");
+                Assert.That(empty, Is.Empty);
+                Assert.That(scoped.Select(stat => stat.BookId), Is.EqualTo(new[] { 1, 2, 6, 7 }));
+                foreach (var stat in scoped)
+                {
+                    var expected = all.Single(item => item.BookId == stat.BookId);
+                    Assert.That(stat.AuthorId, Is.EqualTo(expected.AuthorId));
+                    Assert.That(stat.BookCount, Is.EqualTo(expected.BookCount));
+                    Assert.That(stat.TotalBookCount, Is.EqualTo(expected.TotalBookCount));
+                    Assert.That(stat.AvailableBookCount, Is.EqualTo(expected.AvailableBookCount));
+                    Assert.That(stat.BookFileCount, Is.EqualTo(expected.BookFileCount));
+                    Assert.That(stat.SizeOnDisk, Is.EqualTo(expected.SizeOnDisk));
+                }
                 Assert.That(all.Select(stat => stat.BookId), Is.EqualTo(new[] { 1, 2, 3, 4, 5, 6, 7 }));
                 Assert.That(all.Select(stat => stat.BookCount), Is.EqualTo(new[] { 1, 1, 0, 1, 0, 1, 0 }));
                 Assert.That(all.Select(stat => stat.TotalBookCount), Is.EqualTo(new[] { 1, 1, 1, 1, 1, 1, 0 }));

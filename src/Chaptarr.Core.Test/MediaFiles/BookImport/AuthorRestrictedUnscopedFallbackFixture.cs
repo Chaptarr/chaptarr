@@ -44,14 +44,14 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
         private sealed class StubAuthorService : IAuthorService
         {
-            private readonly Author _author;
+            private readonly List<Author> _authors;
 
-            public StubAuthorService(Author author)
+            public StubAuthorService(params Author[] authors)
             {
-                _author = author;
+                _authors = authors.ToList();
             }
 
-            public Author GetAuthor(int authorId) => _author;
+            public Author GetAuthor(int authorId) => _authors.SingleOrDefault(author => author.Id == authorId);
 
             public List<Author> GetExistingAuthors(IEnumerable<int> authorIds) => throw new System.NotImplementedException();
 
@@ -64,7 +64,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public List<Author> GetReportCandidates(string reportTitle) => throw new System.NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new System.NotImplementedException();
             public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new System.NotImplementedException();
-            public List<Author> GetAllAuthors(bool bypassCache = false) => throw new System.NotImplementedException();
+            public List<Author> GetAllAuthors(bool bypassCache = false) => _authors;
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new System.NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new System.NotImplementedException();
             public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
@@ -130,7 +130,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Id = 31,
                 Name = "Brian Herbert",
                 Path = "/audiobooks/Brian Herbert"
-            });
+            }, new Author { Id = 6, Name = "Frank Herbert", Path = "/audiobooks/Frank Herbert" });
 
             var svc = new FileMatchingService(
                 matchingLogger: new NullMatchingUploadLogger(),
@@ -161,7 +161,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 }
             };
 
-            var result = await svc.MatchFilesToLibraryAsync(new[] { file }, restrictToAuthorId: 31, forDownloads: false);
+            var result = await svc.MatchFilesToLibraryAsync(new[] { file }, restrictToAuthorId: 31, new MatchingContext
+            {
+                AllowUnscopedFallback = true,
+                DisablePathFallback = true,
+                PerFileMatching = true
+            });
 
             Assert.That(result.UnmatchedFiles, Is.Empty);
             Assert.That(result.MatchedFiles, Has.Length.EqualTo(1));
@@ -169,7 +174,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(result.MatchedFiles[0].BookTitle, Is.EqualTo("Whipping Star"));
 
             // The mis-scoped author should be skipped and only unscoped FTS should run.
-            Assert.That(fts.AuthorIdCalls.All(id => id == null), Is.True);
+            Assert.That(fts.AuthorIdCalls, Is.EqualTo(new int?[] { null }));
+            Assert.That(fts.AuthorScopedCalls.Single().AuthorIds, Is.EqualTo(new[] { 6 }));
         }
     }
 }

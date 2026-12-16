@@ -318,11 +318,11 @@ namespace Chaptarr.Core.Test.ImportLists
                 completeInitialScan = scannedAuthor =>
                 {
                     new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue,
-                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books)
+                        new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books, pending)
                         .Handle(new AuthorScanSkippedEvent(scannedAuthor, AuthorScanSkippedReason.NoFolderEvidence));
                     initialScanTargets.AddRange(bookRows.GetMissingBookSearchTargets(null, scannedAuthor.Id).Select(target => target.BookId));
                 };
-                new ProcessPendingImportsCommandHandler(pending, library, books, workInfo,
+                new ProcessPendingImportsCommandHandler(pending, library, books, workInfo, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                     queue, events, logger, aliases).Execute(new ProcessPendingImportsCommand());
                 var retainedSearch = true;
                 if (emptyCatalogReads > 1)
@@ -334,7 +334,7 @@ namespace Chaptarr.Core.Test.ImportLists
                         retained.NextAttemptAt = DateTime.UtcNow.AddMinutes(-1);
                         requests.Update(retained);
                         var notReadyPending = new PendingAuthorImportService(requests, authorService, events, logger, aliases);
-                        new ProcessPendingImportsCommandHandler(notReadyPending, library, books, workInfo,
+                        new ProcessPendingImportsCommandHandler(notReadyPending, library, books, workInfo, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                             queue, events, logger, aliases).Execute(new ProcessPendingImportsCommand());
                         retained = notReadyPending.GetByProviderId(author.GoodreadsAuthorId);
                         Assert.That(retained, Is.Not.Null);
@@ -350,14 +350,14 @@ namespace Chaptarr.Core.Test.ImportLists
                         var heldAuthor = authorService.FindByProviderId("gr", author.GoodreadsAuthorId);
                         Assert.That(bookRows.GetMissingBookSearchTargets(null, heldAuthor.Id), Is.Empty);
                         new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue,
-                            new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books).Handle(new AuthorScannedEvent(heldAuthor));
+                            new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books, pending).Handle(new AuthorScannedEvent(heldAuthor));
                         Assert.That(authors.Get(heldAuthor.Id).AddOptions, Is.Null);
                     }
                     Assert.That(commands.OfType<BookSearchCommand>(), Is.Empty);
                     retained.NextAttemptAt = DateTime.UtcNow.AddMinutes(-1);
                     requests.Update(retained);
                     var restartedPending = new PendingAuthorImportService(requests, authorService, events, logger, aliases);
-                    new ProcessPendingImportsCommandHandler(restartedPending, library, books, workInfo,
+                    new ProcessPendingImportsCommandHandler(restartedPending, library, books, workInfo, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                         queue, events, logger, aliases).Execute(new ProcessPendingImportsCommand());
                 }
 
@@ -389,7 +389,7 @@ namespace Chaptarr.Core.Test.ImportLists
                     Assert.That(savedAuthor.EbookRootFolderPath, Is.EqualTo(@"C:\Ebooks".AsOsAgnostic()));
                 });
                 new AuthorScannedHandler(new BookMonitoredService(authorService, books, logger), authorService, queue,
-                    new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books).Handle(new AuthorScannedEvent(savedAuthor));
+                    new BookAddedService(new CacheManager(), queue, books, logger), events, logger, books, pending).Handle(new AuthorScannedEvent(savedAuthor));
                 Assert.That(commands.OfType<MissingBookSearchCommand>().ToList(), Has.Count.EqualTo(newAuthor || consumeHeldSearchBeforeRetry ? 1 : 0));
                 if (newAuthor && !consumeHeldSearchBeforeRetry)
                 {

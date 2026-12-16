@@ -2,7 +2,7 @@
 const AUDIO_EXTENSIONS = [
   '.flac', '.ape', '.wavpack', '.wav', '.alac',
   '.mp2', '.mp3', '.wma', '.m4a', '.m4p', '.m4b',
-  '.aac', '.mp4a', '.ogg', '.oga', '.opus', '.vorbis', '.mka'
+  '.aac', '.mp4', '.mp4a', '.ogg', '.oga', '.opus', '.vorbis', '.mka'
 ];
 
 // Text extensions from MediaFileExtensions.cs

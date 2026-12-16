@@ -35,6 +35,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
 	        private sealed class StubMediaFileService : IMediaFileService
 	        {
+            public System.Collections.Generic.List<NzbDrone.Core.MediaFiles.BookFile> GetExisting(System.Collections.Generic.IEnumerable<int> ids) => throw new System.NotImplementedException();
+
 	            public void ValidateReplacementFiles(System.Collections.Generic.List<BookFile> replacedFiles,
 	                System.Collections.Generic.IReadOnlyCollection<NzbDrone.Core.MediaFiles.BookImport.Manual.ManualImportReplacementFile> confirmedFiles)
 	                => throw new System.NotSupportedException("This test adapter does not support replacement validation.");
@@ -244,7 +246,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public Edition GetEditionByOpenLibraryEditionId(string openLibraryEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction)
             {
                 InsertMany(editions);

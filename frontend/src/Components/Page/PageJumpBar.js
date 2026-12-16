@@ -61,6 +61,12 @@ class PageJumpBar extends Component {
     } = items;
 
     const height = this.state.height;
+    // Measure must stay mounted until its first resize callback supplies the height.
+    if (!height) {
+      this.setState({ visibleItems: order });
+      return;
+    }
+
     const maximumItems = Math.floor(height / ITEM_HEIGHT);
     const diff = order.length - maximumItems;
 
@@ -110,6 +116,7 @@ class PageJumpBar extends Component {
 
   render() {
     const {
+      items,
       minimumItems,
       onItemPress
     } = this.props;
@@ -118,7 +125,7 @@ class PageJumpBar extends Component {
       visibleItems
     } = this.state;
 
-    if (!visibleItems.length || visibleItems.length < minimumItems) {
+    if (items.order.length < minimumItems) {
       return null;
     }
 

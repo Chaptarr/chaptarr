@@ -67,7 +67,7 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                 }
             }
 
-            TagExtractionResult bestNonEvidence = null;
+            TagExtractionResult previous = null;
             Exception lastError = null;
             var attempted = 0;
 
@@ -96,7 +96,7 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                     }
 
                     tags ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                    RemoveEncodeKeys(tags);
+                    TagExclusionPolicy.Clean(tags);
                     TagCanonicalizer.AddCanonicalKeys(tags);
 
                     if (!durationSeconds.HasValue && extractedDuration.HasValue && extractedDuration.Value > 0)
@@ -104,8 +104,25 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                         durationSeconds = extractedDuration;
                     }
 
+                    // A fallback supplements a display-only read. Never discard fields from either reader.
                     var disposition = TagExtractionResult.Classify(tags);
-                    var current = new TagExtractionResult(tags, durationSeconds, disposition, extractor.Name);
+                    var source = extractor.Name;
+                    if (previous != null)
+                    {
+                        foreach (var (key, values) in tags)
+                        {
+                            if (!previous.Tags.TryAdd(key, values)) previous.Tags.MergeTags(key, values);
+                        }
+
+                        tags = previous.Tags;
+                        if (disposition == TagExtractionDisposition.Tagless)
+                        {
+                            source = previous.Extractor;
+                            disposition = previous.Disposition;
+                        }
+                    }
+
+                    var current = new TagExtractionResult(tags, durationSeconds, disposition, source);
                     if (disposition == TagExtractionDisposition.Evidence)
                     {
                         sw.Stop();
@@ -113,11 +130,7 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                         return current;
                     }
 
-                    if (bestNonEvidence == null ||
-                        (bestNonEvidence.Disposition == TagExtractionDisposition.Tagless && disposition == TagExtractionDisposition.NoisyOnly))
-                    {
-                        bestNonEvidence = current;
-                    }
+                    previous = current;
 
                     _logger.Debug("[TAG-EXTRACT] {0} produced {1} metadata for '{2}', trying next",
                         extractor.Name,
@@ -132,15 +145,10 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
             }
 
             sw.Stop();
-            if (bestNonEvidence != null)
+            if (previous != null)
             {
-                var result = new TagExtractionResult(
-                    bestNonEvidence.Tags,
-                    durationSeconds,
-                    bestNonEvidence.Disposition,
-                    bestNonEvidence.Extractor);
-                LogResult(result, path, sw.ElapsedMilliseconds, mp3DurationSource);
-                return result;
+                LogResult(previous, path, sw.ElapsedMilliseconds, mp3DurationSource);
+                return previous;
             }
 
             var failure = new TagExtractionResult(
@@ -178,34 +186,6 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
             }
 
             throw new TagExtractionException(path, result?.Error);
-        }
-
-        // Remove any tag entries whose key contains "encode" (case-insensitive)
-        private void RemoveEncodeKeys(Dictionary<string, List<string>> tags)
-        {
-            if (tags == null || tags.Count == 0) return;
-            try
-            {
-                var toRemove = new List<string>();
-                foreach (var key in tags.Keys)
-                {
-                    if (string.IsNullOrWhiteSpace(key)) continue;
-                    // Remove encoder-related and special diagnostic keys (e.g., __UNSUPPORTED__, __FORMAT__)
-                    if (key.IndexOf("encode", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        key.StartsWith("__", System.StringComparison.Ordinal))
-                    {
-                        toRemove.Add(key);
-                    }
-                }
-                if (toRemove.Count > 0)
-                {
-                    foreach (var k in toRemove) tags.Remove(k);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.Trace(ex, "[TAG-EXTRACT] Failed to remove encode keys from tags");
-            }
         }
 
         private static bool SafeAvailable(ITagExtractor extractor)

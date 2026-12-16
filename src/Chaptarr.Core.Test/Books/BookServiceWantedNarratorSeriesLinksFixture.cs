@@ -6,6 +6,7 @@ using System.IO.Abstractions;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using NLog;
@@ -85,6 +86,8 @@ namespace Chaptarr.Core.Test.Books
 
         private sealed class StubMediaFileService : IMediaFileService
         {
+            public System.Collections.Generic.List<NzbDrone.Core.MediaFiles.BookFile> GetExisting(System.Collections.Generic.IEnumerable<int> ids) => throw new System.NotImplementedException();
+
             public void ValidateReplacementFiles(System.Collections.Generic.List<BookFile> replacedFiles,
                 System.Collections.Generic.IReadOnlyCollection<NzbDrone.Core.MediaFiles.BookImport.Manual.ManualImportReplacementFile> confirmedFiles)
                 => throw new System.NotSupportedException("This test adapter does not support replacement validation.");
@@ -195,7 +198,7 @@ namespace Chaptarr.Core.Test.Books
             public Edition GetEditionByOpenLibraryEditionId(string openLibraryEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
             public void UpdateSelection(List<Edition> editions) => UpdateMany(editions);
             public void UpdateMany(List<Edition> editions, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction, Edition selectedEdition = null) => throw new System.NotSupportedException();
@@ -575,13 +578,13 @@ namespace Chaptarr.Core.Test.Books
                     Task<Book> secondTask = null;
                     try
                     {
-                        Assert.That(firstRead.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(firstRead.Wait(TestDeadline.Watchdog), Is.True);
                         secondTask = Task.Run(() =>
                         {
                             secondStarted.Set();
                             return Service().AddWantedEditionCopy(source.Id, requested.Id).Book;
                         });
-                        Assert.That(secondStarted.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                        Assert.That(secondStarted.Wait(TestDeadline.Watchdog), Is.True);
                         Assert.That(secondRead.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
                             "a concurrent request must wait before reading its selection snapshot");
                     }

@@ -6,6 +6,7 @@ using System.Data;
 using System.Diagnostics;
 using NzbDrone.Common.Messaging;
 using NzbDrone.Core.Books.Events;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.MediaCover.Commands;
 using System.Reflection;
 using System.Linq;
@@ -93,7 +94,7 @@ namespace Chaptarr.Core.Test.Api
 
         [TestCase(false)]
         [TestCase(true)]
-        public void thousand_book_mass_monitor_queues_one_cover_batch(bool postgres)
+        public void thousand_book_mass_monitor_queues_paged_cover_batches(bool postgres)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -140,8 +141,8 @@ namespace Chaptarr.Core.Test.Api
                 Assert.Multiple(() =>
                 {
                     Assert.That(h.Books.All().Count(b => b.AudiobookMonitored), Is.EqualTo(1000));
-                    Assert.That(commands, Has.Count.EqualTo(1));
-                    Assert.That(commands.Single().BookIds, Is.EquivalentTo(books.Select(b => b.Id)));
+                    Assert.That(commands.Select(command => command.BookIds.Count), Is.EqualTo(new[] { 250, 250, 250, 250 }));
+                    Assert.That(commands.SelectMany(command => command.BookIds), Is.EquivalentTo(books.Select(b => b.Id)));
                     Assert.That(h.FileBatches, Has.Count.EqualTo(1));
                     Assert.That(aggregateEvents, Is.EqualTo(1));
                     Assert.That(individualEvents, Is.EqualTo(1000), "Keep existing statistics/UI observers");
@@ -372,7 +373,7 @@ namespace Chaptarr.Core.Test.Api
                         nameof(IMetadataProfileService.Exists) => true,
                         nameof(IMetadataProfileService.Get) => new MetadataProfile { Id = (int)args[0] },
                         _ => throw new AssertionException(method.Name)
-                    }), logger, Queue);
+                    }), logger, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  Queue);
                 IAddBookService addService = captureAdd == null ? add : Proxy<IAddBookService>((method, args) =>
                 {
                     if (args.FirstOrDefault() is Book book) captureAdd(book);
@@ -1039,9 +1040,9 @@ namespace Chaptarr.Core.Test.Api
                 var config = Proxy<IConfigService>((method, args) => method.Name == "get_MetadataServerUrl"
                     ? "http://metadata" : throw new AssertionException(method.Name));
                 var logger = LogManager.GetCurrentClassLogger();
-                var proxy = new BookInfoProxy(null, null, goodreads, null, null, null, null, null, config,
+                var proxy = new BookInfoProxy(null, goodreads, null, null, null, null, null, config,
                     new MetadataRequestBuilder(config), logger, new CacheManager(),
-                    new MetadataServerHealthGate(config, new MetadataServerHealthService(logger), logger));
+                    new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
                 var controller = h.LookupController(searchProxy: proxy);
                 foreach (var type in new[] { BookMediaType.Audiobook, BookMediaType.Ebook })
                 {
@@ -1527,7 +1528,8 @@ namespace Chaptarr.Core.Test.Api
                 var observed = Proxy<IMainDatabase>((method, args) => method.Name == nameof(IMainDatabase.OpenConnection)
                     ? CommandObserver.Wrap<IDbConnection>(database.OpenConnection(), command =>
                     {
-                        if (!command.CommandText.Contains("@asin", StringComparison.Ordinal))
+                        if (!command.CommandText.Contains("@asin", StringComparison.Ordinal) &&
+                            !command.CommandText.Contains("@isbn", StringComparison.Ordinal))
                         {
                             return;
                         }
@@ -1543,9 +1545,9 @@ namespace Chaptarr.Core.Test.Api
                 var audio = h.AddBook(BookMediaType.Audiobook);
                 var ebook = h.AddBook(BookMediaType.Ebook);
                 var selected = h.EditionService.GetEditionsByBook(audio.Id).Single();
-                selected.Asin = "B001"; h.Editions.Update(selected);
+                selected.Asin = "B001"; selected.Isbn13 = "9781596067318"; h.Editions.Update(selected);
                 selected = h.EditionService.GetEditionsByBook(ebook.Id).Single();
-                selected.AudibleASIN = "B001"; h.Editions.Update(selected);
+                selected.AudibleASIN = "B001"; selected.Isbn13 = "9781596067318"; selected.Isbn10 = "1596067314"; h.Editions.Update(selected);
                 h.Editions.InsertMany(Enumerable.Range(0, 10000).Select(i => new Edition
                 { BookId = audio.Id, Title = "Plan fixture", ForeignEditionId = "hc:" + (10000 + i) }).ToList());
                 using var connection = database.OpenConnection();
@@ -1554,13 +1556,18 @@ namespace Chaptarr.Core.Test.Api
                     connection.Execute("ANALYZE \"Editions\"");
                 }
                 Assert.That(h.Editions.FindAllByAsin("b001", BookMediaType.Audiobook).Select(item => item.BookId), Is.EqualTo(new[] { audio.Id }));
-                var plan = string.Join("\n", connection.Query<string>("EXPLAIN " + (postgres ? string.Empty : "QUERY PLAN ") + sql, parameters));
-                if (!postgres)
-                {
-                    plan = string.Join("\n", connection.Query(sql: "EXPLAIN QUERY PLAN " + sql, param: parameters).Select(row => (string)row.detail));
-                }
+                string QueryPlan() => postgres
+                    ? string.Join("\n", connection.Query<string>("EXPLAIN " + sql, parameters))
+                    : string.Join("\n", connection.Query("EXPLAIN QUERY PLAN " + sql, parameters).Select(row => (string)row.detail));
+                var plan = QueryPlan();
                 Assert.That(plan, Does.Contain(postgres ? "ix_editions_asin_upper" : "IX_Editions_Asin_Partial").IgnoreCase);
                 Assert.That(plan, Does.Contain(postgres ? "ix_editions_audibleasin_upper" : "IX_Editions_AudibleASIN_Partial").IgnoreCase);
+                Assert.That(h.Editions.FindAllByIsbn("9781596067318", BookMediaType.Ebook).Single().BookId, Is.EqualTo(ebook.Id));
+                var isbnPlan = QueryPlan();
+                Assert.That(isbnPlan, Does.Contain("ix_editions_isbn13_partial").IgnoreCase);
+                Assert.That(isbnPlan, Does.Contain("ix_editions_isbn10_partial").IgnoreCase);
+                Assert.That(h.Editions.FindAllByIsbn("1596067314").Single().BookId, Is.EqualTo(ebook.Id));
+                Assert.That(h.Editions.FindAllByIsbn("9781596067318").Select(e => e.BookId), Is.EquivalentTo(new[] { audio.Id, ebook.Id }));
                 var batched = h.EditionService.GetEditionsByProviderIds("az", new[] { "B001", "B002" });
                 Assert.That(batched["B001"].Select(item => item.BookId), Is.EquivalentTo(new[] { audio.Id, ebook.Id }));
             });

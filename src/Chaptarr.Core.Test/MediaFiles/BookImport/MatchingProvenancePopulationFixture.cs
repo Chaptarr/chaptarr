@@ -131,7 +131,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public List<Author> GetReportCandidates(string reportTitle) => throw new NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new NotImplementedException();
             public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new NotImplementedException();
-            public List<Author> GetAllAuthors(bool bypassCache = false) => throw new NotImplementedException();
+            public List<Author> GetAllAuthors(bool bypassCache = false) => _authorsById.Values.ToList();
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new NotImplementedException();
             public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
@@ -228,7 +228,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public Edition GetEditionByOpenLibraryEditionId(string openLibraryEditionId) => throw new NotImplementedException();
             public Edition GetEditionByProviderAndId(string providerPrefix, string providerId) => throw new NotImplementedException();
             public System.Collections.Generic.List<Edition> GetEditionsByProviderAndId(string providerPrefix, string providerId) => new System.Collections.Generic.List<Edition>();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions) => throw new NotImplementedException();
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
             public void UpdateMany(List<Edition> editions, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction, Edition selectedEdition = null) => throw new System.NotSupportedException();
@@ -314,6 +314,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     { "MP4:©cpy", new List<string> { "© 1990 another author and series" } },
                     { "XIPH:COPYRIGHT", new List<string> { "Copyright boilerplate" } },
                     { "rights", new List<string> { "All rights reserved" } },
+                    { "calibre:user_metadata:#notes", new List<string> { "Private" } },
                     { "ASIN", new List<string> { "B0WRONG" } }
                 }
             };
@@ -356,6 +357,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("MP4:©cpy"));
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("XIPH:COPYRIGHT"));
             Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Contain("rights"));
+            Assert.That(provenance.ExcludedSignals.Select(signal => signal.Field), Does.Not.Contain("calibre:user_metadata:#notes"));
             var titleEvidence = provenance.EvidenceValues.Single(value => value.Value == pinnedEdition.Title);
             Assert.That(titleEvidence.Fields, Does.Contain("TITLE"));
             Assert.That(titleEvidence.Fields, Does.Contain("ALBUM"));

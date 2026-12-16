@@ -18,6 +18,7 @@ using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.Parser;
 using Swashbuckle.AspNetCore.Annotations;
+using AuthorModel = NzbDrone.Core.Books.Author;
 
 namespace Chaptarr.Api.V1.Books
 {
@@ -25,6 +26,14 @@ namespace Chaptarr.Api.V1.Books
     {
         public string Title { get; set; }
         public string AuthorTitle { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingTitle { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingAuthorName { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingBucket { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string FilingAuthorBucket { get; set; }
         public string SeriesTitle { get; set; }
         [SwaggerSchema("Ordered labels for all same-media Goodreads series memberships; submitted changes are ignored.", ReadOnly = true)]
         public List<string> SeriesLabels { get; set; }
@@ -82,6 +91,8 @@ namespace Chaptarr.Api.V1.Books
         private DateTime? _releaseDate;
         internal bool ReleaseDateSpecified { get; private set; }
         public DateTime Added { get; set; }
+        [SwaggerSchema("UTC timestamp of the most recent indexer search for this book; submitted changes are ignored.", ReadOnly = true)]
+        public DateTime? LastSearchTime { get; set; }
         public int PageCount { get; set; }
         public List<string> Genres { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -160,10 +171,12 @@ namespace Chaptarr.Api.V1.Books
     public sealed class BookResourceMappingOptions
     {
         public bool IncludeAuthor { get; set; } = true;
+        public bool IncludeIndexMetadata { get; set; }
         public bool IncludeOverview { get; set; } = true;
         public bool IncludeLinks { get; set; } = true;
         public BookStatistics Statistics { get; set; }
         public ReadarrFacadeContext FacadeContext { get; set; }
+        internal Func<AuthorModel, AuthorResource> ResolveAuthor { get; set; }
 
         public static BookResourceMappingOptions Rich(bool includeAuthor = true)
         {
@@ -189,6 +202,12 @@ namespace Chaptarr.Api.V1.Books
 
     public static class BookResourceMapper
     {
+        public static void MapCoversToLocal(this IMapCoversToLocal mapper, IEnumerable<BookResource> resources)
+        {
+            mapper.ConvertBookCoversToLocalUrls(resources.Select(book =>
+                new KeyValuePair<int, List<MediaCover>>(book.Id, book.Images)));
+        }
+
         private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
         private static List<MediaCover> CloneImages(IEnumerable<MediaCover> images)
@@ -218,7 +237,7 @@ namespace Chaptarr.Api.V1.Books
 
             options ??= BookResourceMappingOptions.Rich();
 
-            var selectedEdition = SelectMonitoredEdition(model.Editions);
+            var selectedEdition = BookEditionIdentity.GetMonitoredEdition(model);
 
             var seriesLabels = BookSeries.GetLinks(model).Select(BookSeries.Label).ToList();
             var headerSeries = BookSeries.GetHeaderLink(model);
@@ -226,7 +245,13 @@ namespace Chaptarr.Api.V1.Books
 
             var title = BookTitleDisplay.GetTitle(model.Title, selectedEdition?.Title, seriesLabels);
 
-            var authorTitle = $"{model.Author?.SortNameLastFirst} {title}";
+            var author = model.Author;
+            var sharedAuthor = options.IncludeAuthor && author != null ? options.ResolveAuthor?.Invoke(author) : null;
+            // Refresh can mutate the catalog author in place. Keep both fields on the same snapshot.
+            var authorSortName = sharedAuthor != null ? sharedAuthor.SortNameLastFirst : author?.SortNameLastFirst;
+            var authorTitle = $"{authorSortName} {title}";
+            var filingTitle = options.IncludeIndexMetadata ? BookTitleDisplay.GetFilingTitle(selectedEdition?.Title ?? model.Title) : null;
+            var filingAuthor = options.IncludeIndexMetadata ? BookTitleDisplay.GetFilingTitle(authorSortName) : null;
             var hasFiles = options.Statistics != null
                 ? options.Statistics.BookFileCount > 0
                 : model.HasFiles;
@@ -251,7 +276,7 @@ namespace Chaptarr.Api.V1.Books
             {
                 Id = model.Id,
                 AuthorId = model.AuthorId,
-                Author = options.IncludeAuthor ? model.Author?.ToResource(options.FacadeContext) : null,
+                Author = options.IncludeAuthor ? sharedAuthor ?? author?.ToResource(options.FacadeContext) : null,
                 ForeignBookId = foreignBookId,
                 LocalBookId = model.Id.ToString(),
                 ForeignEditionId = ReadarrFacadeEditionIdentity.BuildForeignEditionId(selectedEdition, options.FacadeContext),
@@ -276,6 +301,7 @@ namespace Chaptarr.Api.V1.Books
                     : (model.Ratings ?? new Ratings()),
                 ReleaseDate = selectedEdition?.ReleaseDate ?? model.ReleaseDate,
                 Added = model.Added,
+                LastSearchTime = model.LastSearchTime,
                 // Don't show page count for audiobooks
                 PageCount = model.MediaType == BookMediaType.Audiobook
                     ? 0
@@ -283,6 +309,10 @@ namespace Chaptarr.Api.V1.Books
                 Genres = (model.Genres ?? new List<string>()).ToList(),
                 Title = title,
                 AuthorTitle = authorTitle,
+                FilingTitle = filingTitle,
+                FilingAuthorName = filingAuthor,
+                FilingBucket = filingTitle != null ? BookTitleDisplay.GetFilingBucket(filingTitle) : null,
+                FilingAuthorBucket = filingAuthor != null ? BookTitleDisplay.GetFilingBucket(filingAuthor) : null,
                 SeriesTitle = seriesTitle,
                 SeriesLabels = seriesLabels,
                 Disambiguation = selectedEdition?.Disambiguation,
@@ -626,7 +656,7 @@ namespace Chaptarr.Api.V1.Books
                     return null;
                 }
 
-                var selectedEdition = SelectMonitoredEdition(model.Editions);
+                var selectedEdition = BookEditionIdentity.GetMonitoredEdition(model);
 
                 return new BookLocalInstanceResource
                 {
@@ -639,14 +669,6 @@ namespace Chaptarr.Api.V1.Books
                     Monitored = model.IsMonitored(),
                     HasFiles = model.HasFiles
                 };
-            }
-
-            private static Edition SelectMonitoredEdition(IEnumerable<Edition> editions)
-            {
-                return editions?
-                    .Where(e => e != null && e.Monitored)
-                    .OrderBy(e => e.Id)
-                    .FirstOrDefault();
             }
 
             public static List<Book> ToModel(this IEnumerable<BookResource> resources)
@@ -1084,7 +1106,7 @@ namespace Chaptarr.Api.V1.Books
             }
             if (Logger.IsDebugEnabled)
             {
-                var selected = SelectMonitoredEdition(book.Editions);
+                var selected = BookEditionIdentity.GetMonitoredEdition(book);
                 var ignored = new List<string>();
                 if (resource.ReleaseDateSpecified && resource.ReleaseDate != (selected?.ReleaseDate ?? book.ReleaseDate)) ignored.Add("releaseDate");
                 if (resource.RatingsSpecified && !Equals(resource.Ratings, selected?.Ratings ?? book.Ratings ?? new Ratings())) ignored.Add("ratings");
@@ -1094,7 +1116,7 @@ namespace Chaptarr.Api.V1.Books
 
             // Round-tripped display metadata does not express a manual narrator choice.
             var shouldUpdateNarrator = resource.NarratorSpecified && !string.Equals(resource.Narrator,
-                GetNarratorDisplay(book, SelectMonitoredEdition(book.Editions), book.HasFiles), StringComparison.Ordinal);
+                GetNarratorDisplay(book, BookEditionIdentity.GetMonitoredEdition(book), book.HasFiles), StringComparison.Ordinal);
             if (resource.AnyEditionOkSpecified)
             {
                 book.AnyEditionOk = resource.AnyEditionOk;

@@ -26,17 +26,17 @@ namespace Chaptarr.Core.Test.Http
                 return targetMethod?.Name switch
                 {
                     "FindByUrl" => Cached,
-                    "Upsert" => RecordUpsert((CachedHttpResponse)args[0]),
+                    nameof(ICachedHttpResponseRepository.UpsertByUrl) => RecordUpsert((CachedHttpResponse)args[0]),
                     "Delete" => RecordDelete((CachedHttpResponse)args[0]),
                     _ => throw new NotImplementedException($"Repository proxy does not implement {targetMethod?.Name}")
                 };
             }
 
-            private CachedHttpResponse RecordUpsert(CachedHttpResponse response)
+            private object RecordUpsert(CachedHttpResponse response)
             {
                 UpsertCount++;
                 Cached = response;
-                return response;
+                return null;
             }
 
             private object RecordDelete(CachedHttpResponse response)
@@ -74,6 +74,7 @@ namespace Chaptarr.Core.Test.Http
             }
 
             public void DownloadFile(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
+            public void DownloadFile(HttpRequest request, string fileName) => throw new System.NotImplementedException();
             public HttpResponse Execute(HttpRequest request) => throw new NotImplementedException();
             public HttpResponse<T> Get<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public HttpResponse Head(HttpRequest request) => throw new NotImplementedException();

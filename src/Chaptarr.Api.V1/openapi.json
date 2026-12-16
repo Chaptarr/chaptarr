@@ -2094,6 +2094,36 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "searchEligibleOnly",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "ordered",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "sortKey",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortDirection",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2151,6 +2181,8 @@
             "name": "pageSize",
             "in": "query",
             "schema": {
+              "maximum": 500,
+              "minimum": 1,
               "type": "integer",
               "format": "int32",
               "default": 200
@@ -2247,6 +2279,111 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PagedBookApiResource"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/book/shelf/authors": {
+      "get": {
+        "tags": [
+          "Book"
+        ],
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/book/shelf": {
+      "get": {
+        "tags": [
+          "Book"
+        ],
+        "parameters": [
+          {
+            "name": "authorIds",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "name": "mediaType",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
                 }
               }
             }
@@ -14433,6 +14570,28 @@
         },
         "additionalProperties": false
       },
+      "AudioTagDurationMismatch": {
+        "type": "object",
+        "properties": {
+          "editionId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "filesSeconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "editionSeconds": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthenticationRequiredType": {
         "enum": [
           "enabled",
@@ -14960,6 +15119,13 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "metadataLastChanged": {
+            "type": "string",
+            "description": "When the metadata server last published a change to this author's catalog. Submitted values are ignored.",
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true
           },
           "links": {
             "type": "array",
@@ -16027,6 +16193,22 @@
             "type": "string",
             "nullable": true
           },
+          "filingTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorName": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingBucket": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorBucket": {
+            "type": "string",
+            "nullable": true
+          },
           "seriesTitle": {
             "type": "string",
             "nullable": true
@@ -16140,6 +16322,13 @@
           "added": {
             "type": "string",
             "format": "date-time"
+          },
+          "lastSearchTime": {
+            "type": "string",
+            "description": "UTC timestamp of the most recent indexer search for this book; submitted changes are ignored.",
+            "format": "date-time",
+            "nullable": true,
+            "readOnly": true
           },
           "pageCount": {
             "type": "integer",
@@ -16485,6 +16674,20 @@
         },
         "additionalProperties": false
       },
+      "BookshelfAuthorCountResource": {
+        "type": "object",
+        "properties": {
+          "authorId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "bookCount": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "BookshelfAuthorResource": {
         "type": "object",
         "properties": {
@@ -16824,6 +17027,10 @@
           },
           "audiobookConversionTagMode": {
             "type": "string",
+            "nullable": true
+          },
+          "audiobookConversionPreserveTagsOnDurationMismatch": {
+            "type": "boolean",
             "nullable": true
           },
           "ebookConversionEnabled": {
@@ -20096,6 +20303,13 @@
           "scrubAudioTags": {
             "type": "boolean"
           },
+          "embedCoverArt": {
+            "type": "boolean"
+          },
+          "requireAudioTagDurationMatch": {
+            "type": "boolean",
+            "nullable": true
+          },
           "writeBookTags": {
             "allOf": [
               {
@@ -20964,7 +21178,7 @@
           },
           "attemptCount": {
             "type": "integer",
-            "description": "Observational retry count; it is not a terminal-failure threshold.",
+            "description": "Retry count that sets the next wait; it is not a terminal-failure threshold.",
             "format": "int32"
           },
           "maxAttempts": {
@@ -22608,6 +22822,44 @@
             "type": "string",
             "nullable": true
           },
+          "isFileSymlink": {
+            "type": "boolean"
+          },
+          "isCalibreFormat": {
+            "type": "boolean"
+          },
+          "skipReason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RetagSkipReason"
+              }
+            ],
+            "nullable": true
+          },
+          "durationMismatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioTagDurationMismatch"
+              }
+            ],
+            "nullable": true
+          },
+          "rootFolderPath": {
+            "type": "string",
+            "nullable": true
+          },
+          "calibreLibrary": {
+            "type": "string",
+            "nullable": true
+          },
+          "retryAfter": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "retryNow": {
+            "type": "boolean"
+          },
           "changes": {
             "type": "array",
             "items": {
@@ -22617,6 +22869,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "RetagSkipReason": {
+        "enum": [
+          "notInCalibre",
+          "missingCalibreBook",
+          "libraryUnavailable",
+          "missingRootFolder",
+          "invalidCalibreSettings",
+          "libraryPreviewFailed",
+          "previewFailed",
+          "rootNotLinkedToCalibre",
+          "durationMismatch"
+        ],
+        "type": "string"
       },
       "Revision": {
         "type": "object",

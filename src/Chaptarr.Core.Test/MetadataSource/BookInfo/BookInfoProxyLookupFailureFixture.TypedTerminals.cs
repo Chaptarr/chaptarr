@@ -6,7 +6,6 @@ using System.Linq;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Reflection;
-using LazyCache;
 using Chaptarr.Core.Test.Common;
 using NLog;
 using System.Text;
@@ -26,23 +25,17 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         [Test]
         public void metadata_lookup_callers_and_declared_refusal_handling_require_an_outcome_gate()
         {
-            var current = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
-            while (current != null && !File.Exists(Path.Combine(current.FullName, "src", "Chaptarr.Core.Test", "Chaptarr.Core.Test.csproj")))
-            {
-                current = current.Parent;
-            }
-
-            Assert.That(current, Is.Not.Null, "The source contract needs the repository source, as do existing architecture checks.");
+            var current = RepositorySource.FindRoot();
             var callers = new Dictionary<string, int>();
             var refusals = new Dictionary<string, int>();
             var callerPattern = new Regex(@"\.(GetAuthorInfoAsync|GetAuthorInfo|RefreshAuthorInfo|RefreshAuthorInfoAsync|RefreshAuthorInfoV5BulkAsync|GetBookInfo|GetWorkInfo|GetEditionInfo|SearchForNewBook|SearchForNewAuthor|SearchForNewEntity)\s*\(");
             var refusalPattern = new Regex(@"AuthorTerminalException|WorkRescueTerminalException|InvalidProviderIdException|catch\s*\(NzbDroneClientException|is NzbDroneClientException");
             foreach (var sourceDirectory in new[] { "NzbDrone.Core", "Chaptarr.Http", "Chaptarr.Api.V1" })
             {
-                foreach (var file in Directory.EnumerateFiles(Path.Combine(current.FullName, "src", sourceDirectory), "*.cs", SearchOption.AllDirectories))
+                foreach (var file in Directory.EnumerateFiles(Path.Combine(current, "src", sourceDirectory), "*.cs", SearchOption.AllDirectories))
                 {
                     var lines = File.ReadAllLines(file);
-                    var path = Path.GetRelativePath(current.FullName, file).Replace('\\', '/');
+                    var path = Path.GetRelativePath(current, file).Replace('\\', '/');
                     var callerCount = lines.Count(line => callerPattern.IsMatch(line));
                     var refusalCount = lines.Count(line => refusalPattern.IsMatch(line));
                     if (callerCount > 0) callers.Add(path, callerCount);
@@ -79,7 +72,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 ["src/NzbDrone.Core/Exceptions/InvalidProviderIdException.cs"] = 3,
                 ["src/NzbDrone.Core/Exceptions/WorkRescueTerminalException.cs"] = 2,
                 ["src/NzbDrone.Core/ImportLists/ImportListSyncService.cs"] = 1,
-                ["src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs"] = 14,
+                ["src/NzbDrone.Core/MetadataSource/BookInfo/BookInfoProxy.cs"] = 11,
                 ["src/NzbDrone.Core/MetadataSource/BookInfo/RefreshResult.cs"] = 1,
                 ["src/NzbDrone.Core/MetadataSource/Hardcover/HardcoverSearchClient.cs"] = 1,
                 ["src/Chaptarr.Api.V1/Books/BookLookupController.cs"] = 1,
@@ -94,22 +87,15 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         }
 
         [Test]
-        public void unexpected_lookup_redirects_remain_retryable_without_reading_a_legacy_author_catalog(
+        public void unexpected_lookup_redirects_remain_retryable_without_following_the_author_url(
             [Values(LookupKind.Work, LookupKind.Edition, LookupKind.Legacy)] LookupKind kind,
             [Values(BookMediaType.Audiobook, BookMediaType.Ebook)] BookMediaType mediaType,
             [Values(HttpStatusCode.MovedPermanently, HttpStatusCode.Found, HttpStatusCode.SeeOther,
                 HttpStatusCode.TemporaryRedirect, HttpStatusCode.PermanentRedirect)] HttpStatusCode status)
         {
-            var author = new Author { GoodreadsAuthorId = "gr:58", Name = "Fixture Author" };
-            var book = new Book { GoodreadsWorkId = "gr:3634639", MediaType = mediaType, Author = author };
-            var selected = new Edition { ForeignEditionId = "gr:44767458", Monitored = true, Book = book };
-            book.Editions = new List<Edition> { selected };
-            author.Books = new List<Book> { book };
             var client = new RecordingHttpClient(request => new HttpResponse(request,
                 new HttpHeader { ["Location"] = "http://metadata/api/v5/author/gr:58" }, "", status));
             var proxy = BookInfoProxyCanonicalLookupFixture.CreateProxy(client);
-            var cache = (CachingService)typeof(BookInfoProxy).GetField("_authorCache", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(proxy);
-            cache.GetOrAdd("gr:58", () => author, new LazyCacheEntryOptions { Size = 1 });
 
             var error = Assert.Throws<BookInfoException>(() => Lookup(proxy, kind, mediaType));
             Assert.Multiple(() =>
@@ -118,8 +104,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 Assert.That(error.InnerException, Is.TypeOf<HttpException>());
                 Assert.That(((HttpException)error.InnerException).Response.StatusCode, Is.EqualTo(status));
                 Assert.That(error.Message, Does.Not.Contain("http://metadata/api/v5/author/"));
-                Assert.That(book.Editions.Single(), Is.SameAs(selected));
-                Assert.That(selected.Monitored, Is.True);
             });
             AssertRequests(client, kind);
         }
@@ -147,7 +131,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 throw failure;
             });
             var service = new ImportListSyncService(null, null, null, metadata, null, null, null,
-                null, null, null, null, null, LogManager.GetCurrentClassLogger(), null);
+                null, null, null, null, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),  null, LogManager.GetCurrentClassLogger(), null);
             var type = typeof(ImportListSyncService);
             var lookup = Activator.CreateInstance(type.GetNestedType("ImportListLocalLookup", BindingFlags.NonPublic), true);
             var stats = Activator.CreateInstance(type.GetNestedType("ImportListSyncStats", BindingFlags.NonPublic), true);

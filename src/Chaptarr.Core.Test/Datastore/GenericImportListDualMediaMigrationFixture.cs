@@ -5,13 +5,11 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using Dapper;
-using Microsoft.Data.Sqlite;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NLog;
 using NLog.Config;
 using NLog.Targets;
-using Npgsql;
 using NUnit.Framework;
 using Chaptarr.Core.Test.Common;
 using NzbDrone.Common.Extensions;
@@ -399,37 +397,13 @@ namespace Chaptarr.Core.Test.Datastore
 
         private static void WithLegacyDatabase(bool postgres, Action<IDbConnection, Action> test)
         {
-            var path = Path.Combine(TestContext.CurrentContext.WorkDirectory, "generic_list_upgrade_" + Guid.NewGuid().ToString("N") + ".db");
-            var databaseName = "generic_list_upgrade_" + Guid.NewGuid().ToString("N");
-            var adminString = Environment.GetEnvironmentVariable("CHAPTARR_TEST_POSTGRES_CONNECTION_STRING");
-            if (postgres && string.IsNullOrWhiteSpace(adminString)) Assert.Ignore("Set CHAPTARR_TEST_POSTGRES_CONNECTION_STRING for PostgreSQL migration coverage");
-            var connectionString = postgres ? new NpgsqlConnectionStringBuilder(adminString) { Database = databaseName, Pooling = false }.ToString()
-                : new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
-            if (postgres)
+            DualDatabaseFixture.Run(postgres, database =>
             {
-                using var admin = new NpgsqlConnection(adminString);
-                admin.Open();
-                admin.Execute($"CREATE DATABASE \"{databaseName}\"");
-            }
-            try
-            {
+                using var connection = database.OpenConnection();
                 var controller = new MigrationController(LogManager.GetCurrentClassLogger(), null);
-                var type = postgres ? DatabaseType.PostgreSQL : DatabaseType.SQLite;
-                controller.Migrate(connectionString, new MigrationContext(MigrationType.Main, 110), type);
-                using IDbConnection connection = postgres ? new NpgsqlConnection(connectionString) : new SqliteConnection(connectionString);
-                connection.Open();
-                test(connection, () => controller.Migrate(connectionString, new MigrationContext(MigrationType.Main, 111), type));
-            }
-            finally
-            {
-                if (postgres)
-                {
-                    using var admin = new NpgsqlConnection(adminString);
-                    admin.Open();
-                    admin.Execute($"DROP DATABASE \"{databaseName}\"");
-                }
-                else if (File.Exists(path)) File.Delete(path);
-            }
+                var connectionString = connection.ConnectionString;
+                test(connection, () => controller.Migrate(connectionString, new MigrationContext(MigrationType.Main, 111), database.DatabaseType));
+            }, desiredVersion: 110);
         }
     }
 }

@@ -7,6 +7,7 @@ using NzbDrone.Common.Cache;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Configuration;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.MetadataSource.BookInfo;
 
@@ -31,6 +32,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
 
             public HttpResponse Execute(HttpRequest request) => throw new NotImplementedException();
             public void DownloadFile(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
+            public void DownloadFile(HttpRequest request, string fileName) => throw new System.NotImplementedException();
             public HttpResponse<T> Get<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public HttpResponse Head(HttpRequest request) => throw new NotImplementedException();
             public HttpResponse Post(HttpRequest request) => throw new NotImplementedException();
@@ -62,7 +64,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         private static IMetadataServerHealthGate CreateHealthGate(IConfigService configService)
         {
             var logger = LogManager.GetCurrentClassLogger();
-            return new MetadataServerHealthGate(configService, new MetadataServerHealthService(logger), logger);
+            return new MetadataServerHealthGate(configService, new HttpServiceHealth(logger), logger);
         }
 
         [TestCase("true", true)]
@@ -84,13 +86,13 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 ? payload.Replace("\"isPrimary\": PRIMARY_VALUE, ", "")
                 : payload.Replace("PRIMARY_VALUE", primaryJson);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
-            var proxy = new BookInfoProxy(new StubHttpClient(payload), cachedHttpClient: null,
+            var proxy = new BookInfoProxy(new StubHttpClient(payload),
                 goodreadsSearchProxy: null, hardcoverSearchClient: null, audibleCatalogProxy: null,
                 authorService: null, bookService: null, editionService: null, configService: configService,
                 requestBuilder: null, logger: LogManager.GetCurrentClassLogger(), cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("gr:10746", useCache: false);
+            var author = proxy.GetAuthorInfo("gr:10746");
 
             Assert.That(author.Books.Select(b => b.MediaType), Is.EquivalentTo(new[] { BookMediaType.Audiobook, BookMediaType.Ebook }));
             foreach (var book in author.Books)
@@ -130,7 +132,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -143,7 +144,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
             var ebookBook = author.Books.Single(b => b.MediaType == BookMediaType.Ebook);
@@ -186,7 +187,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -199,7 +199,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
             var ebookBook = author.Books.Single(b => b.MediaType == BookMediaType.Ebook);
@@ -242,7 +242,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -255,7 +254,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
 

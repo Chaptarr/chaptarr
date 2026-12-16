@@ -45,7 +45,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     retained.CompletedAt = DateTime.UtcNow.AddDays(-8);
                     repository.SetFields(retained, job => job.CompletedAt);
                     // An empty cache at startup or another client's successful poll cannot prove removal.
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(service, null);
+                    service.Reconcile();
                     service.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [5] = new() }));
                     service.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [4] = new() { request.DownloadId } }));
                     Assert.That(File.Exists(request.OutputPath), Is.True);
@@ -106,7 +106,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     cleanup.Handle(new DownloadIgnoredEvent { DownloadId = request.DownloadId });
                     for (var i = 0; i < 3; i++) cleanup.Handle(new DownloadCompletedEvent(new TrackedDownload
                         { DownloadItem = new DownloadClientItem { DownloadId = request.DownloadId } }, 1));
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(cleanup, null);
+                    cleanup.Reconcile();
                     Assert.That(ownershipReads, Is.EqualTo(1), "A permanent safety refusal must not repeat the ownership scan");
                     Assert.That(System.Text.Json.JsonSerializer.Deserialize<ConversionJobRequest>(repository.CleanupWarnings().Single().RequestJson).CleanupError, Does.Contain("tracked library file"));
                     Assert.That(File.ReadAllBytes(request.OutputPath), Is.EqualTo(bytes));
@@ -166,10 +166,10 @@ namespace Chaptarr.Core.Test.MediaFiles
                     SeedClientHistory(database, request.DownloadId, DownloadHistoryEventType.DownloadImported);
                     var restarted = new ConversionJobService(Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestCleanupDisk(), Chaptarr.Core.Test.MediaFiles.ConversionJobServiceFixture.TestRootFolders(), Chaptarr.Core.Test.Common.ImportLifecycleStubs.NoLibraryMediaFiles(), repository, new UnusedConversionService(), null,
                         DispatchProxy.Create<IManageCommandQueue, RecordingCommandQueueProxy>(), CreateConfig(), LogManager.GetCurrentClassLogger());
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
+                    restarted.Reconcile();
                     Assert.That(File.Exists(request.OutputPath), Is.True, "Restart must wait for a successful client poll");
                     restarted.Handle(new TrackedDownloadRefreshedEvent(new(), new Dictionary<int, HashSet<string>> { [4] = new() }));
-                    typeof(ConversionJobService).GetMethod("Reconcile", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(restarted, null);
+                    restarted.Reconcile();
                     Assert.That(Directory.Exists(request.WorkFolder), Is.False);
                     Assert.That(repository.FindByDownloadId(request.DownloadId), Is.Null);
                     Assert.That(File.Exists(request.Sources.Single().Path), Is.True);

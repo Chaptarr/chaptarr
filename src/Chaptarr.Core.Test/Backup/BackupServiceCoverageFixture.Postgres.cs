@@ -319,6 +319,12 @@ namespace Chaptarr.Core.Test.Backup
             using var target = new PostgresStores("target");
             var sourceFolders = new AppFolders(Path.Combine(_root, "pg-source"));
             var targetFolders = new AppFolders(Path.Combine(_root, "pg-target"));
+            if (outcome == "commit")
+            {
+                using var connection = PostgresBackup.Open(source.Connections["chaptarr.dump"]);
+                connection.Execute(@"SELECT setval(pg_get_serial_sequence('""BackupProbe""', 'Id'), 1, false)");
+            }
+
             var archive = PostgresArchive(source, sourceFolders);
             var artifactFolder = Environment.GetEnvironmentVariable("CHAPTARR_BACKUP_TEST_ARTIFACTS");
             if (outcome == "commit" && !string.IsNullOrWhiteSpace(artifactFolder))
@@ -327,6 +333,12 @@ namespace Chaptarr.Core.Test.Backup
                 File.Copy(archive, Path.Combine(artifactFolder, "postgres-round-trip.zip"), true);
             }
             var expected = source.Snapshot();
+            if (outcome == "commit")
+            {
+                Assert.That(expected["chaptarr.dump"]["sequence:BackupProbe_Id_seq"], Is.EqualTo(new[] { "1:false" }));
+                expected["chaptarr.dump"]["sequence:BackupProbe_Id_seq"] = new[] { "3:false" };
+            }
+
             var original = target.Snapshot();
             SeedConfig(targetFolders);
             File.WriteAllText(targetFolders.GetConfigPath(), "<Config><ApiKey>target-value</ApiKey></Config>");
@@ -349,6 +361,11 @@ namespace Chaptarr.Core.Test.Backup
             Assert.That(config.Root.Element("BackupCoverageFutureKey").Value, Is.EqualTo("unknown value & Unicode Å"));
             if (outcome == "commit")
             {
+                using (var connection = PostgresBackup.Open(target.Connections["chaptarr.dump"]))
+                {
+                    Assert.That(connection.ExecuteScalar<int>(@"INSERT INTO ""BackupProbe"" DEFAULT VALUES RETURNING ""Id"""), Is.EqualTo(3));
+                }
+
                 restoration.Commit();
                 Assert.That(Directory.Exists(targetFolders.GetDatabaseRestoreBundle()), Is.False);
             }
@@ -518,7 +535,7 @@ namespace Chaptarr.Core.Test.Backup
             cancellation.Cancel();
             Assert.That(() => task.GetAwaiter().GetResult(), Throws.InstanceOf<OperationCanceledException>());
             Assert.That(SpinWait.SpinUntil(() => admin.ExecuteScalar<int>(
-                "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = name }) == 0, TimeSpan.FromSeconds(5)), Is.True);
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = @Name AND application_name LIKE 'chaptarr_backup_%'", new { Name = name }) == 0, TestDeadline.Watchdog), Is.True);
             Assert.That(Directory.GetFileSystemEntries(service.GetBackupFolder(BackupType.Manual)), Is.Empty);
             Assert.That(Directory.GetFileSystemEntries(folders.TempFolder), Is.Empty);
             Assert.That(Directory.GetDirectories(_root, "chaptarr_pgpass_*", SearchOption.AllDirectories).Except(existingPasswordFolders), Is.Empty);

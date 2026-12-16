@@ -150,7 +150,7 @@ namespace Chaptarr.Core.Test.Books
             subject.Handle(new BookInfoRefreshedEvent(author, new List<Book> { automatic }, new List<Book>(), new List<Book>()));
             queue.RejectPush = 1;
             var events = new RecordingEventAggregator();
-            var handler = new AuthorScannedHandler(null, null, queue, subject, events, LogManager.GetCurrentClassLogger(), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()));
+            var handler = new AuthorScannedHandler(null, null, queue, subject, events, LogManager.GetCurrentClassLogger(), Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<IBookService>((_, _) => throw new NotSupportedException()), global::Chaptarr.Core.Test.Common.FixturePendingAuthorImports.Empty());
 
             Assert.DoesNotThrow(() =>
             {

@@ -212,8 +212,7 @@ namespace Chaptarr.Core.Test.Books
                 var service = new LibrarySearchService(database, Logger);
                 Assert.That(service.Search("jk rowling", 10).Authors.Single().Id, Is.EqualTo(author.Id));
                 connection.Execute("DROP TABLE author_fts;");
-                var authorService = InterfaceProxy.Proxy<IAuthorService>((method, _) => throw new InvalidOperationException("Rebuild must not load authors individually: " + method.Name));
-                new FtsMaintenanceService(database, authorService, Logger).RebuildAllFts();
+                new FtsMaintenanceService(database, Logger).RebuildAllFts();
                 Assert.That(service.Search("jk rowling", 10).Authors.Single().Id, Is.EqualTo(author.Id));
             }, desiredVersion: 119);
         }
@@ -233,7 +232,7 @@ namespace Chaptarr.Core.Test.Books
                 try
                 {
                     LogManager.Configuration = config;
-                    new UpdateFtsCommandHandler(new FtsMaintenanceService(database, null, Logger),
+                    new UpdateFtsCommandHandler(new FtsMaintenanceService(database, Logger),
                         new EditionFtsRepository(database, Logger), Logger).Execute(new UpdateFtsCommand());
                     Assert.That(errors.Logs, Has.Some.Contains("Failed to rebuild the author search index"));
                     Assert.That(new LibrarySearchService(database, Logger).Search("spid man", 10).Books.Single().Id, Is.EqualTo(book.Id));

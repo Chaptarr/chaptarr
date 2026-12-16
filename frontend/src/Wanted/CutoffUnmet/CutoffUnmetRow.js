@@ -105,7 +105,7 @@ function CutoffUnmetRow(props) {
                 key={name}
                 className={styles.narrator}
               >
-                {narrator || '-'}
+                {mediaType === 'audiobook' ? narrator || '-' : ''}
               </TableRowCell>
             );
           }

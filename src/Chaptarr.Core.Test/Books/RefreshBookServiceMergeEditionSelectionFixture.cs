@@ -82,13 +82,13 @@ namespace Chaptarr.Core.Test.Books
             }));
         }
 
-        private static RefreshAuthorService Refresh(IMainDatabase database, Logger logger = null, IAuthorSyncMetadataService sync = null, IdentityEvents events = null)
+        private static RefreshAuthorService Refresh(IMainDatabase database, Logger logger = null, IAuthorSyncMetadataService sync = null, IdentityEvents events = null, IEditionService editionServiceOverride = null)
         {
             var books = new BookRepository(database, null);
             var editions = new EditionRepository(database, null);
             var bookService = InterfaceProxy.Proxy<IBookService>((method, args) => method.Name == nameof(IBookService.GetBooksByAuthorId)
                 ? books.GetBooksByAuthorId((int)args[0]) : throw new InvalidOperationException(method.Name));
-            var editionService = InterfaceProxy.Proxy<IEditionService>((method, args) => method.Name == nameof(IEditionService.GetEditionsByBook)
+            var editionService = editionServiceOverride ?? InterfaceProxy.Proxy<IEditionService>((method, args) => method.Name == nameof(IEditionService.GetEditionsByBook)
                 ? args[0] is int bookId ? editions.FindByBook(new[] { bookId }) : editions.FindByBook((IEnumerable<int>)args[0]) : throw new InvalidOperationException(method.Name));
             var media = InterfaceProxy.Proxy<IMediaFileService>((method, args) => method.Name == nameof(IMediaFileService.GetFilesByBooks)
                 ? new BasicRepository<BookFile>(database, null).All().ToList() : throw new InvalidOperationException(method.Name));

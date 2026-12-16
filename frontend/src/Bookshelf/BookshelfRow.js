@@ -3,8 +3,12 @@ import React, { Component } from 'react';
 import AuthorNameLink from 'Author/AuthorNameLink';
 import { getAuthorStatusDetails } from 'Author/AuthorStatus';
 import Icon from 'Components/Icon';
+import Button from 'Components/Link/Button';
+import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import VirtualTableRowCell from 'Components/Table/Cells/VirtualTableRowCell';
 import VirtualTableSelectCell from 'Components/Table/Cells/VirtualTableSelectCell';
+import getErrorMessage from 'Utilities/Object/getErrorMessage';
+import translate from 'Utilities/String/translate';
 import BookshelfBook from './BookshelfBook';
 import styles from './BookshelfRow.css';
 
@@ -20,6 +24,9 @@ class BookshelfRow extends Component {
       titleSlug,
       authorName,
       books,
+      isBooksLoaded,
+      loadError,
+      onRetry,
       isSelected,
       onSelectedChange,
       onBookMonitoredPress
@@ -55,6 +62,21 @@ class BookshelfRow extends Component {
 
         <VirtualTableRowCell className={styles.books}>
           {
+            !loadError && !isBooksLoaded && !books.length &&
+              <LoadingIndicator
+                className={styles.booksLoading}
+                size={20}
+              />
+          }
+
+          {
+            loadError &&
+              <div role="alert">
+                {getErrorMessage(loadError, translate('NarratorDetailsUnableToLoadBooks'))}
+                <Button onPress={onRetry}>{translate('Retry')}</Button>
+              </div>
+          }
+          {
             books.map((book) => {
               return (
                 <BookshelfBook
@@ -77,6 +99,9 @@ BookshelfRow.propTypes = {
   titleSlug: PropTypes.string.isRequired,
   authorName: PropTypes.string.isRequired,
   books: PropTypes.arrayOf(PropTypes.object).isRequired,
+  isBooksLoaded: PropTypes.bool.isRequired,
+  loadError: PropTypes.object,
+  onRetry: PropTypes.func.isRequired,
   isSelected: PropTypes.bool,
   onSelectedChange: PropTypes.func.isRequired,
   onBookMonitoredPress: PropTypes.func.isRequired

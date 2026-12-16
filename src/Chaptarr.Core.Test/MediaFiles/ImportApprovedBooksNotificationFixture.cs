@@ -37,6 +37,8 @@ namespace Chaptarr.Core.Test.MediaFiles
     {
         private sealed class StubMediaFileService : IMediaFileService
         {
+            public System.Collections.Generic.List<NzbDrone.Core.MediaFiles.BookFile> GetExisting(System.Collections.Generic.IEnumerable<int> ids) => throw new System.NotImplementedException();
+
             private int _nextId = 1000;
 
             public List<BookFile> AddedFiles { get; } = new();
@@ -139,9 +141,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<string> OperationOrder { get; set; }
 
             public Dictionary<string, List<string>> ReadAllTags(System.IO.Abstractions.IFileInfo file) => new();
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(System.IO.Abstractions.IFileInfo file) => throw new NotImplementedException();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(System.IO.Abstractions.IFileInfo file) => (new Dictionary<string, List<string>>(), null);
             public string ReadAllTagsAsJson(System.IO.Abstractions.IFileInfo file) => "{}";
-            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false)
+            public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null)
             {
                 OperationOrder?.Add("tags");
 
@@ -152,8 +155,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             }
 
             public void SyncTags(List<Edition> books) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId) => throw new NotImplementedException();
-            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
+            public List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, NzbDrone.Core.Books.BookMediaType? mediaType = null) => throw new NotImplementedException();
         }
 
         private sealed class StubMediaInfoExtractor : IMediaInfoExtractor
@@ -469,7 +472,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 bookFileMover ?? Proxy<IMoveBookFiles>(),
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -591,7 +594,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 mover,
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -768,7 +771,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 downloadForced ? mover : Proxy<IMoveBookFiles>(),
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -899,7 +902,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMoveBookFiles>(),
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -1027,7 +1030,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMoveBookFiles>(),
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -1079,8 +1082,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(eventAggregator.Events.OfType<BookAddedEvent>(), Is.Empty);
         }
 
-        [Test]
-        public void should_publish_book_file_added_event_when_adopting_existing_unmapped_file()
+        [TestCase("read")]
+        [TestCase("failed")]
+        [TestCase("empty")]
+        public void should_publish_book_file_added_event_when_adopting_existing_unmapped_file(string readResult)
         {
             var qualityProfile = new QualityProfile
             {
@@ -1132,7 +1137,9 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Path = path,
                 EditionId = 0,
                 DateAdded = originalDateAdded,
-                CalibreId = 41
+                CalibreId = 41,
+                AllTags = new() { ["title"] = new() { "Previous" } },
+                MediaInfo = new MediaInfoModel { TagRead = new FileTagRead(1, 100, originalDateAdded.Ticks) }
             };
 
             var mediaFileService = new StubMediaFileService
@@ -1165,7 +1172,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMoveBookFiles>(),
                 Proxy<IHistoryService>(),
                 Proxy<NzbDrone.Core.Download.History.IDownloadHistoryService>(),
-                eventAggregator,
+                eventAggregator, new NzbDrone.Core.MediaCover.DeferredCoverService(NLog.LogManager.GetCurrentClassLogger(), null),
                 Proxy<IManageCommandQueue>(),
                 Proxy<ISeriesBookLinkService>(),
                 Proxy<ISeriesService>(),
@@ -1191,6 +1198,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Part = 1,
                 PartCount = 1
             };
+            if (readResult == "failed") localBook.RawTags = null;
+            if (readResult == "empty") localBook.RawTags.AllTags.Clear();
 
             var results = service.Import(
                 new List<ImportDecision<LocalBook>> { new(localBook) },
@@ -1212,6 +1221,12 @@ namespace Chaptarr.Core.Test.MediaFiles
             orphan = mediaFileService.FileAtPath;
             Assert.That(orphan.DateAdded, Is.GreaterThan(originalDateAdded));
             Assert.That(orphan.CalibreId, Is.EqualTo(41));
+            if (readResult == "empty")
+                Assert.That(orphan.AllTags, Is.Empty);
+            else
+                Assert.That(orphan.AllTags["title"].Single(), Is.EqualTo(readResult == "failed" ? "Previous" : edition.Title));
+            if (readResult == "failed")
+                Assert.That(orphan.MediaInfo.TagRead, Is.EqualTo(new FileTagRead(1, 100, originalDateAdded.Ticks)));
 
             var addedEvents = eventAggregator.Events.OfType<BookFileAddedEvent>().ToList();
             Assert.That(addedEvents, Has.Count.EqualTo(1));

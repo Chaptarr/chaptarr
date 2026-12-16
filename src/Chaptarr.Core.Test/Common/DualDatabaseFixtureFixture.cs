@@ -89,9 +89,22 @@ namespace Chaptarr.Core.Test.Common
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ordinary_tests_must_not_repeat_migrations_after_template_creation(bool postgres)
+        public void ordinary_tests_must_not_repeat_migrations_after_template_creation(bool postgres) =>
+            AssertClonesDoNotRepeatMigrations(postgres, null);
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void historical_clones_must_not_repeat_migrations_after_template_creation(bool postgres) =>
+            AssertClonesDoNotRepeatMigrations(postgres, 1);
+
+        private static void AssertClonesDoNotRepeatMigrations(bool postgres, long? version)
         {
-            DualDatabaseFixture.Run(postgres, _ => { });
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                using var connection = database.OpenConnection();
+                connection.Execute("CREATE TABLE \"TemplateMutationProbe\" (Id INTEGER NOT NULL)");
+                Assert.That(HasTable(connection, postgres, "TemplateMutationProbe"), Is.True);
+            }, desiredVersion: version);
             var previous = LogManager.Configuration;
             var messages = new MemoryTarget { Layout = "${message}" };
             var config = new LoggingConfiguration();
@@ -102,8 +115,12 @@ namespace Chaptarr.Core.Test.Common
                 DualDatabaseFixture.Run(postgres, database =>
                 {
                     using var connection = database.OpenConnection();
-                    Assert.That(HasTable(connection, postgres, "Authors"), Is.True);
-                });
+                    Assert.That(HasTable(connection, postgres, "TemplateMutationProbe"), Is.False);
+                    if (version.HasValue)
+                        Assert.That(connection.Query<long>("SELECT \"Version\" FROM \"VersionInfo\""), Is.EqualTo(new[] { version.Value }));
+                    else
+                        Assert.That(HasTable(connection, postgres, "Authors"), Is.True);
+                }, desiredVersion: version);
                 Assert.That(messages.Logs, Has.None.Contains("*** Migrating"));
             }
             finally

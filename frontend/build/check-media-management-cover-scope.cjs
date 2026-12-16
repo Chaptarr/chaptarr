@@ -327,10 +327,7 @@ async function openFixture(browser, strings, cssPath, options = {}) {
   const requests = await routeFixture(page, strings, cssPath);
   await page.goto('http://media-management.test/');
   await page.waitForFunction(() => window.fixtureReady && window.renderMediaManagementFixture);
-  await page.waitForTimeout(100);
-  if (!(await page.getByText(strings.CoverDownloadSettings, { exact: true }).count())) {
-    console.error('Fixture did not render settings content:', await page.locator('body').innerText(), errors);
-  }
+  await page.getByText(strings.CoverDownloadSettings, { exact: true }).waitFor();
   return { context, page, errors, ...requests };
 }
 
@@ -340,7 +337,6 @@ async function verifySaveFailures(browser, strings, cssPath) {
   const run = async(name, check, width = 1280, localeStrings = strings) => {
     console.log(`C18.6 starting ${name}`);
     const fixture = await openFixture(browser, localeStrings, cssPath, { viewport: { width, height: 900 } });
-    fixture.page.setDefaultTimeout(3000);
     try {
       await check(fixture);
       results.push({ name, passed: true, errors: fixture.errors });
@@ -504,7 +500,7 @@ async function verifySaveFailures(browser, strings, cssPath) {
       fixture.holdConfigSaves();
       await page.evaluate(() => window.runSaveObserverControl());
       await fixture.completeConfigSave(0, failed ? 500 : 200, failed ? { message: 'Request failed' } : undefined);
-      await page.waitForFunction(() => window.observerSaveResults.length > 0, null, { timeout: 3000 });
+      await page.waitForFunction(() => window.observerSaveResults.length > 0);
       await fixture.completeConfigSave(1);
       await page.waitForFunction(() => window.observerSaveResults.includes('next:done'));
       assert.deepEqual(await page.evaluate(() => window.observerSaveResults), [failed ? 'first:fail' : 'first:done', 'next:done']);
@@ -1279,14 +1275,14 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
       window.setSettingsDraft('defaultEbookRootFolderPath', '/data/ebooks');
       record('general', window.saveGeneralSetting({ logLevel: 'debug' }));
     });
-    await orderingPage.waitForTimeout(150);
+    await orderingPage.waitForFunction(() => window.fixtureConfigSaveCount >= 2);
     assert.equal(ordering.settingsWrites.length, 1, 'Only the first same-resource full PUT may start before it settles');
     assert.equal(ordering.generalWrites.length, 1, 'A different config resource must save independently');
     assert.equal(ordering.settingsWrites[0].bookMatchingStrictness, 'strict', 'Normal Save captures the selected draft at dispatch');
     assert.equal(ordering.settingsWrites[0].defaultAudiobookRootFolderPath, '/data/other');
     await ordering.completeConfigSave(0);
     await orderingPage.waitForFunction(() => window.settingsSaveResults.includes('normal:done'));
-    await orderingPage.waitForTimeout(100);
+    await orderingPage.waitForFunction(() => window.fixtureConfigSaveCount >= 3);
     assert.equal(ordering.settingsWrites.length, 2, 'The next requested save starts after the first response');
     assert.equal(await orderingPage.evaluate(() => window.getSettingsState().isSaving), true, 'Same-resource pending requests retain the saving state');
     assert.equal(ordering.settingsWrites[1].bookMatchingStrictness, 'strict', 'The root save uses the accepted matching setting');
@@ -1294,7 +1290,7 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
     assert.equal(ordering.settingsWrites[1].coverDownloadScope, 'allBooks', 'Later unrequested drafts must stay out of the root save');
     await ordering.completeConfigSave(2);
     await orderingPage.waitForFunction(() => window.settingsSaveResults.includes('root:done'));
-    await orderingPage.waitForTimeout(100);
+    await orderingPage.waitForFunction(() => window.fixtureConfigSaveCount >= 4);
     assert.equal(ordering.settingsWrites.length, 3);
     assert.equal(ordering.settingsWrites[2].defaultAudiobookRootFolderPath, '/data/audiobooks', 'The cover save uses the accepted root setting');
     assert.equal(ordering.settingsWrites[2].bookMatchingStrictness, 'strict');
@@ -1329,18 +1325,18 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
       record('next-log', window.saveGeneralSetting({ logLevel: 'trace' }));
       window.setGeneralDraft('port', 8888);
     });
-    await recoveryPage.waitForTimeout(150);
+    await recoveryPage.waitForFunction(() => window.fixtureConfigSaveCount >= 1);
     assert.equal(recovery.generalWrites.length, 1, 'Scoped and normal General saves share the same request ordering');
     await recovery.completeConfigSave(0, 500, { message: 'Save failed for this test' });
     await recoveryPage.waitForFunction(() => window.settingsSaveResults.includes('log:fail'));
-    await recoveryPage.waitForTimeout(100);
+    await recoveryPage.waitForFunction(() => window.fixtureConfigSaveCount >= 2);
     assert.equal(recovery.generalWrites.length, 2, 'A failed request must not discard the next requested save');
     assert.equal(recovery.generalWrites[1].logLevel, 'info', 'The next full PUT must not pretend the failed setting was saved');
     assert.equal(recovery.generalWrites[1].port, 9999, 'Queued normal Save captures its original requested draft');
     assert.equal(await recoveryPage.evaluate(() => window.getGeneralSettingsState().isSaving), true);
     await recovery.completeConfigSave(1, 200, { ...recovery.generalWrites[1], port: 9998 });
     await recoveryPage.waitForFunction(() => window.settingsSaveResults.includes('normal:done'));
-    await recoveryPage.waitForTimeout(100);
+    await recoveryPage.waitForFunction(() => window.fixtureConfigSaveCount >= 3);
     assert.equal(recovery.generalWrites.length, 3);
     assert.equal(recovery.generalWrites[2].port, 9998, 'The next full PUT reuses the server-normalized saved value');
     assert.equal(recovery.generalWrites[2].logLevel, 'trace', 'The last requested value of the same field wins in request order');
@@ -1592,13 +1588,13 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
       window.saveGeneralSetting({}, false);
       window.saveGeneralSetting({ logLevel: 'debug' });
     });
-    await restartPage.waitForTimeout(100);
+    await restartPage.waitForFunction(() => window.fixtureConfigSaveCount >= 1);
     assert.equal(restart.generalWrites.length, 1);
     const restartNow = restartPage.getByRole('button', { name: strings.RestartNow, exact: true });
     assert.equal(await restartNow.count(), 0, 'The restart prompt must wait for a successful port save');
     await restart.completeConfigSave(0);
     await restartNow.waitFor();
-    await restartPage.waitForTimeout(100);
+    await restartPage.waitForFunction(() => window.fixtureConfigSaveCount >= 2);
     assert.equal(restart.generalWrites.length, 2);
     assert.equal(restart.generalWrites[1].port, 9999);
     await restart.completeConfigSave(1);
@@ -1607,7 +1603,6 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
     await restartPage.evaluate(() => {
       window.saveGeneralSetting({ logLevel: 'trace' });
     });
-    await restartPage.waitForTimeout(100);
     await restart.completeConfigSave(2, 500, { message: 'Save failed for this test' });
     await restartPage.waitForFunction(() => !window.getGeneralSettingsState().isSaving);
     assert.equal(await restartNow.isVisible(), true, 'A failed unrelated save must preserve the pending restart prompt');
@@ -1616,7 +1611,6 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
     await restartPage.evaluate(() => {
       window.saveGeneralSetting({ logLevel: 'info' });
     });
-    await restartPage.waitForTimeout(100);
     await restart.completeConfigSave(3);
     await restartPage.waitForFunction(() => !window.getGeneralSettingsState().isSaving);
     assert.equal(await restartNow.count(), 0, 'An unrelated save must not reopen a dismissed restart prompt');
@@ -1624,7 +1618,6 @@ async function verifyUiGrabbag(browser, strings, cssPath) {
       window.setGeneralDraft('port', 7777);
       window.saveGeneralSetting({}, false);
     });
-    await restartPage.waitForTimeout(100);
     await restart.completeConfigSave(4);
     await restartNow.waitFor();
     assert.equal(await restartNow.isVisible(), true, 'A later successful port save must reopen the restart prompt');

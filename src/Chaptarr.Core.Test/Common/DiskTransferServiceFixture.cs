@@ -26,7 +26,16 @@ namespace Chaptarr.Core.Test.Common
         public void SetUp()
         {
             _originalConfiguration = LogManager.Configuration;
-            _tempDir = Path.Combine(Path.GetTempPath(), "chaptarr-disk-transfer-" + Guid.NewGuid().ToString("N"));
+            var tempRoot = Path.GetTempPath();
+            // Hosted Windows shards override TEMP to the work drive, which may not support 8.3 names.
+            if (TestContext.CurrentContext.Test.MethodName == nameof(transfer_preserves_child_names_through_windows_short_parent_names) &&
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) is { Length: > 0 } userProfileData)
+            {
+                tempRoot = Path.Combine(userProfileData, "Temp");
+            }
+
+            _tempDir = Path.Combine(tempRoot, "chaptarr-disk-transfer-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_tempDir);
         }
 

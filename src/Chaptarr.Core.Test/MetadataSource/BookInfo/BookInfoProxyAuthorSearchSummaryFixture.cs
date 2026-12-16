@@ -14,6 +14,7 @@ using NzbDrone.Common.Cache;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Configuration;
+using NzbDrone.Core.Http;
 using NzbDrone.Core.MetadataSource;
 using NzbDrone.Core.MetadataSource.BookInfo;
 using NzbDrone.Core.MetadataSource.Goodreads;
@@ -80,6 +81,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             }
 
             public void DownloadFile(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
+            public void DownloadFile(HttpRequest request, string fileName) => throw new System.NotImplementedException();
             public HttpResponse Execute(HttpRequest request) => Get(request);
             public HttpResponse<T> Get<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public HttpResponse Head(HttpRequest request) => throw new NotImplementedException();
@@ -120,8 +122,11 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 _authorCount = authorCount;
             }
 
+            public int Calls { get; private set; }
+
             public List<object> Search(string query)
             {
+                Calls++;
                 return Enumerable.Range(1, _authorCount)
                     .Select(index => (object)new HardcoverAuthorResult
                     {
@@ -200,9 +205,9 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         {
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var logger = LogManager.GetCurrentClassLogger();
-            return new BookInfoProxy(httpClient, null, new GoodreadsSearchClient(), null, null, null, null, null,
+            return new BookInfoProxy(httpClient, new GoodreadsSearchClient(), null, null, null, null, null,
                 configService, new MetadataRequestBuilder(configService), logger, new CacheManager(),
-                new MetadataServerHealthGate(configService, new MetadataServerHealthService(logger), logger));
+                new MetadataServerHealthGate(configService, new HttpServiceHealth(logger), logger));
         }
 
         [Test]
@@ -214,7 +219,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var proxy = new BookInfoProxy(
                 httpClient,
                 null,
-                null,
                 new HardcoverSearchClient(),
                 null,
                 null,
@@ -224,7 +228,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 new MetadataRequestBuilder(configService),
                 logger,
                 new CacheManager(),
-                new MetadataServerHealthGate(configService, new MetadataServerHealthService(logger), logger));
+                new MetadataServerHealthGate(configService, new HttpServiceHealth(logger), logger));
 
             var author = proxy.SearchForNewEntity("Provider Candidate", "hardcover").Single() as Author;
 
@@ -252,17 +256,45 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
         }
 
         [Test]
+        public void repeated_search_refreshes_the_summary_and_retries_a_missing_card_without_repeating_the_provider_search()
+        {
+            var config = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
+            var http = new SummaryHttpClient();
+            http.MissingAuthorIds.Add("hc:124");
+            var provider = new HardcoverSearchClient(2);
+            var logger = LogManager.GetCurrentClassLogger();
+            var proxy = new BookInfoProxy(http, null, provider, null, null, null, null,
+                config, new MetadataRequestBuilder(config), logger, new CacheManager(),
+                new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
+
+            var first = proxy.SearchForNewEntity("Provider Candidate", "hardcover").OfType<Author>().ToList();
+            Assert.That(first.Select(a => a.Overview), Is.EqualTo(new[] { "Golden description", "Provider description" }));
+
+            http.MissingAuthorIds.Clear();
+            http.BodyOverride = """{"description":"Updated description"}""";
+            var second = proxy.SearchForNewEntity("Provider Candidate", "hardcover").OfType<Author>().ToList();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(provider.Calls, Is.EqualTo(1));
+                Assert.That(second.Select(a => a.Overview), Is.EqualTo(new[] { "Updated description", "Updated description" }));
+                Assert.That(http.Requests.Select(r => Uri.UnescapeDataString(r.Url.FullUri)),
+                    Is.EqualTo(new[] { "hc:123", "hc:124", "hc:123", "hc:124" }
+                        .Select(id => $"https://metadata.test/api/v5/author/summary/{id}")));
+            });
+        }
+
+        [Test]
         public void summary_failure_should_not_stop_later_candidates_or_open_the_shared_circuit()
         {
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var httpClient = new SummaryHttpClient();
             httpClient.TimedOutAuthorIds.Add("hc:124");
             var logger = LogManager.GetCurrentClassLogger();
-            var healthService = new MetadataServerHealthService(logger);
+            var healthService = new HttpServiceHealth(logger);
             var healthGate = new MetadataServerHealthGate(configService, healthService, logger);
             var proxy = new BookInfoProxy(
                 httpClient,
-                null,
                 null,
                 new HardcoverSearchClient(3),
                 null,
@@ -293,14 +325,13 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
             var httpClient = new SummaryHttpClient();
             var logger = LogManager.GetCurrentClassLogger();
-            var healthService = new MetadataServerHealthService(logger);
+            var healthService = new HttpServiceHealth(logger);
             var healthGate = new MetadataServerHealthGate(configService, healthService, logger);
             healthService.ReportFailure(healthGate.SourceName, new TimeoutException("metadata server unavailable"));
             var status = healthService.GetStatus(healthGate.SourceName);
             status.RateLimitedUntil = DateTime.UtcNow.AddSeconds(-1);
             var proxy = new BookInfoProxy(
                 httpClient,
-                null,
                 null,
                 new HardcoverSearchClient(),
                 null,
@@ -421,11 +452,11 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             };
             var cacheRows = Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<NzbDrone.Core.Http.ICachedHttpResponseRepository>((method, args) => null);
             var cache = new NzbDrone.Core.Http.CachedHttpResponseService(cacheRows, http, logger);
-            var proxy = new BookInfoProxy(http, null, new NzbDrone.Core.MetadataSource.Goodreads.GoodreadsSearchProxy(cache, logger),
+            var proxy = new BookInfoProxy(http, new NzbDrone.Core.MetadataSource.Goodreads.GoodreadsSearchProxy(cache, logger),
                 new NzbDrone.Core.MetadataSource.Hardcover.HardcoverSearchClient(http, config),
                 new NzbDrone.Core.MetadataSource.Audible.AudibleCatalogProxy(cache, logger), null, null, null,
                 config, new MetadataRequestBuilder(config), logger, new CacheManager(),
-                new MetadataServerHealthGate(config, new MetadataServerHealthService(logger), logger));
+                new MetadataServerHealthGate(config, new HttpServiceHealth(logger), logger));
             var controller = new Chaptarr.Api.V1.Search.SearchController(proxy, null,
                 Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<NzbDrone.Core.MediaCover.IMapCoversToLocal>((method, args) => null),
                 Chaptarr.Core.Test.Common.InterfaceProxy.Proxy<NzbDrone.Core.MediaCover.IMediaCoverProxy>((method, args) => args[0]),

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
 using NLog;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
@@ -212,7 +213,7 @@ namespace Chaptarr.Core.Test.Books
 
             subject.Handle(new AuthorRefreshCompleteEvent(_author, includeSnapshot ? remote : null));
 
-            var received = await _refreshSeries.Received.Task.WaitAsync(System.TimeSpan.FromSeconds(5));
+            var received = await _refreshSeries.Received.Task.WaitAsync(TestDeadline.Watchdog);
             Assert.That(received, Is.SameAs(remote));
             Assert.That(_authorInfo.RequestedIds.Count, Is.EqualTo(includeSnapshot ? 0 : 1));
         }

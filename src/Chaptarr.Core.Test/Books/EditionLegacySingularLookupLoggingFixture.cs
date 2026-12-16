@@ -42,7 +42,7 @@ namespace Chaptarr.Core.Test.Books
 
             public List<Edition> FindAllByAsin(string asin) => AsinMatches;
             public List<Edition> FindAllByAsin(string asin, BookMediaType? mediaType) => AsinMatches;
-            public List<Edition> FindAllByIsbn(string isbn) => IsbnMatches;
+            public List<Edition> FindAllByIsbn(string isbn, BookMediaType? mediaType = null) => IsbnMatches;
             public List<Edition> FindAllByHardcoverEditionId(string hardcoverEditionId) => HardcoverMatches;
             public List<Edition> FindAllByHardcoverEditionId(IEnumerable<string> ids) => HardcoverMatches;
             public Dictionary<string, List<Edition>> FindAllByProviderIds(string provider, IEnumerable<string> ids) =>
@@ -75,7 +75,7 @@ namespace Chaptarr.Core.Test.Books
             public Edition Single() => throw new NotImplementedException();
             public Edition SingleOrDefault() => throw new NotImplementedException();
             public PagingSpec<Edition> GetPaged(PagingSpec<Edition> pagingSpec) => throw new NotImplementedException();
-            public List<Edition> GetAllMonitoredEditions() => throw new NotImplementedException();
+            public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds) => throw new NotImplementedException();
             public Edition FindByForeignEditionId(string foreignEditionId) => throw new NotImplementedException();
             public List<Edition> FindAllByForeignEditionId(string foreignEditionId) => new();
             public List<Edition> FindAllByForeignEditionId(IEnumerable<string> ids) => new();

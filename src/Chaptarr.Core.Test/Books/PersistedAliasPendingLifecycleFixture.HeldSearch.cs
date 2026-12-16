@@ -36,6 +36,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Author.EbookMonitored = media == BookMediaType.Ebook;
                 h.Author.AddOptions = new AddAuthorOptions { SearchForMissingBooks = true };
                 h.Authors.Update(h.Author);
+                h.AuthorService.SetAddOptions(h.Author);
                 var ready = h.AddBook(media, "hc:7000", "hc:edition:7000");
                 ready.ReleaseDate = DateTime.UtcNow.AddDays(-1);
                 h.Books.Update(ready);
@@ -84,7 +85,6 @@ namespace Chaptarr.Core.Test.Books
                     Assert.That(h.Commands.OfType<MissingBookSearchCommand>().Single().AuthorId, Is.EqualTo(h.Author.Id));
                     Assert.That(h.Commands.OfType<BookSearchCommand>(), Is.Empty);
                     Assert.That(h.Authors.Get(h.Author.Id).AddOptions, Is.Null);
-                    Assert.That(h.Author.AddOptions, Is.Null);
                 });
 
                 var late = h.AddBook(media, "hc:7001", "hc:edition:7001");
@@ -119,6 +119,7 @@ namespace Chaptarr.Core.Test.Books
                 h.Author.EbookMonitored = media != BookMediaType.Ebook || native;
                 h.Author.AddOptions = new AddAuthorOptions { SearchForMissingBooks = true };
                 h.Authors.Update(h.Author);
+                h.AuthorService.SetAddOptions(h.Author);
                 var requested = h.AddBook(media, "hc:7000", "hc:edition:7000");
                 var request = h.Request(new List<string> { "hc:7000" });
                 if (media == BookMediaType.Ebook)
@@ -175,6 +176,7 @@ namespace Chaptarr.Core.Test.Books
                     h.Author.EbookMonitored = media == BookMediaType.Ebook;
                     h.Author.AddOptions = new AddAuthorOptions { SearchForMissingBooks = true };
                     h.Authors.Update(h.Author);
+                    h.AuthorService.SetAddOptions(h.Author);
                     var ids = Enumerable.Range(0, count).Select(index => "hc:" + (7000 + index)).ToList();
                     foreach (var id in ids)
                     {
@@ -223,8 +225,10 @@ namespace Chaptarr.Core.Test.Books
             var authors = new AuthorService(h.Authors, h.EventAggregator, null, null, h.Queue, new CacheManager(), h.Books, null,
                 logger, null, null, new Lazy<IBookService>(() => h.BookService), mainDatabase: h.Database, h.Aliases);
             new AuthorScannedHandler(new BookMonitoredService(authors, h.BookService, logger), authors, h.Queue,
-                new BookAddedService(new CacheManager(), h.Queue, h.BookService, logger), h.EventAggregator, logger, h.BookService)
-                .Handle(new AuthorScannedEvent(h.Author));
+                new BookAddedService(new CacheManager(), h.Queue, h.BookService, logger), h.EventAggregator, logger, h.BookService, h.Pending)
+                .Handle(new AuthorScannedEvent(h.Authors.Get(h.Author.Id)));
+            // The fake library normally returns the same author object for every import.
+            h.Author.AddOptions = h.Authors.Get(h.Author.Id).AddOptions;
         }
     }
 }

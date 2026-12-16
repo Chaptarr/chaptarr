@@ -131,8 +131,9 @@ namespace Chaptarr.Core.Test.Backup
         public void sqlite_archive_should_restore_every_discovered_table_column_row_and_xml_value(string databaseName, bool exceedsUploadLimit)
         {
             var source = new AppFolders(Path.Combine(_root, "source"));
-            var connectionString = ConnectionString(Path.Combine(source.AppDataFolder, databaseName));
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            var sourcePath = Path.Combine(source.AppDataFolder, databaseName);
+            var connectionString = ConnectionString(sourcePath);
+            DualDatabaseFixture.CreateSqliteCloneAt(sourcePath);
             using (var connection = Open(connectionString))
             {
                 // An unregistered table ensures coverage is driven by the database, not a model/table allowlist.
@@ -239,7 +240,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var source = new AppFolders(Path.Combine(_root, "source"));
             var target = new AppFolders(Path.Combine(_root, "target"));
-            new MigrationController(_logger, null).Migrate(ConnectionString(source.GetDatabase()), new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(source.GetDatabase());
             SeedConfig(source);
             SeedAuxiliary(source);
             SeedAuxiliary(target);
@@ -393,7 +394,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var folders = new AppFolders(Path.Combine(_root, "source"));
             var connectionString = ConnectionString(folders.GetDatabase());
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(folders.GetDatabase());
             var xml = SeedConfig(folders);
             var database = new MainDatabase(new Database("space-check", () => Open(connectionString)));
             var stages = 0;
@@ -427,7 +428,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var folders = new AppFolders(Path.Combine(_root, "source"));
             var connectionString = ConnectionString(folders.GetDatabase());
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(folders.GetDatabase());
             SeedConfig(folders);
             var database = new MainDatabase(new Database("space-check", () => Open(connectionString)));
             var service = CreateService(database, folders, includeExtras: false);
@@ -551,7 +552,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var folders = new AppFolders(Path.Combine(_root, "failed-backup"));
             var connectionString = ConnectionString(folders.GetDatabase());
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(folders.GetDatabase());
             SeedConfig(folders);
             SeedStaging(folders);
             var archive = InterfaceProxy.Proxy<IArchiveService>((method, args) =>
@@ -889,7 +890,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var source = new AppFolders(Path.Combine(_root, "source"));
             var connectionString = ConnectionString(source.GetDatabase());
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(source.GetDatabase());
             SeedConfig(source);
             SeedStaging(source);
             var service = CreateService(new MainDatabase(new Database("archive", () => Open(connectionString))), source);
@@ -913,7 +914,7 @@ namespace Chaptarr.Core.Test.Backup
         {
             var source = new AppFolders(Path.Combine(_root, "source"));
             var connectionString = ConnectionString(source.GetDatabase());
-            new MigrationController(_logger, null).Migrate(connectionString, new MigrationContext(MigrationType.Main), DatabaseType.SQLite);
+            DualDatabaseFixture.CreateSqliteCloneAt(source.GetDatabase());
             SeedConfig(source);
             SeedStaging(source);
             var database = new MainDatabase(new Database("archive", () => Open(connectionString)));

@@ -27,13 +27,33 @@ const bitrateOptions = [
 ];
 
 const audioChannelOptions = [
-  { key: 'source', value: 'Keep source channels' },
-  { key: 'mono', value: 'Convert to mono' }
+  {
+    key: 'source',
+    get value() {
+      return translate('ConversionKeepSourceChannels');
+    }
+  },
+  {
+    key: 'mono',
+    get value() {
+      return translate('ConversionToMono');
+    }
+  }
 ];
 
 const tagModeOptions = [
-  { key: 'preserve', value: 'Preserve source tags' },
-  { key: 'clean', value: 'Clean matched tags' }
+  {
+    key: 'preserve',
+    get value() {
+      return translate('ConversionPreserveSourceTags');
+    }
+  },
+  {
+    key: 'clean',
+    get value() {
+      return translate('ConversionCleanMatchedTags');
+    }
+  }
 ];
 
 class ConversionSettings extends Component {
@@ -164,6 +184,19 @@ class ConversionSettings extends Component {
                       {...settings.audiobookConversionTagMode}
                     />
                   </FormGroup>
+
+                  {settings.audiobookConversionTagMode.value === 'clean' && (
+                    <FormGroup size={sizes.MEDIUM}>
+                      <FormLabel>{translate('AudiobookConversionPreserveTagsOnDurationMismatch')}</FormLabel>
+                      <FormInputGroup
+                        type={inputTypes.CHECK}
+                        name="audiobookConversionPreserveTagsOnDurationMismatch"
+                        helpText={translate('AudiobookConversionPreserveTagsOnDurationMismatchHelp')}
+                        onChange={onInputChange}
+                        {...settings.audiobookConversionPreserveTagsOnDurationMismatch}
+                      />
+                    </FormGroup>
+                  )}
 
                   <FormGroup
                     advancedSettings={advancedSettings}

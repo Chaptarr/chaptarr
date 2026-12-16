@@ -10,12 +10,23 @@ namespace NzbDrone.Core.Books
         public bool SearchForMissingBooks { get; set; }
         [System.ComponentModel.ReadOnly(true)]
         public bool AwaitingMetadata { get; set; }
+        internal AddAuthorOptions ShallowClone() => (AddAuthorOptions)MemberwiseClone();
+
         public AddAuthorOptions WithoutRetryState()
         {
-            var copy = (AddAuthorOptions)MemberwiseClone();
+            var copy = ShallowClone();
             copy.InitialFormatSyncFailureCount = 0;
             copy.InitialFormatSyncNotBefore = null;
             return copy;
+        }
+
+        public void ResetRetryForNewScanScope(string previousMediaType, bool needsNewMediaFolder)
+        {
+            if (!needsNewMediaFolder && (previousMediaType == "all" || previousMediaType == GetInitialScanMediaType()))
+                return;
+
+            InitialFormatSyncFailureCount = 0;
+            InitialFormatSyncNotBefore = null;
         }
 
         [System.ComponentModel.ReadOnly(true)]
@@ -49,7 +60,7 @@ namespace NzbDrone.Core.Books
         {
             var audiobook = AudiobookSetupPending || AudiobookMonitor.HasValue || AudiobookSetupSearchForMissingBooks;
             var ebook = EbookSetupPending || EbookMonitor.HasValue || EbookSetupSearchForMissingBooks;
-            if (IndependentSearchForMissingBooks || audiobook && ebook) return "all";
+            if (IndependentSearchForMissingBooks || HasLegacyIndependentSearch() || audiobook && ebook) return "all";
             if (audiobook) return "audiobook";
             if (ebook) return "ebook";
             return MediaType?.ToString().ToLowerInvariant() ?? "all";
@@ -76,9 +87,35 @@ namespace NzbDrone.Core.Books
             UpdateInitialSearch();
         }
 
+        internal bool RemoveCancelledSetup(bool audiobook, bool ebook)
+        {
+            CancelInitialSearch(audiobook, ebook);
+            if (audiobook)
+            {
+                AudiobookMonitor = null;
+                AudiobookSetupPending = false;
+                AudiobookAwaitingMetadata = false;
+                AudiobookSetupPendingImportId = null;
+            }
+
+            if (ebook)
+            {
+                EbookMonitor = null;
+                EbookSetupPending = false;
+                EbookAwaitingMetadata = false;
+                EbookSetupPendingImportId = null;
+            }
+
+            AwaitingMetadata = AudiobookAwaitingMetadata || EbookAwaitingMetadata;
+            return AudiobookSetupPending || EbookSetupPending || AudiobookMonitor.HasValue || EbookMonitor.HasValue || SearchForMissingBooks;
+        }
+
+        private bool HasLegacyIndependentSearch() =>
+            SearchForMissingBooks && !AudiobookSetupSearchForMissingBooks && !EbookSetupSearchForMissingBooks;
+
         private void PreserveLegacySearch()
         {
-            if (SearchForMissingBooks && !AudiobookSetupSearchForMissingBooks && !EbookSetupSearchForMissingBooks)
+            if (HasLegacyIndependentSearch())
                 IndependentSearchForMissingBooks = true;
         }
 

@@ -11,6 +11,7 @@ using NLog;
 using NzbDrone.Common;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Books.Services;
 using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.MediaFiles;
@@ -201,11 +202,19 @@ namespace Chaptarr.Api.V1.ManualImport
 
         private List<ManualImportResource> UpdateImportItems(List<ManualImportUpdateResource> resources)
         {
+            var authorIds = resources.Where(resource => resource.AuthorId.HasValue).Select(resource => resource.AuthorId.Value).Distinct().ToList();
+            var authorsById = authorIds.Count > 0 ? _authorService.GetExistingAuthors(authorIds).ToDictionary(author => author.Id) : null;
+            var booksById = new Dictionary<int, Book>();
             var items = new List<ManualImportItem>();
             foreach (var resource in resources)
             {
-                var author = resource.AuthorId.HasValue ? _authorService.GetAuthor(resource.AuthorId.Value) : null;
-                var book = resource.BookId.HasValue ? _bookService.GetBook(resource.BookId.Value) : null;
+                NzbDrone.Core.Books.Author author = null;
+                if (resource.AuthorId is int authorId && !authorsById.TryGetValue(authorId, out author))
+                    throw new ModelNotFoundException(typeof(NzbDrone.Core.Books.Author), authorId);
+
+                Book book = null;
+                if (resource.BookId is int bookId && !booksById.TryGetValue(bookId, out book))
+                    booksById.Add(bookId, book = _bookService.GetBook(bookId));
                 var edition = ResolveLocalEdition(resource.EditionId, book);
 
                 items.Add(new ManualImportItem

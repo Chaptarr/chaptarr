@@ -4,11 +4,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Abstractions;
+using System.Linq;
 using Newtonsoft.Json;
 using NLog;
 using NzbDrone.Common;
+using NzbDrone.Common.Instrumentation.Extensions;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Localization;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.MediaFiles.TagExtraction;
 using NzbDrone.Core.Messaging.Commands;
@@ -20,11 +23,12 @@ namespace NzbDrone.Core.MediaFiles
     {
         Dictionary<string, List<string>> ReadAllTags(IFileInfo file);
         (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file);
+        (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file);
         string ReadAllTagsAsJson(IFileInfo file);
-        void WriteTags(BookFile trackfile, bool newDownload, bool force = false);
+        void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null);
         void SyncTags(List<Edition> books);
-        List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId);
-        List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId);
+        List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, BookMediaType? mediaType = null);
+        List<RetagBookFilePreview> GetRetagPreviewsByBook(int authorId, BookMediaType? mediaType = null);
     }
 
     public class MetadataTagService : IMetadataTagService,
@@ -39,10 +43,18 @@ namespace NzbDrone.Core.MediaFiles
         private readonly ConcurrentDictionary<string, TagCacheEntry> _tagCache = new ConcurrentDictionary<string, TagCacheEntry>(PathEqualityComparer.Instance);
         private readonly IFileTagCacheRepository _fileTagCache;
         private readonly Logger _logger;
+        private readonly ILocalizationService _localizationService;
+        private readonly ICommandResultReporter _commandResultReporter;
+        private readonly IMediaFileService _mediaFileService;
+        private readonly IAuthorService _authorService;
 
         public MetadataTagService(IAudioTagService audioTagService,
             IEBookTagService eBookTagService,
             Logger logger,
+            ILocalizationService localizationService,
+            ICommandResultReporter commandResultReporter,
+            IMediaFileService mediaFileService,
+            IAuthorService authorService,
             IFileTagCacheRepository fileTagCache = null)
         {
             _audioTagService = audioTagService;
@@ -50,6 +62,10 @@ namespace NzbDrone.Core.MediaFiles
             _fileTagCache = fileTagCache;
 
             _logger = logger;
+            _localizationService = localizationService;
+            _commandResultReporter = commandResultReporter ?? throw new ArgumentNullException(nameof(commandResultReporter));
+            _mediaFileService = mediaFileService;
+            _authorService = authorService;
         }
 
         // Removed ReadTags (ParsedTrackInfo) path; use ReadAllTags for field-agnostic tags
@@ -80,7 +96,7 @@ namespace NzbDrone.Core.MediaFiles
                 result = _eBookTagService.ReadAllTags(file);
             }
 
-            CleanupTags(result);
+            TagExclusionPolicy.Clean(result);
             if (!isAudio)
             {
                 CacheTagsAndDuration(file, result, null, TagExtractionResult.Classify(result));
@@ -105,6 +121,11 @@ namespace NzbDrone.Core.MediaFiles
                 return (persistedTags, persistedDurationSeconds);
             }
 
+            return ReadFreshTagsAndDuration(file);
+        }
+
+        public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file)
+        {
             var stopwatch = Stopwatch.StartNew();
 
             Dictionary<string, List<string>> tags;
@@ -119,7 +140,7 @@ namespace NzbDrone.Core.MediaFiles
                 tags = _eBookTagService.ReadAllTags(file);
             }
 
-            CleanupTags(tags);
+            TagExclusionPolicy.Clean(tags);
 
             stopwatch.Stop();
             _logger.Debug("[PERFORMANCE] ReadAllTagsAndDuration for '{0}' took {1}ms, tags={2}, duration={3}",
@@ -143,42 +164,6 @@ namespace NzbDrone.Core.MediaFiles
 
             // Convert to JSON with compact formatting
             return JsonConvert.SerializeObject(tags, Formatting.None);
-        }
-
-        private void CleanupTags(Dictionary<string, List<string>> tags)
-        {
-            // Global cleanup: drop synthetic extraction noise keys upfront for all media types.
-            // Keep this aligned with the canonical policy helper so raw extraction stays stable.
-            try
-            {
-                if (tags == null || tags.Count == 0)
-                {
-                    return;
-                }
-
-                var toRemove = new List<string>();
-                foreach (var k in tags.Keys)
-                {
-                    if (string.IsNullOrWhiteSpace(k))
-                    {
-                        continue;
-                    }
-
-                    if (TagExclusionPolicy.IsExtractionNoiseKey(k))
-                    {
-                        toRemove.Add(k);
-                    }
-                }
-
-                foreach (var k in toRemove)
-                {
-                    tags.Remove(k);
-                }
-            }
-            catch (System.Exception ex)
-            {
-                _logger.Trace(ex, "[TAG-EXTRACT] Failed to remove encode keys (global) from tags");
-            }
         }
 
         private bool TryGetCachedTags(IFileInfo file, out Dictionary<string, List<string>> cachedTags)
@@ -242,7 +227,7 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             tags = DeserializeTags(tagsJson);
-            CleanupTags(tags);
+            TagExclusionPolicy.Clean(tags);
 
             if (!TagExtractionResult.TryParseStorageValue(extractionStatus, out disposition))
             {
@@ -255,6 +240,15 @@ namespace NzbDrone.Core.MediaFiles
                     durationSeconds = null;
                     return false;
                 }
+            }
+
+            // Classify only after resolving legacy cache hits. A known placeholder-only
+            // read succeeded, unlike an ambiguous empty row from an old reader.
+            var cleaned = TagExclusionPolicy.WithoutLegacyId3Placeholders(tags);
+            if (!ReferenceEquals(tags, cleaned))
+            {
+                tags = cleaned;
+                disposition = TagExtractionResult.Classify(tags);
             }
 
             return true;
@@ -410,12 +404,12 @@ namespace NzbDrone.Core.MediaFiles
             public long FileSize { get; }
         }
 
-        public void WriteTags(BookFile bookFile, bool newDownload, bool force = false)
+        public void WriteTags(BookFile bookFile, bool newDownload, bool force = false, TagBatch batch = null)
         {
             var extension = Path.GetExtension(bookFile.Path);
             if (MediaFileExtensions.CanWriteAudioTags(extension))
             {
-                _audioTagService.WriteTags(bookFile, newDownload, force);
+                _audioTagService.WriteTags(bookFile, newDownload, force, batch);
             }
             else if (bookFile.CalibreId > 0)
             {
@@ -429,32 +423,181 @@ namespace NzbDrone.Core.MediaFiles
             _eBookTagService.SyncTags(editions);
         }
 
-        public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId)
+        public List<RetagBookFilePreview> GetRetagPreviewsByAuthor(int authorId, BookMediaType? mediaType = null)
         {
-            var previews = _audioTagService.GetRetagPreviewsByAuthor(authorId);
-            previews.AddRange(_eBookTagService.GetRetagPreviewsByAuthor(authorId));
+            var previews = mediaType != BookMediaType.Ebook
+                ? _audioTagService.GetRetagPreviewsByAuthor(authorId)
+                : new List<RetagBookFilePreview>();
+            if (mediaType != BookMediaType.Audiobook)
+            {
+                previews.AddRange(_eBookTagService.GetRetagPreviewsByAuthor(authorId));
+            }
 
-            return previews;
+            return previews.OrderBy(preview => preview.Title).ThenBy(preview => preview.Path).ToList();
         }
 
-        public List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId)
+        public List<RetagBookFilePreview> GetRetagPreviewsByBook(int bookId, BookMediaType? mediaType = null)
         {
-            var previews = _audioTagService.GetRetagPreviewsByBook(bookId);
-            previews.AddRange(_eBookTagService.GetRetagPreviewsByBook(bookId));
+            var previews = mediaType != BookMediaType.Ebook
+                ? _audioTagService.GetRetagPreviewsByBook(bookId)
+                : new List<RetagBookFilePreview>();
+            if (mediaType != BookMediaType.Audiobook)
+            {
+                previews.AddRange(_eBookTagService.GetRetagPreviewsByBook(bookId));
+            }
 
-            return previews;
+            return previews.OrderBy(preview => preview.Title).ThenBy(preview => preview.Path).ToList();
         }
 
         public void Execute(RetagFilesCommand message)
         {
-            _eBookTagService.RetagFiles(message);
-            _audioTagService.RetagFiles(message);
+            var ids = (message.Files ?? new List<int>()).Distinct().ToList();
+            var files = _mediaFileService.GetExisting(ids);
+            var selection = new TagBatch();
+            selection.MissingFiles.UnionWith(ids.Except(files.Select(file => file.Id)));
+            var ebook = RunRetag(batch => _eBookTagService.RetagFiles(message, files, batch), true);
+            var audio = RunRetag(batch => _audioTagService.RetagFiles(message, files, batch), false);
+            ReportRetagResults(message, ebook, audio, selection);
         }
 
         public void Execute(RetagAuthorCommand message)
         {
-            _eBookTagService.RetagAuthor(message);
-            _audioTagService.RetagAuthor(message);
+            var mediaType = BookMediaTypeParser.ParseOptional(message.MediaType);
+            var ids = (message.AuthorIds ?? new List<int>()).Distinct().ToList();
+            var authors = _authorService.GetExistingAuthors(ids);
+            var selection = new TagBatch();
+            selection.MissingAuthors.UnionWith(ids.Except(authors.Select(author => author.Id)));
+            var ebook = mediaType == BookMediaType.Audiobook ? null
+                : RunRetag(batch => _eBookTagService.RetagAuthor(message, authors, batch), true);
+            var audio = mediaType == BookMediaType.Ebook ? null
+                : RunRetag(batch => _audioTagService.RetagAuthor(message, authors, batch), false);
+            ReportRetagResults(message, ebook, audio, selection);
+        }
+
+        private void ReportRetagResults(RetagCommand command, TagBatch ebook, TagBatch audio, TagBatch selection)
+        {
+            var results = new[] { ebook, audio, selection }.Where(batch => batch != null).ToList();
+            var messages = new List<string>();
+            if (ebook != null)
+            {
+                AddSummary(messages, "RetagEbookPass", ebook);
+            }
+            if (audio != null)
+            {
+                AddSummary(messages, "RetagAudioPass", audio);
+            }
+            AddCountMessage(messages, "RetagMissingFiles", selection.MissingFiles.Count);
+            AddCountMessage(messages, "RetagMissingAuthors", selection.MissingAuthors.Count);
+            AddCountMessage(messages, "RetagUnlinkedFiles", results.SelectMany(batch => batch.UnlinkedFiles).Distinct().Count());
+            AddCountMessage(messages, "RetagEbookRequiresCalibre", ebook?.NotInCalibre ?? 0);
+            AddCountMessage(messages, "RetagUnsupportedFiles", audio?.Unsupported ?? 0);
+            AddCountMessage(messages, "RetagRootNotLinkedToCalibre", ebook?.RootNotLinkedToCalibre ?? 0);
+            AddCountMessage(messages, "RetagMissingRootFolder", ebook?.MissingRootFolder ?? 0);
+            if (ebook != null)
+            {
+                foreach (var (root, count) in ebook.InvalidCalibreSettings)
+                {
+                    messages.Add(_localizationService.GetLocalizedString("RetagInvalidCalibreSettings", new Dictionary<string, object> { ["rootFolderPath"] = root, ["count"] = count }));
+                }
+
+                foreach (var (library, count) in ebook.MissingCalibreBooks)
+                {
+                    messages.Add(_localizationService.GetLocalizedString("RetagMissingCalibreBook", new Dictionary<string, object> { ["library"] = LibraryLabel(library), ["count"] = count }));
+                }
+            }
+            AddCountMessage(messages, "RetagSkippedSymlinkWrites", results.SelectMany(batch => batch.SkippedSymlinkPaths).Distinct(PathEqualityComparer.Instance).Count());
+            var now = DateTime.UtcNow;
+            foreach (var batch in results)
+            {
+                if (batch.Stopped)
+                {
+                    messages.Add(_localizationService.GetLocalizedString(batch.CurrentAuthor == null ? "RetagFilePassStopped" : "RetagAuthorPassStopped", new Dictionary<string, object>
+                    {
+                        ["pass"] = _localizationService.GetLocalizedString(batch == ebook ? "RetagEbookPass" : "RetagAudioPass"),
+                        ["author"] = batch.CurrentAuthor,
+                    }));
+                    AddCountMessage(messages, "RetagLaterAuthorsNotAttempted", batch.UnattemptedAuthors);
+                }
+
+                foreach (var library in batch.UnavailableLibraries)
+                {
+                    messages.Add(_localizationService.GetLocalizedString(library.Value.RetryAfter <= now ? "RetagCalibreRetryNow" : "RetagCalibreBackoff", new Dictionary<string, object>
+                    {
+                        ["library"] = LibraryLabel(library.Key), ["count"] = library.Value.Count,
+                        ["retryAfter"] = library.Value.RetryAfter.ToString("u")
+                    }));
+                    if (library.Value.TriggerFile != null)
+                    {
+                        messages.Add(_localizationService.GetLocalizedString("RetagBackoffTrigger", new Dictionary<string, object> { ["file"] = library.Value.TriggerFile }));
+                    }
+                }
+            }
+
+            if (results.Any(batch => batch.UnavailableLibraries.Values.Any(library => library.RetryAfter > now)))
+            {
+                messages.Add(_localizationService.GetLocalizedString("RetagRunAgain"));
+            }
+            command.ResultMessage = messages.Count > 0 ? string.Join(" ", messages) : _localizationService.GetLocalizedString("SuccessMyWorkIsDoneNoFilesToRetag");
+            if (results.Any(batch => batch.Unsuccessful))
+            {
+                _commandResultReporter.Report(CommandResult.Unsuccessful);
+                _logger.ProgressWarn(command.ResultMessage);
+            }
+            else
+            {
+                _logger.ProgressInfo(command.ResultMessage);
+            }
+        }
+
+        private TagBatch RunRetag(Func<TagBatch, TagBatch> retag, bool ebook)
+        {
+            var batch = new TagBatch();
+            try
+            {
+                return retag(batch);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Unable to complete {0} Retag pass; continuing other selected media", ebook ? "ebook" : "audio");
+                batch.Stopped = true;
+                return batch;
+            }
+            finally
+            {
+                batch.Timer.Stop();
+            }
+        }
+
+        private void AddSummary(List<string> messages, string pass, TagBatch batch)
+        {
+            var parts = new List<string>();
+            AddCountMessage(parts, "RetagWrittenCount", batch.Written);
+            AddCountMessage(parts, "RetagFailedCount", batch.Failed);
+            AddCountMessage(parts, "RetagUnconfirmedCount", batch.Unconfirmed);
+            AddCountMessage(parts, "RetagAudioIncompleteCount", batch.AudioIncomplete);
+            AddCountMessage(parts, "RetagCalibreIncompleteCount", batch.CalibreIncomplete);
+            AddCountMessage(parts, "RetagCalibreDetailsIncompleteCount", batch.CalibreDetailsIncomplete);
+            AddCountMessage(parts, "RetagSkippedCount", batch.Skipped);
+            AddCountMessage(parts, "RetagRestoredTotalsCount", batch.RestoredTotals);
+            if (parts.Count > 0)
+            {
+                messages.Add(_localizationService.GetLocalizedString("RetagPassSummary", new Dictionary<string, object>
+                {
+                    ["pass"] = _localizationService.GetLocalizedString(pass),
+                    ["outcomes"] = string.Join(_localizationService.GetLocalizedString("RetagOutcomeSeparator"), parts),
+                    ["elapsed"] = batch.Timer.ElapsedMilliseconds
+                }));
+            }
+        }
+
+        private string LibraryLabel(string library) => _localizationService.GetLocalizedString("RetagCalibreLibrary", new Dictionary<string, object> { ["library"] = library });
+
+        private void AddCountMessage(List<string> messages, string key, int count)
+        {
+            if (count > 0)
+            {
+                messages.Add(_localizationService.GetLocalizedString(key, new Dictionary<string, object> { ["count"] = count }));
+            }
         }
     }
 }

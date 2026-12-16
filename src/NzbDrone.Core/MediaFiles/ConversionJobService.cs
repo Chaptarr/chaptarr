@@ -732,7 +732,7 @@ namespace NzbDrone.Core.MediaFiles
             }
         }
 
-        private void RetryDiscardCleanup()
+        internal void RetryDiscardCleanup()
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var jobs = _repository.PendingCleanup();
@@ -816,7 +816,7 @@ namespace NzbDrone.Core.MediaFiles
             }
         }
 
-        private void Reconcile()
+        internal void Reconcile()
         {
             var cutoff = DateTime.UtcNow - CompletedRetention;
             RunSchedulerStep("startup cleanup attention", ReviewCleanupAttention);
@@ -830,6 +830,7 @@ namespace NzbDrone.Core.MediaFiles
             {
                 try
                 {
+                    if (IsRunning(job.DownloadId)) continue;
                     if (!CleanupMayRetry(job)) continue;
                     var request = DeserializeRequest(job);
                     if (request?.DiscardRequested == true)
@@ -883,7 +884,7 @@ namespace NzbDrone.Core.MediaFiles
             _repository.DeleteExpiredCancelled(expiredCancelled, cutoff);
         }
 
-        private static bool IsAbsentConversionPath(string path)
+        internal static bool IsAbsentConversionPath(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
             try { File.GetAttributes(path); return false; }
@@ -1013,41 +1014,48 @@ namespace NzbDrone.Core.MediaFiles
             if (reusable || unverified) QueueImportSweep();
         }
 
-        // Recovery requires no owner; an interrupted worker supplies its own identity.
-        // Compare state and the complete request snapshot, not clock precision; hold the gate through the write.
-        private bool TryRecover(ConversionJob expected, Action<ConversionJob> write, ActiveConversion owner = null, Action whenOwned = null)
+        private bool TryRecover(ConversionJob expected, Action<ConversionJob> write, ActiveConversion owner = null)
         {
-            if (expected == null) return false;
             lock (_sync)
             {
-                _activeConversions.TryGetValue(expected.DownloadId, out var active);
-                if (!ReferenceEquals(active, owner))
-                {
-                    whenOwned?.Invoke();
-                    _logger.Debug("Skipping recovery for conversion job {0}, downloadId={1}: worker ownership differs", expected.Id, expected.DownloadId);
-                    return false;
-                }
-                var current = Get(expected.DownloadId);
-                if (current == null)
-                {
-                    _logger.Warn("Skipping recovery for conversion job {0}, downloadId={1}: the job no longer exists", expected.Id, expected.DownloadId);
-                    return false;
-                }
-                if (!IsSameAttempt(current, expected) || current.Status != expected.Status || current.RequestJson != expected.RequestJson)
-                {
-                    _logger.Warn("Skipping recovery for conversion job {0}, downloadId={1}: the job changed after recovery read it; preserving the newer state", expected.Id, expected.DownloadId);
-                    return false;
-                }
+                var current = GetRecoverableJob(expected, owner, out _);
+                if (current == null) return false;
                 write(current);
                 return true;
             }
+        }
+
+        // Callers hold _sync through their write. Recovery without an owner must leave active workers alone.
+        private ConversionJob GetRecoverableJob(ConversionJob expected, ActiveConversion owner, out bool ownershipChanged)
+        {
+            ownershipChanged = false;
+            if (expected == null) return null;
+            _activeConversions.TryGetValue(expected.DownloadId, out var active);
+            ownershipChanged = !ReferenceEquals(active, owner);
+            if (ownershipChanged)
+            {
+                _logger.Debug("Skipping recovery for conversion job {0}, downloadId={1}: worker ownership differs", expected.Id, expected.DownloadId);
+                return null;
+            }
+            var current = Get(expected.DownloadId);
+            if (current == null)
+            {
+                _logger.Warn("Skipping recovery for conversion job {0}, downloadId={1}: the job no longer exists", expected.Id, expected.DownloadId);
+                return null;
+            }
+            if (!IsSameAttempt(current, expected) || current.Status != expected.Status || current.RequestJson != expected.RequestJson)
+            {
+                _logger.Warn("Skipping recovery for conversion job {0}, downloadId={1}: the job changed after recovery read it; preserving the newer state", expected.Id, expected.DownloadId);
+                return null;
+            }
+            return current;
         }
 
         private static bool IsSameAttempt(ConversionJob current, ConversionJob expected) =>
             current?.Id == expected.Id && current.AttemptCount == expected.AttemptCount &&
             current.WorkFolder.PathEquals(expected.WorkFolder) && current.OutputPath.PathEquals(expected.OutputPath);
 
-        private void DispatchQueuedJobs()
+        internal void DispatchQueuedJobs()
         {
             lock (_sync)
             {
@@ -1567,31 +1575,37 @@ namespace NzbDrone.Core.MediaFiles
             return false;
         }
 
-        private bool SettleCommittedImport(ConversionJob job)
+        internal bool SettleCommittedImport(ConversionJob job)
         {
-            ConversionLifecycleCandidate expected = null;
-            ConversionJobRequest removal = null;
-            if (!TryRecover(job, current =>
+            ConversionLifecycleCandidate expected;
+            ConversionJobRequest removal;
+            lock (_sync)
             {
+                var current = GetRecoverableJob(job, null, out var ownershipChanged);
+                if (current == null)
+                {
+                    if (ownershipChanged)
+                        _logger.Info("Import is committed for conversion job {0}, download {1}; workspace cleanup waits for the active worker to finish", job.Id, job.DownloadId);
+                    return false;
+                }
                 current.Status = ConversionJobStatus.Completed;
                 current.Progress = 100m;
                 current.Message = "Converted M4B import recovered";
                 current.Error = null;
                 current.CompletedAt = current.UpdatedAt = DateTime.UtcNow;
-                var request = DeserializeRequest(current);
-                if (!request.DiscardRequested)
+                removal = DeserializeRequest(current);
+                if (!removal.DiscardRequested)
                 {
-                    request.DiscardRequested = true;
-                    request.DiscardCurrentAttemptOnly = true;
-                    request.DiscardReason = "imported";
+                    removal.DiscardRequested = true;
+                    removal.DiscardCurrentAttemptOnly = true;
+                    removal.DiscardReason = "imported";
                 }
-                removal = request;
-                current.RequestJson = JsonSerializer.Serialize(request);
+                current.RequestJson = JsonSerializer.Serialize(removal);
                 _repository.Update(current);
                 // PostgreSQL stores timestamps at microsecond precision. Capture the
                 // persisted version, just as lifecycle-page readers do.
                 expected = ExpectedAttempt(_repository.Get(current.Id));
-            }, whenOwned: () => _logger.Info("Import is committed for conversion job {0}, download {1}; workspace cleanup waits for the active worker to finish", job.Id, job.DownloadId))) return false;
+            }
             // The committed BookFile/source proof above, not a policy refusal, prevents
             // another encode. A cleanup refusal cannot put this job back in the queue.
             _trackingService?.Complete(job.DownloadId);
@@ -1608,7 +1622,7 @@ namespace NzbDrone.Core.MediaFiles
             return true;
         }
 
-        private ConversionJobRequest DeserializeRequest(ConversionJob job)
+        internal ConversionJobRequest DeserializeRequest(ConversionJob job)
         {
             if (job == null) return null;
             try
@@ -1750,7 +1764,7 @@ namespace NzbDrone.Core.MediaFiles
 
         private bool CleanupMayRetry(ConversionJob job) => !(DeserializeRequest(job)?.CleanupNotBefore > DateTime.UtcNow);
 
-        private void RecordCleanupFailure(string downloadId, Exception error)
+        internal void RecordCleanupFailure(string downloadId, Exception error)
         {
             try
             {

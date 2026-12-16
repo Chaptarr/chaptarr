@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using NLog;
 using NUnit.Framework;
+using NzbDrone.Core.MediaFiles;
+using static Chaptarr.Core.Test.Common.InterfaceProxy;
 using NzbDrone.Core.MediaFiles.TagExtraction;
 
 namespace Chaptarr.Core.Test.MediaFiles
@@ -107,6 +109,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(result.Disposition, Is.EqualTo(TagExtractionDisposition.Evidence));
             Assert.That(result.Extractor, Is.EqualTo("FFprobe"));
             Assert.That(result.Tags["title"], Is.EquivalentTo(new[] { "Dune Messiah" }));
+            Assert.That(result.Tags["ID3v2:COMM:eng"], Is.EqualTo(new[] { "From the author of Dune" }));
+            Assert.That(result.Tags.Values, Has.None.Empty);
             Assert.That(result.DurationSeconds, Is.EqualTo(36000));
             Assert.That(ffprobe.ExtractionCalls, Is.EqualTo(1));
         }
@@ -164,6 +168,41 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(result.Disposition, Is.EqualTo(TagExtractionDisposition.Evidence));
             Assert.That(result.Extractor, Is.EqualTo("FFprobe"));
             Assert.That(result.DurationSeconds, Is.EqualTo(40000));
+        }
+
+        [Test]
+        public void ffprobe_reads_both_container_and_audio_stream_fields()
+        {
+            var tools = Proxy<IExternalToolsService>((method, args) =>
+            {
+                if (method.Name == nameof(IExternalToolsService.IsFFprobeAvailable)) return true;
+                var query = (IReadOnlyList<string>)args[0];
+                Assert.That(query, Does.Contain("format=duration:format_tags:stream_tags"));
+                Assert.That(query, Does.Contain("a"));
+                return """
+                    {"format":{"duration":"123","tags":{"title":"First","encoder":"Tool"}},
+                     "streams":[{"tags":{"custom":"Credit","title":"Second","DESCRIPTION":"Blurb"}}]}
+                    """;
+            });
+            var (tags, duration) = new FfprobeTagExtractor(tools).ExtractTagsAndDuration("book.mka");
+            Assert.That(duration, Is.EqualTo(123));
+            Assert.That(tags["title"], Is.EqualTo(new[] { "First", "Second" }));
+            Assert.That(tags["custom"], Is.EqualTo(new[] { "Credit" }));
+            Assert.That(tags["description"], Is.EqualTo(new[] { "Blurb" }));
+            Assert.That(tags.ContainsKey("encoder"), Is.False);
+        }
+
+        [Test]
+        public void a_second_display_only_read_supplements_the_first()
+        {
+            var native = Tags(("comment", "Notes"));
+            native["comment"].Add("Notes");
+            var result = Subject(new StubExtractor("TagLibSharp", 2, native),
+                new StubExtractor("FFprobe", 3, Tags(("description", "Plot"))))
+                .ExtractTagsWithResult("book.m4b");
+            Assert.That(result.Disposition, Is.EqualTo(TagExtractionDisposition.NoisyOnly));
+            Assert.That(result.Tags.Keys, Is.EquivalentTo(new[] { "comment", "description" }));
+            Assert.That(result.Tags["comment"], Is.EqualTo(new[] { "Notes", "Notes" }));
         }
 
         private static TagExtractionService Subject(params ITagExtractor[] extractors)

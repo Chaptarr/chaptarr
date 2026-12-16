@@ -11,6 +11,8 @@ namespace Chaptarr.Http
         [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
         public TResource Resource { get; private set; }
         public ModelAction Action { get; private set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? RefreshBookLists { get; }
 
         public ResourceChangeMessage(ModelAction action)
         {
@@ -22,7 +24,7 @@ namespace Chaptarr.Http
             Action = action;
         }
 
-        public ResourceChangeMessage(TResource resource, ModelAction action)
+        public ResourceChangeMessage(TResource resource, ModelAction action, bool? refreshBookLists = null)
         {
             if (resource == null && action != ModelAction.Deleted && action != ModelAction.Sync)
             {
@@ -31,6 +33,7 @@ namespace Chaptarr.Http
 
             Resource = resource;
             Action = action;
+            RefreshBookLists = refreshBookLists;
         }
     }
 }

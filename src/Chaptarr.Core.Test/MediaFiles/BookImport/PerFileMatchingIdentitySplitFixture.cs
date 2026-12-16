@@ -301,7 +301,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             public List<Author> GetReportCandidates(string reportTitle) => throw new System.NotImplementedException();
             public void DeleteAuthor(int authorId, bool deleteFiles, bool addImportListExclusion = false) => throw new System.NotImplementedException();
             public void DeleteAuthors(List<int> authorIds, bool deleteFiles, bool addImportListExclusion = false, BookMediaType? mediaType = null, bool applyToBothFormats = false, bool deleteOtherAuthorsFiles = false) => throw new NotImplementedException();
-            public List<Author> GetAllAuthors(bool bypassCache = false) => throw new System.NotImplementedException();
+            public List<Author> GetAllAuthors(bool bypassCache = false) => new List<Author> { _author };
             public Dictionary<int, List<int>> GetAllAuthorTags() => throw new System.NotImplementedException();
             public List<Author> AllForTag(int tagId) => throw new System.NotImplementedException();
             public Author UpdateAuthor(Author author, System.Action<System.Data.IDbConnection, System.Data.IDbTransaction> beforeSave) => throw new System.NotSupportedException();
@@ -1272,7 +1272,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 authorFolderMatchingService: null,
                 rootFolderService: null,
                 configService: ConfigServiceTestProxy.Create(usePathAsTagsFallback: false),
-                authorService: null,
+                authorService: new StubAuthorService(new Author { Id = 220, Name = "Michael Connelly" }),
                 eventAggregator: null,
                 authorLibraryService: null,
                 editionFtsRepository: new BranchingEditionFtsRepository(),

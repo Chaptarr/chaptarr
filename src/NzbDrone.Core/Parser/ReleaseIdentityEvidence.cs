@@ -108,6 +108,8 @@ namespace NzbDrone.Core.Parser
                 yield return canonical;
             }
 
+            // Releases and author folders must identify the credited persona. Stored spellings can cross personas.
+            /*
             foreach (var name in (author?.Pseudonyms ?? Enumerable.Empty<string>())
                          .Where(name => name.IsNotNullOrWhiteSpace())
                          .Distinct(StringComparer.OrdinalIgnoreCase))
@@ -119,6 +121,7 @@ namespace NzbDrone.Core.Parser
                     yield return alternate;
                 }
             }
+            */
         }
     }
 }

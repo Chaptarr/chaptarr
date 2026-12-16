@@ -293,7 +293,7 @@ for (const rule of config.module.rules) {
       });
       const refreshed = bookGets().slice(beforeBookGets);
       assert.equal(refreshed.length, 1, 'Successful close reloads through the existing page populate exactly once');
-      assert.deepEqual(refreshed[0].query, { authorId: '10', mediaType: missing });
+      assert.deepEqual(refreshed[0].query, { authorId: '10', mediaType: missing, include: 'index' });
       const saved = await page.evaluate(() => window.readAuthorEntryState().authors.items[0]);
       for (const suffix of ['RootFolderPath', 'QualityProfileId', 'MetadataProfileId', 'Tags', 'Monitored']) {
         assert.deepEqual(saved[`${configured}${suffix}`], original[`${configured}${suffix}`], `Untouched ${configured}${suffix} must be preserved`);
