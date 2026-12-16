@@ -61,6 +61,23 @@ for (const rule of config.module.rules) {
       try {
         await page.goto('http://updates.test/');
         await page.waitForFunction(() => window.fixtureReady);
+        if (theme === 'dark' && width === 1280) {
+          await page.evaluate(() => window.renderUpdateSettings('docker', 'main'));
+          const branch = page.locator('input[name="branch"]');
+          assert.equal(await branch.getAttribute('readonly'), '');
+          await branch.focus();
+          await page.keyboard.press('Escape');
+          await page.keyboard.press('Escape');
+          assert.equal(await branch.inputValue(), 'main');
+          assert.deepEqual(await page.evaluate(() => window.branchChanges), []);
+
+          await page.evaluate(() => window.renderUpdateSettings('builtIn', 'develop'));
+          assert.ok(await branch.isEditable());
+          await branch.fill('mai');
+          await page.getByText('main', { exact: true }).click();
+          assert.equal(await branch.inputValue(), 'main');
+          console.log('The Docker branch field is read-only and pressing Escape twice leaves main unchanged. The built-in updater lets users select the main suggestion.');
+        }
         const row = (version, note) => ({ version, changes: { new: [note], fixed: [] } });
         const items = [row('0.9.999', 'Future note'), row('0.9.991', 'Installed release note'), row('0.9.980', 'Skipped release note'), row('0.9.958', 'Old release note')];
         for (const previous of ['0.9.958', 'unknown', '0.9.991']) {

@@ -55,8 +55,16 @@ jobs:
     permissions:
       contents: read
 
-  tag:
+  image:
     needs: [preflight, validate]
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      operation: build
+      tag: ${{ needs.preflight.outputs.tag }}
+    secrets: inherit
+
+  tag:
+    needs: [preflight, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -68,21 +76,14 @@ jobs:
         RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       run: python3 build-tools/release_workflow.py tag --tag "$RELEASE_TAG" --sha "$GITHUB_SHA"
 
-  image:
-    needs: [preflight, tag]
-    uses: ./.github/workflows/docker-publish.yml
-    with:
-      operation: build
-      tag: ${{ needs.preflight.outputs.tag }}
-    secrets: inherit
-
   publish:
-    needs: [preflight, image]
+    needs: [preflight, image, tag]
     uses: ./.github/workflows/docker-publish.yml
     with:
       operation: publish
       tag: ${{ needs.preflight.outputs.tag }}
       digest: ${{ needs.image.outputs.digest }}
+      main-digest: ${{ needs.image.outputs.main-digest }}
     permissions:
       contents: write
     secrets: inherit

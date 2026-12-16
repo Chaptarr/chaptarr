@@ -30,6 +30,9 @@ jobs:
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
+    - name: Check release and promotion workflows
+      run: python3 -m unittest discover -s build-tools -p test_release_workflow.py
+
     - name: Setup Node
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
@@ -130,7 +133,7 @@ jobs:
         TMPDIR: ${{ runner.temp }}
       run: yarn check-manual-import-confirmation
 
-    - name: Check installed-release popup
+    - name: Check the installed-release popup and update branch settings
       if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
       timeout-minutes: 5
       env:
