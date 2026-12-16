@@ -48,8 +48,9 @@ namespace Chaptarr.Core.Test.Api
             public int UpdateCallCount { get; private set; }
 
             public List<RootFolder> Roots { get; set; } = new();
+            public List<RootFolder> AllFolders { get => Roots; set => Roots = value; }
             public List<RootFolder> All() => Roots;
-            public List<RootFolder> AllWithSpaceStats() => new();
+            public List<RootFolder> AllWithSpaceStats() => Roots;
             public RootFolder Add(RootFolder rootFolder) { rootFolder.Id = 42; Existing = rootFolder; return rootFolder; }
 
             public RootFolder Update(RootFolder rootFolder)
@@ -663,6 +664,74 @@ namespace Chaptarr.Core.Test.Api
 
             Assert.That(ex.Message, Does.EndWith("Cannot edit root folder path"));
             Assert.That(rootFolderService.UpdateCallCount, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void get_root_folders_should_flag_has_assigned_authors_for_a_matching_path()
+        {
+            var rootFolderService = new StubRootFolderService
+            {
+                AllFolders = new List<RootFolder>
+                {
+                    new()
+                    {
+                        Id = 42,
+                        Name = "Books",
+                        Path = "/books",
+                        FolderType = FolderType.Ebook
+                    }
+                }
+            };
+
+            var controller = BuildController(
+                rootFolderService,
+                new StubAuthorService(new List<Author>
+                {
+                    new()
+                    {
+                        Id = 100,
+                        Name = "Assigned Author",
+                        EbookRootFolderPath = "/books"
+                    }
+                }));
+
+            var resources = controller.GetRootFolders();
+
+            Assert.That(resources.Single(r => r.Id == 42).HasAssignedAuthors, Is.True);
+        }
+
+        [Test]
+        public void get_root_folders_should_not_flag_has_assigned_authors_for_an_unrelated_path()
+        {
+            var rootFolderService = new StubRootFolderService
+            {
+                AllFolders = new List<RootFolder>
+                {
+                    new()
+                    {
+                        Id = 42,
+                        Name = "Books",
+                        Path = "/books",
+                        FolderType = FolderType.Ebook
+                    }
+                }
+            };
+
+            var controller = BuildController(
+                rootFolderService,
+                new StubAuthorService(new List<Author>
+                {
+                    new()
+                    {
+                        Id = 100,
+                        Name = "Unrelated Author",
+                        EbookRootFolderPath = "/other-books"
+                    }
+                }));
+
+            var resources = controller.GetRootFolders();
+
+            Assert.That(resources.Single(r => r.Id == 42).HasAssignedAuthors, Is.False);
         }
 
         [Test]
