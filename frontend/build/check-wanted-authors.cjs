@@ -92,7 +92,7 @@ async function open(browser, width = 1280, surface = 'authors', scenario = {}) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (pathname === '/') {
-      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><style>${appRootStyle}</style></head><body><div id="root" class="root"></div><div id="portal-root"></div><script>window.Chaptarr={urlBase:"",apiRoot:"/api/v1",isProduction:true,instanceName:"Chaptarr",apiKey:"fixture"};</script><script src="/fixture.js"></script></body></html>` });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><style>${appRootStyle}</style></head><body><div id="root" class="root"></div><div id="portal-root"></div><script>window.Chaptarr={urlBase:"",apiRoot:"/api/v1",isProduction:true,instanceName:"Chaptarr",apiKey:"fixture",version:"0.9.1000"};</script><script src="/fixture.js"></script></body></html>` });
     }
     if (pathname === '/fixture.js') {
       return route.fulfill({ path: path.join(output, 'fixture.js'), contentType: 'text/javascript' });
@@ -222,6 +222,21 @@ async function capture(page, name) {
   await page.screenshot({ path: path.join(artifacts, `${name}.png`), fullPage: true });
 }
 
+async function checkUpdateLabels(browser) {
+  const { page, errors } = await open(browser);
+  await page.route('**/api/v1/update*', (route) => route.fulfill({ json: [
+    { version: '0.9.1002', branch: 'develop', releaseDate: '2026-01-03T00:00:00Z' },
+    { version: '0.9.1001', branch: 'main', releaseDate: '2026-01-02T00:00:00Z' }
+  ] }));
+
+  await page.evaluate(() => window.goToFixturePath('/system/updates'));
+  await page.getByText('0.9.1001', { exact: true }).waitFor();
+  assert.equal(await page.getByText('main', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('develop', { exact: true }).count(), 1);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async() => {
   let browser = null;
   const checks = [];
@@ -229,6 +244,8 @@ async function capture(page, name) {
   try {
     await compile();
     browser = await chromium.launch();
+    await checkUpdateLabels(browser);
+    checks.push('System > Updates shows the develop label and omits the main label');
     const waitingRows = [
       { id: 1300, authorName: 'Future retry', nextAttemptAt: '2050-01-01T12:34:00Z', overallStatus: 'Retrying' },
       { id: 1301, authorName: 'Past retry', nextAttemptAt: '2000-01-01T12:34:00Z', overallStatus: 'Retrying' },

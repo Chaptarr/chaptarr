@@ -104,13 +104,25 @@ RUN chmod +x /entrypoint.sh
 
 WORKDIR /app
 
-COPY --from=build /app /app
-COPY --from=ui / /app/UI/
-RUN test -s /app/UI/index.html
+COPY --from=build /app /app/bin/
+COPY --from=ui / /app/bin/UI/
 
 # Set app permissions at build time
-RUN chmod -R 755 /app
+RUN chmod -R 755 /app/bin
+
+# Only this filesystem layer varies between the release channels.
+ARG UPDATE_BRANCH=develop
+RUN --mount=type=bind,source=package_info,target=/tmp/package_info \
+    set -eu; \
+    case "$UPDATE_BRANCH" in \
+        develop) cp /tmp/package_info /app/package_info ;; \
+        main) sed 's/^Branch=develop$/Branch=main/' /tmp/package_info > /app/package_info ;; \
+        *) echo "Unsupported update branch: $UPDATE_BRANCH" >&2; exit 1 ;; \
+    esac; \
+    test -s /app/bin/Chaptarr.dll; \
+    test -s /app/bin/UI/index.html; \
+    test "$(cat /app/package_info && printf .)" = "$(printf 'UpdateMethod=docker\nBranch=%s\n.' "$UPDATE_BRANCH")"
 
 EXPOSE 8789
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["dotnet", "/app/Chaptarr.dll", "-nobrowser", "-data=/config"]
+CMD ["dotnet", "/app/bin/Chaptarr.dll", "-nobrowser", "-data=/config"]
