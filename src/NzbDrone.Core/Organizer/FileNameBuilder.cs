@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using NLog;
 using NzbDrone.Common.Cache;
@@ -40,6 +41,9 @@ namespace NzbDrone.Core.Organizer
                                                              RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public static readonly Regex PartRegex = new Regex(@"\{(?<prefix>[^{]*?)(?<token1>PartNumber|PartCount)(?::(?<customFormat1>[a-z0-9]+))?(?<separator>.*(?=PartNumber|PartCount))?((?<token2>PartNumber|PartCount)(?::(?<customFormat2>[a-z0-9]+))?)?(?<suffix>[^}]*)\}",
+                                                            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex NestedPartTokenRegex = new Regex(@"\G\{(?<token>(?:PartNumber|PartCount)(?::[a-z0-9]+)?)\}",
                                                             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public static readonly Regex SeasonEpisodePatternRegex = new Regex(@"(?<separator>(?<=})[- ._]+?)?(?<seasonEpisode>s?{season(?:\:0+)?}(?<episodeSeparator>[- ._]?[ex])(?<episode>{episode(?:\:0+)?}))(?<separator>[- ._]+?(?={))?",
@@ -817,7 +821,52 @@ namespace NzbDrone.Core.Organizer
 
         private string ReplacePartTokens(string pattern, Dictionary<string, Func<TokenMatch, string>> tokenHandlers, NamingConfig namingConfig)
         {
-            return PartRegex.Replace(pattern, match => ReplacePartToken(match, tokenHandlers, namingConfig));
+            return PartRegex.Replace(UnwrapNestedPartTokens(pattern), match => ReplacePartToken(match, tokenHandlers, namingConfig));
+        }
+
+        // "{ - ({PartNumber:00})}" nests the part token in its own braces inside an optional
+        // wrapper, the same way "{ {Narrator}}" is accepted for other tokens. PartRegex only
+        // understands the flat form "{ - (PartNumber:00)}", so drop the inner braces first;
+        // otherwise the inner token is replaced alone and the leftover "{ - (03)}" is read as
+        // an unknown token and the whole wrapper renders empty.
+        internal static string UnwrapNestedPartTokens(string pattern)
+        {
+            if (pattern.IsNullOrWhiteSpace() || pattern.IndexOf('{') == pattern.LastIndexOf('{'))
+            {
+                return pattern;
+            }
+
+            var result = new StringBuilder(pattern.Length);
+            var depth = 0;
+
+            for (var i = 0; i < pattern.Length; i++)
+            {
+                var c = pattern[i];
+
+                if (c == '{')
+                {
+                    if (depth > 0)
+                    {
+                        var inner = NestedPartTokenRegex.Match(pattern, i);
+                        if (inner.Success && inner.Index == i)
+                        {
+                            result.Append(inner.Groups["token"].Value);
+                            i += inner.Length - 1;
+                            continue;
+                        }
+                    }
+
+                    depth++;
+                }
+                else if (c == '}' && depth > 0)
+                {
+                    depth--;
+                }
+
+                result.Append(c);
+            }
+
+            return result.ToString();
         }
 
         private string ReplacePartToken(Match match, Dictionary<string, Func<TokenMatch, string>> tokenHandlers, NamingConfig namingConfig)
