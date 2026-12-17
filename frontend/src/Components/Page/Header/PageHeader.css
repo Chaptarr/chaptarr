@@ -38,17 +38,23 @@
   flex-grow: 1;
 }
 
-.donate {
+.headerButton {
   composes: link from '~Components/Link/Link.css';
 
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
+  height: $headerHeight;
   color: inherit;
-  text-align: center;
-  line-height: 60px;
 
   &:hover {
-    color: var(--themeDarkColor);
+    color: var(--selectedColor);
   }
+}
+
+.donate {
+  composes: headerButton;
 }
 
 @media only screen and (max-width: $breakpointSmall) {
