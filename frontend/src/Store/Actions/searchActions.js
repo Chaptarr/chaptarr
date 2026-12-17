@@ -890,7 +890,7 @@ export const reducers = createHandleActions({
     const { authorId } = payload;
     const newState = getSectionState(state, section);
     // Remembered so an add whose follow-up request is still pending doesn't restore the author.
-    newState.deletedAuthorIds = [...(newState.deletedAuthorIds || []), authorId].slice(-50);
+    newState.deletedAuthorIds = [...(newState.deletedAuthorIds || []), authorId];
     let changed = false;
     const items = (newState.items || []).map((item) => {
       if (item.author && item.author.id === authorId) {
