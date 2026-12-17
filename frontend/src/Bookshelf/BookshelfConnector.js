@@ -1,7 +1,7 @@
 import PropTypes from 'prop-types';
 import React, { Component } from 'react';
 import { connect } from 'react-redux';
-import { createSelector } from 'reselect';
+import { createSelector, createStructuredSelector } from 'reselect';
 import { setSelectedMediaType } from 'Store/Actions/appActions';
 import { clearBookshelf, fetchBookshelfAuthors, refreshBookshelf, saveBookshelf, setBookshelfFilter, setBookshelfSort } from 'Store/Actions/bookshelfActions';
 import createAuthorClientSideCollectionItemsSelector from 'Store/Selectors/createAuthorClientSideCollectionItemsSelector';
@@ -10,32 +10,44 @@ import { bookLibraryRefreshReasons, registerPagePopulator, unregisterPagePopulat
 import Bookshelf from './Bookshelf';
 
 function createMapStateToProps() {
+  // Loading a row or deleting a book does not change the author sort or filters.
+  const selectOptions = createStructuredSelector({
+    selectedMediaType: (state) => state.bookshelf.selectedMediaType,
+    selectedFilterKey: (state) => state.bookshelf.selectedFilterKey,
+    filters: (state) => state.bookshelf.filters,
+    filterPredicates: (state) => state.bookshelf.filterPredicates,
+    sortKey: (state) => state.bookshelf.sortKey,
+    sortDirection: (state) => state.bookshelf.sortDirection,
+    secondarySortKey: (state) => state.bookshelf.secondarySortKey,
+    secondarySortDirection: (state) => state.bookshelf.secondarySortDirection
+  });
+  const selectAuthors = createAuthorClientSideCollectionItemsSelector('bookshelf');
+  const selectRows = createSelector(
+    (state) => selectAuthors({ ...state, bookshelf: selectOptions(state) }),
+    (state) => state.bookshelf.authorBookCounts,
+    (author, counts) => {
+      const items = author.items.filter((item) => counts.hasOwnProperty(item.id));
+      const bookCount = items.reduce((sum, item) => sum + counts[item.id], 0);
+
+      return { ...author, items, bookCount, totalItems: Object.keys(counts).length };
+    }
+  );
+
   return createSelector(
     (state) => state.bookshelf,
     (state) => state.app.selectedMediaType || 'audiobook',
-    createAuthorClientSideCollectionItemsSelector('bookshelf'),
+    selectRows,
     createDimensionsSelector(),
-    (bookshelf, selectedMediaType, author, dimensionsState) => {
-      const { authorBookCounts } = bookshelf;
-      const isPopulated = bookshelf.isPopulated && bookshelf.authorBookCountsMediaType === selectedMediaType && author.isPopulated;
-      const isFetching = author.isFetching || bookshelf.isFetching;
-      const items = author.items.filter((item) => authorBookCounts.hasOwnProperty(item.id));
-
-      let bookCount = 0;
-      items.forEach((item) => {
-        bookCount += authorBookCounts[item.id];
-      });
-
+    (bookshelf, selectedMediaType, rows, dimensionsState) => {
       return {
-        ...author,
-        items,
-        totalItems: Object.keys(authorBookCounts).length,
-        isPopulated,
-        isFetching,
-        error: author.error || bookshelf.error,
+        ...rows,
+        isPopulated: bookshelf.isPopulated && bookshelf.authorBookCountsMediaType === selectedMediaType,
+        isFetching: bookshelf.isFetching,
+        isSaving: bookshelf.isSaving,
+        saveError: bookshelf.saveError,
+        error: bookshelf.error,
         canRetryCounts: !!bookshelf.error,
         changeVersion: bookshelf.changeVersion,
-        bookCount,
         selectedMediaType,
         isSmallScreen: dimensionsState.isSmallScreen
       };
