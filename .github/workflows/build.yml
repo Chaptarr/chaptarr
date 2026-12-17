@@ -224,7 +224,7 @@ jobs:
         retention-days: 7
         if-no-files-found: warn
     
-    - name: Check mobile toolbar
+    - name: Check the mobile toolbar, book paging and calendar theme switch
       if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
       timeout-minutes: 5
       env:
