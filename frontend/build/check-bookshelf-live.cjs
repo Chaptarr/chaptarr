@@ -287,8 +287,102 @@ async function main() {
     await receive({ action: 'sync' });
     await title(genericSync.title).waitFor();
     await title(replacement.title).waitFor({ state: 'detached' });
+
+    holdNextBatch = true;
+    await authorUpdated(1);
+    await waitForBatch();
+    assert.equal(await title(genericSync.title).count(), 1, 'keep the previous row while refreshing');
+    await monitorOn.click();
+    await monitorOff.nth(1).waitFor();
+    await heldBatch.route.fulfill({ json: heldBatch.rows });
+    heldBatch = null;
+    await page.waitForFunction(() => window.shelfFixture.state().loadedBookKeys['audiobook-1']);
+    assert.equal(await monitorOff.count(), 2, 'a click during refresh wins over the older response');
+
+    holdNextBatch = true;
+    await authorUpdated(1);
+    await waitForBatch();
+    await title(genericSync.title).locator('..').getByTitle('Not monitored - Click to monitor').click();
+    await monitorOn.click();
+    await monitorOff.nth(1).waitFor();
+    assert.deepEqual(monitorRequests.slice(-2).map((request) => request.monitored), [true, false]);
+    await heldBatch.route.fulfill({ status: 503 });
+    heldBatch = null;
+    const retry = page.getByRole('button', { name: strings.Retry, exact: true });
+    await retry.waitFor();
+    assert.equal(await title(genericSync.title).count(), 0);
+    assert.equal(await monitorOff.count(), 1, 'only the failed row loses its controls');
+    holdNextBatch = true;
+    await retry.click();
+    await waitForBatch();
+    assert.equal(await title(genericSync.title).count(), 0, 'retry cannot restore the failed snapshot');
+    await heldBatch.route.fulfill({ json: heldBatch.rows });
+    heldBatch = null;
+    await title(genericSync.title).waitFor();
+
+    // A moved book can still be visible in its old row while the replacement batch is pending.
+    for (const resource of [{ id: additional.id }, { id: additional.id, authorId: 2 }]) {
+      books.push(additional);
+      await authorUpdated(1);
+      await title(additional.title).waitFor();
+      books = [genericSync, second, { ...additional, authorId: 2, title: 'Moved book' }];
+      holdNextBatch = true;
+      holdMixedBatch = true;
+      await receive({ action: 'sync' });
+      await waitForBatch();
+      await authorUpdated(2);
+      await title('Moved book').waitFor();
+      await receive({ action: 'updated', resource: { id: additional.id, title: 'Edited after move' } });
+      assert.equal(await title(additional.title).count(), 1, 'an ID-only update skips the author still refreshing');
+      assert.equal(await title('Edited after move').count(), 1);
+      books = [genericSync, second];
+      await receive({ action: 'deleted', resource });
+      assert.equal(await title(additional.title).count() + await title('Edited after move').count(), 0, 'a deletion removes all visible copies');
+      await heldBatch.route.fulfill({ json: heldBatch.rows }).catch(() => {});
+      heldBatch = null;
+      await waitForCount(2, 1);
+    }
+
+    // Only the destination author refreshes after this move. Both rows still look current.
+    books = [genericSync, additional, second];
+    await page.evaluate(() => {
+      window.shelfFixture.unmount();
+      window.shelfFixture.mount();
+    });
+    await title(additional.title).waitFor();
+    const sourceReplacement = book(407, 1, 'Replacement under the original author');
+    books = [genericSync, sourceReplacement, second, { ...additional, authorId: 2, title: 'Moved again' }];
+    await authorUpdated(2);
+    await title('Moved again').waitFor();
+    assert.equal(await title(additional.title).count(), 1);
+    const beforeBurst = countRequests;
+    const beforeReads = bookRowRequests.length;
+    const newBook = book(406, 2, 'Same-count replacement');
+    books = [genericSync, sourceReplacement, second, newBook];
+    await receive({ action: 'deleted', resource: { id: additional.id, authorId: 2 } });
+    assert.equal(await title(additional.title).count() + await title('Moved again').count(), 0);
+    await title(sourceReplacement.title).waitFor();
+    await title(newBook.title).waitFor();
+    assert.equal(countRequests, beforeBurst + 1);
+    assert.deepEqual(bookRowRequests.slice(beforeReads).flat().sort(), [1, 2], 'both authors have same-count replacements');
+
+    // Deletions on both sides of the pending ID limit must take effect.
+    const beforeLargeBurst = countRequests;
+    books = [genericSync, sourceReplacement];
+    await page.evaluate(([firstId, lastId]) => {
+      window.shelfFixture.removeBook(firstId);
+      for (let id = 1000; id < 1600; id++) {
+        window.shelfFixture.removeBook(id);
+      }
+      window.shelfFixture.removeBook(lastId);
+    }, [second.id, newBook.id]);
+    assert.equal(await title(second.title).count() + await title(newBook.title).count(), 0);
+    await waitForCount(2, 0);
+    assert.equal(countRequests, beforeLargeBurst + 1);
     assert.deepEqual(errors, []);
-    console.log('Shelf live checks passed: scoped activity during first paint, mixed batch ownership, edits, first add, last delete and selection, scoped deletes, format isolation, identity move, batch retry, two monitor clicks without row reads, and same-count refreshes.');
+    console.log('Bookshelf live checks passed for activity during initial load, mixed batches, adding the first book, deleting the last, selection, scoped deletes, format isolation, moves, retries and same-count refreshes. ' +
+      'Editing a book did not re-sort authors. Rows stayed visible during reload and a monitor click survived the older response. Two quick monitor clicks caused no row reads. ' +
+      'Deleting a moved book hid both copies. A burst of deletions removed books on both sides of the pending ID limit.');
   } finally {
     await browser?.close();
     fs.rmSync(output, { recursive: true, force: true });

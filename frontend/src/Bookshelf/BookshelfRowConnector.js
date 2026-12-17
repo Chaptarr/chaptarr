@@ -1,10 +1,10 @@
 import _ from 'lodash';
 import PropTypes from 'prop-types';
 import React, { Component } from 'react';
-import { connect } from 'react-redux';
+import { connect, shallowEqual } from 'react-redux';
 import { createSelector } from 'reselect';
 import { toggleBooksMonitored } from 'Store/Actions/bookActions';
-import { fetchBookshelfBooks, getBookshelfBookKey } from 'Store/Actions/bookshelfActions';
+import { fetchBookshelfBooks, getBookshelfBookKey, registerBookshelfRow, withoutDeletedBooks } from 'Store/Actions/bookshelfActions';
 import createAuthorSelector from 'Store/Selectors/createAuthorSelector';
 import BookshelfRow from './BookshelfRow';
 
@@ -20,9 +20,17 @@ function createMapStateToProps() {
     (books) => _.orderBy(books, 'releaseDate', 'desc')
   );
 
+  const visibleBooks = createSelector(
+    sortedBooks,
+    (state) => state.bookshelf.deletedBookIds,
+    withoutDeletedBooks,
+    // Deletions in other rows must not trigger another height measurement.
+    { memoizeOptions: { resultEqualityCheck: shallowEqual } }
+  );
+
   return createSelector(
     createAuthorSelector(),
-    sortedBooks,
+    visibleBooks,
     (state) => state.bookshelf.bookLoadGeneration,
     (state, props) => state.bookshelf.loadedBookKeys[rowKey(props)] === true,
     (state, props) => state.bookshelf.errorsByBookKey[rowKey(props)],
@@ -52,6 +60,7 @@ class BookshelfRowConnector extends Component {
   // Lifecycle
 
   componentDidMount() {
+    this.unregisterRow = registerBookshelfRow(rowKey(this.props));
     this.fetchBooksIfNeeded();
     if (this.props.isBooksLoaded) {
       this.props.onMeasure();
@@ -65,6 +74,10 @@ class BookshelfRowConnector extends Component {
       onMeasure();
     }
     this.fetchBooksIfNeeded();
+  }
+
+  componentWillUnmount() {
+    this.unregisterRow();
   }
 
   fetchBooksIfNeeded() {
