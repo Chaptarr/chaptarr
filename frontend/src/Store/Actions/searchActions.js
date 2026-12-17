@@ -486,10 +486,15 @@ export const actionHandlers = handleThunks({
           dataType: 'json'
         }).request;
 
+        // A delete broadcast can arrive while the follow-up GET is pending. Don't put a deleted
+        // author back into the store or onto the search result.
+        const wasDeleted = () => (getState().search.deletedAuthorIds || []).includes(authorId);
+
         fetchReq.done((authorData) => {
+          const deleted = wasDeleted();
           dispatch(batchActions([
-            updateItem({ section: 'authors', ...authorData }),
-            ...markAddedAuthorResult(getState, foreignAuthorId, authorId),
+            ...(deleted ? [] : [updateItem({ section: 'authors', ...authorData })]),
+            ...(deleted ? [] : markAddedAuthorResult(getState, foreignAuthorId, authorId)),
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
@@ -512,9 +517,10 @@ export const actionHandlers = handleThunks({
         fetchReq.fail(() => {
           // Even if fetch fails, mark as added with minimal state. The POST already returned the
           // author, so store it: the result card's link opens /author/:id, which needs it loaded.
+          const deleted = wasDeleted();
           dispatch(batchActions([
-            ...(data && data.id > 0 ? [updateItem({ section: 'authors', ...data })] : []),
-            ...markAddedAuthorResult(getState, foreignAuthorId, authorId),
+            ...(!deleted && data && data.id > 0 ? [updateItem({ section: 'authors', ...data })] : []),
+            ...(deleted ? [] : markAddedAuthorResult(getState, foreignAuthorId, authorId)),
             showMessage({
               id: `author-add-${Date.now()}`,
               name: 'AuthorAdded',
@@ -883,6 +889,8 @@ export const reducers = createHandleActions({
     // card offers Add again instead of a link to an author that no longer exists.
     const { authorId } = payload;
     const newState = getSectionState(state, section);
+    // Remembered so an add whose follow-up request is still pending doesn't restore the author.
+    newState.deletedAuthorIds = [...(newState.deletedAuthorIds || []), authorId].slice(-50);
     let changed = false;
     const items = (newState.items || []).map((item) => {
       if (item.author && item.author.id === authorId) {
@@ -893,11 +901,9 @@ export const reducers = createHandleActions({
       return item;
     });
 
-    if (!changed) {
-      return state;
+    if (changed) {
+      newState.items = items;
     }
-
-    newState.items = items;
 
     return updateSectionState(state, section, newState);
   },
