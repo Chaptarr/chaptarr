@@ -131,9 +131,16 @@ async function main() {
     }))));
     await title(first.title).waitFor();
     const renamed = { ...first, title: 'Shelf ordinary edit' };
+    const sortCalls = () => page.evaluate(() => window.shelfFixture.sortCalls());
+    const initialSortCalls = await sortCalls();
+    assert.ok(initialSortCalls > 0, 'the initial author list was sorted');
     await receive({ action: 'updated', resource: renamed });
-    await authorUpdated(1, false);
     await title(renamed.title).waitFor();
+    assert.equal(await sortCalls(), initialSortCalls, 'editing a book must not re-sort authors');
+    await page.evaluate(() => window.shelfFixture.receiveAuthor({
+      action: 'updated', resource: { id: 1, sortName: 'updated author' }, refreshBookLists: false
+    }));
+    assert.ok(await sortCalls() > initialSortCalls, 'changing the author sort name still triggers sorting');
     await page.waitForTimeout(300);
     assert.equal(countRequests, 1, 'editing a loaded book does not fetch counts');
 
