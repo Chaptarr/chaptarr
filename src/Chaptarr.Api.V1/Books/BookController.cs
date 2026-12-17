@@ -1348,6 +1348,11 @@ namespace Chaptarr.Api.V1.Books
 	                    return addBookAuthorAmbiguity;
 	                }
 
+	                // The ambiguity check was skipped because the id names a local author, so the rest of
+	                // the add must also follow that author: a catalogue fallback that only sees a shared
+	                // provider id could otherwise resolve it to a different author.
+	                CarryResolvedLocalAuthorIdentity(bookResource?.Author, resolvedLocalAuthor, facadeContext);
+
 	                NormalizeReadarrSingleFields(
 	                    bookResource,
 	                    wantAudiobook: string.Equals(requestedMediaType, "audiobook", StringComparison.OrdinalIgnoreCase),
@@ -1524,6 +1529,23 @@ namespace Chaptarr.Api.V1.Books
             return resolvesToLocalAuthor
                 ? null
                 : ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author?.ForeignAuthorId, facadeContext);
+        }
+
+        // Replace the request's provider id with the resolved local author's own, so every later
+        // lookup (including the author-catalogue fallback, which only sees a provider id) lands on
+        // that author rather than another one that carries the same id as an alias.
+        internal static void CarryResolvedLocalAuthorIdentity(global::Chaptarr.Api.V1.Author.AuthorResource author, NzbDrone.Core.Books.Author resolvedLocalAuthor, ReadarrFacadeContext facadeContext)
+        {
+            if (author == null || resolvedLocalAuthor == null)
+            {
+                return;
+            }
+
+            var ownProviderId = BuildAuthorReference(resolvedLocalAuthor, facadeContext).ForeignAuthorId;
+            if (!string.IsNullOrWhiteSpace(ownProviderId))
+            {
+                author.ForeignAuthorId = ownProviderId;
+            }
         }
 
         // This resource only feeds the add flow, so it carries the stored provider identity in its

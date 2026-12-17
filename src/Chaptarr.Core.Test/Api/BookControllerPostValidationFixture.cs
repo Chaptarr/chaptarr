@@ -200,6 +200,24 @@ namespace Chaptarr.Core.Test.Api
         }
 
         [Test]
+        public void resolved_local_author_carries_its_own_provider_id_into_the_add()
+        {
+            // hc:123 is also author 382's canonical id; the add must keep following local author 381.
+            var request = new AuthorResource { Id = 381, ForeignAuthorId = "hc:123" };
+            var local = new Author { Id = 381, Name = "Local", HardcoverAuthorId = "hc:999" };
+
+            BookController.CarryResolvedLocalAuthorIdentity(request, local, null);
+
+            Assert.That(request.Id, Is.EqualTo(381));
+            Assert.That(request.ForeignAuthorId, Is.EqualTo(NzbDrone.Core.Books.AuthorIdentity.GetPreferredProviderId(local)));
+            Assert.That(request.ForeignAuthorId, Is.Not.EqualTo("hc:123"));
+
+            var unresolved = new AuthorResource { Id = 0, ForeignAuthorId = "hc:123" };
+            BookController.CarryResolvedLocalAuthorIdentity(unresolved, null, null);
+            Assert.That(unresolved.ForeignAuthorId, Is.EqualTo("hc:123"));
+        }
+
+        [Test]
         public void should_reject_unknown_author_id_without_author_object()
         {
             var controller = new TestableBookController(
