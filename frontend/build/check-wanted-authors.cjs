@@ -322,6 +322,7 @@ async function checkDonations(page, width) {
         range.selectNodeContents(node);
         return range.getClientRects()[0].left;
       };
+      const legend = container.closest('fieldset').querySelector('legend');
       const intro = container.querySelector('p');
       const bounds = container.getBoundingClientRect();
       const sponsor = container.querySelector('a');
@@ -349,13 +350,17 @@ async function checkDonations(page, width) {
         localImage: image.naturalWidth > 0 && new URL(image.src).origin === location.origin,
         imageHeight: image.getBoundingClientRect().height,
         text: getComputedStyle(intro).color,
-        left: container.closest('fieldset').querySelector('legend').getBoundingClientRect().left,
+        left: legend.getBoundingClientRect().left,
+        lineColor: getComputedStyle(legend).borderBottomColor,
+        lineWidth: parseFloat(getComputedStyle(legend).borderBottomWidth),
         starts: [textLeft(intro), buttons[0].left],
         overflow: document.documentElement.scrollWidth > innerWidth || container.scrollWidth > container.clientWidth
       };
     }, theme);
 
     assert.equal(layout.text, layout.expected.text);
+    assert.ok(layout.lineWidth > 0, 'The section heading must have a visible divider');
+    assert.equal(layout.lineColor, layout.expected.border, `${theme} ${width}px section divider`);
     assert.ok(layout.starts.every((left) => Math.abs(left - layout.left) < 1), 'Donations must align with the heading');
     assert.equal(layout.overflow, false);
     assert.ok(Math.abs(layout.bottom - Math.max(...layout.buttons.map((button) => button.top + button.height))) < 1,
