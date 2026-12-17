@@ -212,6 +212,17 @@ namespace Chaptarr.Core.Test.Api
             Assert.That(request.ForeignAuthorId, Is.EqualTo(NzbDrone.Core.Books.AuthorIdentity.GetPreferredProviderId(local)));
             Assert.That(request.ForeignAuthorId, Is.Not.EqualTo("hc:123"));
 
+            // A supplied id that is the local author's own is kept, and a Google Books id is not
+            // chosen over one the add flow can import from.
+            var localWithGb = new Author { Id = 381, Name = "Local", GoogleBooksAuthorId = "gb:ABC123", AudnexusAuthorId = "az:B000TEST01" };
+            var ownAz = new AuthorResource { Id = 381, ForeignAuthorId = "az:B000TEST01" };
+            BookController.CarryResolvedLocalAuthorIdentity(ownAz, localWithGb, null);
+            Assert.That(ownAz.ForeignAuthorId, Is.EqualTo("az:B000TEST01"));
+
+            var aliasForGb = new AuthorResource { Id = 381, ForeignAuthorId = "hc:123" };
+            BookController.CarryResolvedLocalAuthorIdentity(aliasForGb, localWithGb, null);
+            Assert.That(aliasForGb.ForeignAuthorId, Does.StartWith("az:"));
+
             var unresolved = new AuthorResource { Id = 0, ForeignAuthorId = "hc:123" };
             BookController.CarryResolvedLocalAuthorIdentity(unresolved, null, null);
             Assert.That(unresolved.ForeignAuthorId, Is.EqualTo("hc:123"));

@@ -1531,9 +1531,11 @@ namespace Chaptarr.Api.V1.Books
                 : ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author?.ForeignAuthorId, facadeContext);
         }
 
-        // Replace the request's provider id with the resolved local author's own, so every later
-        // lookup (including the author-catalogue fallback, which only sees a provider id) lands on
-        // that author rather than another one that carries the same id as an alias.
+        // Point the request's provider id at the resolved local author, so every later lookup
+        // (including the author-catalogue fallback, which only sees a provider id) lands on that
+        // author rather than another one that carries the same id as an alias. A supplied id that
+        // is already one of the author's own is kept. Otherwise use the author's first id from a
+        // provider the add flow can import from (hc, gr, ol, az), falling back to its preferred id.
         internal static void CarryResolvedLocalAuthorIdentity(global::Chaptarr.Api.V1.Author.AuthorResource author, NzbDrone.Core.Books.Author resolvedLocalAuthor, ReadarrFacadeContext facadeContext)
         {
             if (author == null || resolvedLocalAuthor == null)
@@ -1541,7 +1543,19 @@ namespace Chaptarr.Api.V1.Books
                 return;
             }
 
-            var ownProviderId = BuildAuthorReference(resolvedLocalAuthor, facadeContext).ForeignAuthorId;
+            var ownIds = NzbDrone.Core.Books.AuthorIdentity.GetProviderIdentityTokenList(resolvedLocalAuthor);
+            var supplied = ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author.ForeignAuthorId, facadeContext);
+            if (!string.IsNullOrWhiteSpace(supplied) && ownIds.Contains(supplied, StringComparer.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var importable = ownIds.FirstOrDefault(id =>
+                id.StartsWith("hc:", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("gr:", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("ol:", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith("az:", StringComparison.OrdinalIgnoreCase));
+            var ownProviderId = importable ?? BuildAuthorReference(resolvedLocalAuthor, facadeContext).ForeignAuthorId;
             if (!string.IsNullOrWhiteSpace(ownProviderId))
             {
                 author.ForeignAuthorId = ownProviderId;
