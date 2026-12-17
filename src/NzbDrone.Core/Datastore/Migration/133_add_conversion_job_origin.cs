@@ -7,7 +7,7 @@ namespace NzbDrone.Core.Datastore.Migration
     // already in the library has no download behind it, so a job now records what owns it:
     // Origin 0 is a download (every existing row), Origin 1 is a library edition. Library
     // jobs are found by their book and edition, and the download lifecycle never reads them.
-    [Migration(132)]
+    [Migration(133)]
     public class add_conversion_job_origin : NzbDroneMigrationBase
     {
         protected override void MainDbUpgrade()
