@@ -271,9 +271,12 @@ async function checkDonations(page, width) {
   const section = page.locator('#donations');
   const links = section.locator('a');
   await links.first().waitFor();
+  const header = page.locator('[class*="PageHeader-header-"]');
+  const heart = header.getByRole('link', { name: strings.Donate, exact: true });
+  const menu = header.getByRole('button', { name: 'Menu Button', exact: true });
+  assert.equal(await heart.isVisible(), width === 1280);
   if (width === 1280) {
     assert.ok((await links.first().boundingBox()).y > 600);
-    const heart = page.getByRole('link', { name: strings.Donate, exact: true });
     assert.equal(await heart.getAttribute('title'), strings.Donate);
     await heart.click();
     await waitForDonations(page);
@@ -300,6 +303,8 @@ async function checkDonations(page, width) {
       const expected = {
         text: color('var(--textColor)'),
         border: color('var(--borderColor)'),
+        headerHover: color('var(--selectedColor)'),
+        transparent: color('transparent'),
         sponsor: {
           background: color(dark ? '#212830' : '#f6f8fa'),
           border: color(dark ? '#3d444d' : '#d1d9e0'),
@@ -368,7 +373,7 @@ async function checkDonations(page, width) {
     if (width === 1280) {
       assert.equal(layout.buttons[0].top, layout.buttons[1].top);
     }
-    // Phones have no header heart.
+    // Phones have no Donate button in the header, so bring the section into view for each theme.
     if (width === 375) {
       await section.scrollIntoViewIfNeeded();
       await waitForDonations(page);
@@ -383,6 +388,22 @@ async function checkDonations(page, width) {
     assert.equal(await links.first().evaluate((node) => getComputedStyle(node).backgroundColor),
       layout.expected.sponsorActive, `${theme} ${width}px pressed Sponsor`);
     await page.mouse.up();
+
+    const headerColor = await header.evaluate((node) => getComputedStyle(node).color);
+    const iconStyle = (node) => ({
+      icon: getComputedStyle(node.querySelector('svg path')).fill,
+      background: getComputedStyle(node).backgroundColor
+    });
+    const { headerHover, transparent } = layout.expected;
+    assert.notEqual(headerHover, headerColor, `${theme} header hover must change the icon color`);
+    for (const control of width === 1280 ? [heart, menu] : [menu]) {
+      const name = control === heart ? 'Donate' : 'menu';
+      assert.deepEqual(await control.evaluate(iconStyle), { icon: headerColor, background: transparent },
+        `${theme} ${width}px idle ${name}`);
+      await control.hover();
+      assert.deepEqual(await control.evaluate(iconStyle), { icon: headerHover, background: transparent },
+        `${theme} ${width}px hovered ${name}`);
+    }
     await page.mouse.move(0, 0);
   }
 }
@@ -424,7 +445,7 @@ async function checkDonateRoutes(browser, width) {
     checks.push('System > Updates shows the develop label and omits the main label');
     await checkDonateRoutes(browser, 1280);
     await checkDonateRoutes(browser, 375);
-    checks.push('Donate scrolls from Status and Wanted with late disk data, themed links fit desktop and mobile');
+    checks.push('Donate scrolls from Status and Wanted on desktop, even when disk data arrives late. Links fit both widths and header icons change color on hover in both themes.');
     const waitingRows = [
       { id: 1300, authorName: 'Future retry', nextAttemptAt: '2050-01-01T12:34:00Z', overallStatus: 'Retrying' },
       { id: 1301, authorName: 'Past retry', nextAttemptAt: '2000-01-01T12:34:00Z', overallStatus: 'Retrying' },
