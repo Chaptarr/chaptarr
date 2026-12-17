@@ -9,6 +9,7 @@ namespace NzbDrone.Core.AuthorStats
 {
     public interface IAuthorStatisticsRepository
     {
+        List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds);
         List<BookStatistics> AuthorStatistics();
         List<BookStatistics> AuthorStatistics(int authorId);
         List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds);
@@ -28,6 +29,11 @@ namespace NzbDrone.Core.AuthorStats
         public AuthorStatisticsRepository(IMainDatabase database)
         {
             _database = database;
+        }
+
+        public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds)
+        {
+            return StatisticsForBooksMatching(bookIds, @"""Books"".""Id""", null);
         }
 
         public List<BookStatistics> AuthorStatistics()
@@ -59,20 +65,25 @@ namespace NzbDrone.Core.AuthorStats
 
         private List<BookStatistics> AuthorStatistics(IEnumerable<int> authorIds, string mediaType)
         {
-            var ids = authorIds?.Distinct().ToArray() ?? Array.Empty<int>();
+            return StatisticsForBooksMatching(authorIds, @"""Books"".""AuthorId""", mediaType);
+        }
+
+        private List<BookStatistics> StatisticsForBooksMatching(IEnumerable<int> selectedIds, string column, string mediaType)
+        {
+            var ids = selectedIds?.Distinct().ToArray() ?? Array.Empty<int>();
             if (ids.Length == 0)
             {
                 return new List<BookStatistics>();
             }
 
             var databaseType = _database.DatabaseType;
-            var predicate = databaseType == DatabaseType.PostgreSQL ? "= ANY(@authorIds)" : "IN @authorIds";
+            var predicate = column + (databaseType == DatabaseType.PostgreSQL ? " = ANY(@selectedIds)" : " IN @selectedIds");
             var statistics = new List<BookStatistics>();
             foreach (var batch in ids.Chunk(databaseType == DatabaseType.SQLite ? SqliteVariableLimit.MaxParameters : ids.Length))
             {
                 var builder = Builder(databaseType, predicate)
-                    .Where($@"""Authors"".""Id"" {predicate}")
-                    .AddParameters(new { authorIds = batch });
+                    .Where(predicate)
+                    .AddParameters(new { selectedIds = batch });
                 ApplyMediaTypeFilter(builder, mediaType);
                 statistics.AddRange(Query(builder));
             }
@@ -107,11 +118,11 @@ namespace NzbDrone.Core.AuthorStats
             }
         }
 
-        private static SqlBuilder Builder(DatabaseType databaseType, string authorIdPredicate = null)
+        private static SqlBuilder Builder(DatabaseType databaseType, string bookPredicate = null)
         {
-            var fileStatisticsJoin = authorIdPredicate == null
+            var fileStatisticsJoin = bookPredicate == null
                 ? _fileStatisticsJoin
-                : "(" + BookFileStatisticsSql.GroupedByBookForAuthors(authorIdPredicate) +
+                : "(" + BookFileStatisticsSql.GroupedByBookForSelection(bookPredicate) +
                   @") AS ""FileStatistics"" ON ""FileStatistics"".""BookId"" = ""Books"".""Id""";
 
             return new SqlBuilder(databaseType)

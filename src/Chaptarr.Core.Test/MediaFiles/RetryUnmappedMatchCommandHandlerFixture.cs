@@ -4,6 +4,8 @@ using System.IO.Abstractions;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using Chaptarr.Core.Test.Common;
+using Dapper;
 using NLog;
 using NUnit.Framework;
 using NzbDrone.Common.Disk;
@@ -38,7 +40,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 => throw new System.NotSupportedException("This test adapter does not support transactional replacement.");
 
             public List<BookFile> UnmappedFiles { get; set; } = new List<BookFile>();
-            public List<BookFile> Updated { get; } = new List<BookFile>();
+            public List<BookFile> Attempts { get; } = new List<BookFile>();
             public List<string> Events { get; set; }
             public int SingleUpdateCalls { get; private set; }
             public int BatchUpdateCalls { get; private set; }
@@ -49,7 +51,6 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 SingleUpdateCalls++;
                 Events?.Add($"update:{bookFile?.Path}");
-                Updated.Add(bookFile);
             }
             public (int Relinked, int Reclassified) RelinkAndClassifyFilesByBook(int bookId, int? editionId, NzbDrone.Core.Books.BookMediaType mediaType, NzbDrone.Core.MediaFiles.AudioProductionCorrection correction, System.Data.IDbConnection connection, System.Data.IDbTransaction transaction) => throw new System.NotSupportedException();
 
@@ -57,8 +58,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             {
                 BatchUpdateCalls++;
                 Events?.Add($"update-batch:{bookFiles?.Count ?? 0}");
-                Updated.AddRange(bookFiles ?? new List<BookFile>());
             }
+
+            public void UpdateMatchAttempts(List<BookFile> bookFiles) => Attempts.AddRange(bookFiles);
 
             public void Delete(BookFile bookFile, DeleteMediaFileReason reason) => throw new NotImplementedException();
             public void DeleteMany(List<BookFile> bookFiles, DeleteMediaFileReason reason) => throw new NotImplementedException();
@@ -82,7 +84,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             public List<BookFile> GetFilesWithBasePath(string path, string mediaType) => throw new NotImplementedException();
             public BookFile GetFileWithPath(string path) => UnmappedFiles.FirstOrDefault(file => string.Equals(file.Path, path, StringComparison.OrdinalIgnoreCase));
             public List<BookFile> GetFileWithPath(List<string> path) => throw new NotImplementedException();
-            public void UpdateMediaInfo(List<BookFile> bookFiles) => throw new NotImplementedException();
+            public List<BookFile> MediaInfoUpdates { get; } = new();
+            public void UpdateMediaInfo(List<BookFile> bookFiles) => MediaInfoUpdates.AddRange(bookFiles);
             public List<BookFile> GetFilesByAuthorAndMediaType(int authorId, string mediaType) => throw new NotImplementedException();
         }
 
@@ -93,9 +96,11 @@ namespace Chaptarr.Core.Test.MediaFiles
             public int ReadAllTagsAndDurationCalls { get; private set; }
 
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => Tags;
-            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file)
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => throw new InvalidOperationException("Cached read on explicit refresh");
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file)
             {
                 ReadAllTagsAndDurationCalls++;
+                if (Tags == null) throw new System.IO.InvalidDataException("Cannot read metadata");
                 return (Tags, DurationSeconds);
             }
             public string ReadAllTagsAsJson(IFileInfo file) => "{}";
@@ -185,10 +190,12 @@ namespace Chaptarr.Core.Test.MediaFiles
                 new List<(string, MonitoringConfig, string)>();
 
             public int NextId { get; set; } = 500;
+            public bool FailEnqueue { get; set; }
 
             public Task<int> EnqueueAsync(string providerId, MonitoringConfig config, string sourceApplication)
             {
                 Enqueued.Add((providerId, config, sourceApplication));
+                if (FailEnqueue) throw new InvalidOperationException("Queue unavailable");
                 return Task.FromResult(NextId++);
             }
 
@@ -387,11 +394,14 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
-        public void retry_match_uses_stored_evidence_without_refresh_for_fresh_file()
+        public void retry_match_replaces_incomplete_metadata_even_for_an_unchanged_file()
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateUnmappedFile(1, "/books/one.mp3", modified, 100, "Stored Title", 321);
+            file.AllTags["iD3v2:CHAP"] = new() { "[Unknown Frame]" };
+            file.AllTags["ID3v2:BIN:PRIV"] = new() { "[Binary Data]" };
             var context = CreateContext(file, modified, 100);
+            context.Metadata.Tags = new() { ["TITLE"] = new() { "Re-read title" } };
 
             context.Matching.OnMatch = (files, restrictToAuthorId, ctx, call) => new FileMatchResult
             {
@@ -407,16 +417,102 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
             Assert.That(context.Matching.Calls, Has.Count.EqualTo(1));
             Assert.That(context.Matching.Calls[0].Context.AllowV5Identification, Is.False);
-            Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Stored Title" }));
+            Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Re-read title" }));
+            Assert.That(context.Matching.Calls[0].Files[0].AllTags.Keys, Has.None.Contains("D3v2:"));
+            Assert.That(file.AllTags.ContainsKey("iD3v2:CHAP"), Is.False);
             Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
             Assert.That(context.Import.Imports[0].DurationSeconds, Is.EqualTo(321));
-            Assert.That(context.Import.Imports[0].Tags["TITLE"], Is.EqualTo(new[] { "Stored Title" }));
+            Assert.That(context.Import.Imports[0].Tags["TITLE"], Is.EqualTo(new[] { "Re-read title" }));
             Assert.That(context.Import.Imports[0].Size, Is.EqualTo(100));
             Assert.That(context.Import.Imports[0].Modified, Is.EqualTo(modified));
             Assert.That(context.Ingest.PurgedPaths, Is.EqualTo(new[] { "/books/one.mp3" }));
+        }
+
+        [Test]
+        public void retry_failed_read_preserves_metadata_and_staging_without_matching_old_tags()
+        {
+            var modified = DateTime.UtcNow;
+            var file = CreateUnmappedFile(1, "/books/one.mp3", modified, 100, "Stored", 321);
+            var context = CreateContext(file, modified, 100);
+            file.MediaInfo = MediaDuration.CreateMediaInfo(321);
+            var old = new FileTagRead(UnmappedFileStoredEvidence.ReaderVersion - 1, 100, modified.Ticks);
+            file.MediaInfo.TagRead = old;
+            context.Metadata.Tags = null;
+            context.Sut.Execute(new RetryUnmappedMatchCommand { MediaType = "audiobook" });
+
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
+            Assert.That(context.Ingest.PurgedPaths, Is.Empty);
+            Assert.That(context.Matching.Calls, Is.Empty);
+            Assert.That(file.AllTags["TITLE"], Is.EqualTo(new[] { "Stored" }));
+            Assert.That(file.MediaInfo.TagRead, Is.EqualTo(old));
+            Assert.That(context.Media.MediaInfoUpdates, Is.Empty);
+
+            context.Metadata.Tags = new() { ["TITLE"] = new() { "New" } };
+            context.Sut.Execute(new RetryUnmappedMatchCommand { MediaType = "audiobook" });
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(2));
+            Assert.That(context.Matching.Calls.Single().Files.Single().AllTags["TITLE"], Is.EqualTo(new[] { "New" }));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void retry_without_a_match_updates_the_attempt_without_writing_tags(bool postgres)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var repository = new MediaFileRepository(database, null);
+                var service = new MediaFileService(repository, null, null, null, LogManager.GetCurrentClassLogger());
+                var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
+                var file = CreateUnmappedFile(0, "/books/unmatched.mp3", modified, 100, "Stored", 321);
+                file.DateAdded = modified;
+                file.MediaInfo = new MediaInfoModel { Duration = TimeSpan.FromSeconds(321) };
+                repository.Insert(file);
+                using var connection = database.OpenConnection();
+                connection.Execute(postgres
+                    ? """
+                      CREATE FUNCTION reject_tag_write() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN RAISE EXCEPTION 'unexpected tag write'; END $$;
+                      CREATE TRIGGER reject_tag_write BEFORE UPDATE OF "AllTags" ON "BookFiles"
+                      FOR EACH ROW EXECUTE FUNCTION reject_tag_write();
+                      """
+                    : """
+                      CREATE TRIGGER reject_tag_write BEFORE UPDATE OF "AllTags" ON "BookFiles"
+                      BEGIN SELECT RAISE(ABORT, 'unexpected tag write'); END;
+                      """);
+
+                using var logs = new LogFactory();
+                var output = new NLog.Targets.MemoryTarget { Layout = "${message}" };
+                var config = new NLog.Config.LoggingConfiguration();
+                config.AddRule(LogLevel.Info, LogLevel.Fatal, output);
+                logs.Configuration = config;
+                var context = CreateContext(new[] { file }, f => (modified.AddTicks(1), f.Size), service, logs.GetLogger("retry"));
+                context.Matching.OnMatch = (files, _, _, _) => new FileMatchResult
+                {
+                    UnmatchedFiles = new[] { new UnmatchedFile { File = files.Single(), Reason = "NO_MATCH" } }
+                };
+                context.Sut.Execute(new RetryUnmappedMatchCommand { MediaType = "audiobook" });
+
+                var saved = repository.GetFileWithPath(file.Path);
+                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
+                Assert.That(saved.LastMatchAttempt, Is.Not.Null);
+                Assert.That(saved.MatchDetails, Is.EqualTo("NO_MATCH"));
+                Assert.That(saved.AllTags["title"], Is.EqualTo(new[] { "Stored" }));
+                Assert.That(saved.MediaInfo.TagRead, Is.EqualTo(new FileTagRead(UnmappedFileStoredEvidence.ReaderVersion, 100, modified.Ticks + 1)));
+
+                // Author re-add retries the retained file IDs, reloading the stored JSON.
+                context.Sut.Execute(new RetryUnmappedMatchCommand
+                {
+                    MediaType = "audiobook",
+                    UnmappedFiles = new UnmappedFilesSelection { Scope = "selected", BookFileIds = new List<int> { saved.Id } }
+                });
+                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
+                Assert.That(context.Matching.Calls, Has.Count.EqualTo(4), "Both local and server matching must run again");
+                Assert.That(context.Matching.Calls[2].Files.Single().AllTags["TITLE"], Is.EqualTo(new[] { "Stored" }));
+                Assert.That(output.Logs, Has.Some.Contains("reread=1, reused=0, elapsedMs="));
+                Assert.That(output.Logs, Has.Some.Contains("reread=0, reused=1, elapsedMs="));
+            });
         }
 
         [Test]
@@ -445,7 +541,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(file.EditionId, Is.EqualTo(0));
             Assert.That(file.MatchDetails, Is.EqualTo("FILE_MISSING_AT_APPLY"));
             Assert.That(file.LastMatchAttempt, Is.Not.Null);
-            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Media.SingleUpdateCalls, Is.Zero);
+            Assert.That(context.Media.Attempts, Is.EqualTo(new[] { file }));
         }
 
         [Test]
@@ -518,8 +615,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
         }
 
-        [Test]
-        public void retry_match_queues_suggested_author_import_from_server_unmatched_without_inline_author_import()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void retry_match_queues_suggested_author_import_from_server_unmatched_without_inline_author_import(bool failEnqueue)
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var files = Enumerable.Range(1, 250)
@@ -532,6 +630,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     60))
                 .ToList();
             var context = CreateContext(files, modified);
+            context.PendingImports.FailEnqueue = failEnqueue;
 
             context.Matching.OnMatch = (matchedFiles, restrictToAuthorId, ctx, call) => new FileMatchResult
             {
@@ -579,18 +678,10 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(queued.Config.SpecificBookProviderIds, Is.Null);
             Assert.That(queued.Config.MonitorMode, Is.Null);
 
-            var pendingStampedIds = context.Media.Updated
-                .Where(file => file.MatchDetails?.StartsWith("PENDING_AUTHOR_IMPORT:", StringComparison.Ordinal) == true)
-                .Select(file => file.Id)
-                .Distinct()
-                .ToList();
-            Assert.That(pendingStampedIds, Has.Count.EqualTo(250));
-            var bookEvidenceStampedIds = context.Media.Updated
-                .Where(file => file.MatchDetails?.Contains("books=hc:999", StringComparison.Ordinal) == true)
-                .Select(file => file.Id)
-                .Distinct()
-                .ToList();
-            Assert.That(bookEvidenceStampedIds, Has.Count.EqualTo(250));
+            Assert.That(context.Media.BatchUpdateCalls, Is.Zero);
+            Assert.That(context.Media.Attempts, Is.EquivalentTo(files));
+            var reason = failEnqueue ? "AUTHOR_IMPORT_QUEUE_FAILED:hc:123" : "PENDING_AUTHOR_IMPORT:500:hc:123:books=hc:999";
+            Assert.That(context.Media.Attempts.Select(file => file.MatchDetails), Is.All.EqualTo(reason));
             Assert.That(context.Import.Imports, Is.Empty);
         }
 
@@ -608,6 +699,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                     60))
                 .ToList();
             var context = CreateContext(files, modified);
+            context.Metadata.Tags["New"] = new() { "fresh" };
 
             context.Matching.OnMatch = (matchedFiles, restrictToAuthorId, ctx, call) => new FileMatchResult
             {
@@ -622,8 +714,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                 UnmappedFiles = new UnmappedFilesSelection { Scope = "all" }
             });
 
-            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+            Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(250));
             Assert.That(context.Ingest.PurgedPaths, Has.Count.EqualTo(250));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:250", "match:250" }));
+            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Media.Attempts, Is.EquivalentTo(files));
             Assert.That(context.Matching.Calls, Has.Count.EqualTo(2));
             Assert.That(context.Matching.Calls[0].Files, Has.Length.EqualTo(250));
             Assert.That(context.Matching.Calls[1].Files, Has.Length.EqualTo(250));
@@ -663,9 +758,9 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(file.AllTags["TITLE"], Is.EqualTo(new[] { "Fresh Title" }));
             Assert.That(context.Matching.Calls[0].Files[0].AllTags["TITLE"], Is.EqualTo(new[] { "Fresh Title" }));
             Assert.That(context.Matching.Calls[0].Files[0].DurationSeconds, Is.EqualTo(999));
-            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(1));
-            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(0));
-            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update:/books/one.mp3", "match:1" }));
+            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(0));
+            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:1", "match:1" }));
         }
 
         [Test]
@@ -698,19 +793,24 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(file.Quality, Is.Not.Null);
             Assert.That(file.MediaType, Is.EqualTo("audiobook"));
-            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(1));
-            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(0));
-            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update:/books/one.mp3", "match:1" }));
+            Assert.That(context.Media.SingleUpdateCalls, Is.EqualTo(0));
+            Assert.That(context.Media.BatchUpdateCalls, Is.EqualTo(1));
+            Assert.That(context.Events.Take(2), Is.EqualTo(new[] { "update-batch:1", "match:1" }));
         }
 
-        [Test]
-        public void retry_match_rematches_existing_server_suggested_author_locally_without_queueing_pending_import()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void retry_match_rematches_existing_server_suggested_author_locally_without_queueing_pending_import(bool applyFails)
         {
             var modified = new DateTime(2026, 7, 4, 1, 0, 0, DateTimeKind.Utc);
             var file = CreateUnmappedFile(1, "/books/Suggested/01.mp3", modified, 100, "Suggested Book", 321);
             var context = CreateContext(file, modified, 100);
             context.Authors.AuthorsByProviderId["hc:123"] = new Author { Id = 42, Name = "Suggested Author" };
             context.Books.Books[10].AuthorId = 42;
+            if (applyFails)
+            {
+                context.Import.ResultFactory = (path, _, _) => BookImportFileResult.Failed(path, "FILE_MISSING_AT_APPLY");
+            }
 
             context.Matching.OnMatch = (files, restrictToAuthorId, ctx, call) =>
             {
@@ -768,6 +868,8 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
             Assert.That(context.PendingImports.Enqueued, Is.Empty);
             Assert.That(context.AuthorLibrary.Adds, Is.Empty);
+            Assert.That(context.Media.Attempts, Has.Count.EqualTo(applyFails ? 1 : 0));
+            Assert.That(file.MatchDetails, Is.EqualTo(applyFails ? "FILE_MISSING_AT_APPLY" : null));
         }
 
         [TestCase(BookMediaType.Ebook, "/books/Freida McFadden/The Housemaid Is Watching.epub", "ebook", false)]
@@ -907,7 +1009,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(add.Config.MonitorMode, Is.Null);
                 Assert.That(add.Config.SpecificBookProviderIds, Is.Null);
                 Assert.That(context.Matching.Calls, Has.Count.EqualTo(3));
-                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(0));
+                Assert.That(context.Metadata.ReadAllTagsAndDurationCalls, Is.EqualTo(1));
                 Assert.That(context.Import.Imports, Has.Count.EqualTo(1));
                 Assert.That(context.Import.Imports.Single().BookId, Is.EqualTo(11));
                 Assert.That(context.PendingImports.Enqueued, Is.Empty);
@@ -1175,11 +1277,14 @@ namespace Chaptarr.Core.Test.MediaFiles
             return CreateContext(files, current => (diskModified, current.Size));
         }
 
-        private static TestContext CreateContext(IEnumerable<BookFile> files, Func<BookFile, (DateTime Modified, long Size)> diskInfo)
+        private static TestContext CreateContext(IEnumerable<BookFile> files, Func<BookFile, (DateTime Modified, long Size)> diskInfo, IMediaFileService service = null, Logger logger = null)
         {
             var fileList = files.ToList();
             var media = new StubMediaFileService { UnmappedFiles = fileList };
-            var metadata = new StubMetadataTagService();
+            var metadata = new StubMetadataTagService
+            {
+                Tags = new Dictionary<string, List<string>>(fileList.First().AllTags, StringComparer.OrdinalIgnoreCase)
+            };
             var disk = DispatchProxy.Create<IDiskProvider, DiskProviderProxy>();
             var diskProxy = (DiskProviderProxy)(object)disk;
             foreach (var file in fileList)
@@ -1211,7 +1316,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             var authorServiceProxy = (AuthorServiceProxy)(object)authorService;
 
             var sut = new RetryUnmappedMatchCommandHandler(
-                media,
+                service ?? media,
                 metadata,
                 disk,
                 ingest,
@@ -1224,7 +1329,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 pendingImports,
                 rootFolders,
                 authorService,
-                LogManager.GetCurrentClassLogger());
+                logger ?? LogManager.GetCurrentClassLogger());
 
             return new TestContext(
                 sut, media, metadata, ingestProxy, matching, import, authorLibrary, pendingImports,

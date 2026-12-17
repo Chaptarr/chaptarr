@@ -1,24 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
-using NzbDrone.Core.MediaFiles;
 
 namespace NzbDrone.Core.MediaFiles.TagExtraction
 {
     public class FfprobeTagExtractor : ITagExtractorWithDuration
     {
-        private static readonly HashSet<string> ExcludedKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            // Container/technical metadata that pollutes matching
-            "major_brand",
-            "minor_version",
-            "compatible_brands",
-            "encoder",
-            "creation_time"
-        };
-
         private readonly IExternalToolsService _externalTools;
         private readonly Lazy<bool> _isAvailable;
 
@@ -63,7 +51,8 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                 {
                     "-v", "quiet",
                     "-print_format", "json",
-                    "-show_format",
+                    "-select_streams", "a",
+                    "-show_entries", "format=duration:format_tags:stream_tags",
                     path
                 },
                 timeoutMs: 20000);
@@ -99,51 +88,29 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
                     }
                 }
 
-                if (!formatElement.TryGetProperty("tags", out var tagsElement) || tagsElement.ValueKind != JsonValueKind.Object)
+                ReadFields(formatElement);
+                if (document.RootElement.TryGetProperty("streams", out var streams))
                 {
-                    return (tags, durationSeconds);
+                    foreach (var stream in streams.EnumerateArray()) ReadFields(stream);
                 }
 
-                foreach (var property in tagsElement.EnumerateObject())
+                void ReadFields(JsonElement container)
                 {
-                    var key = property.Name?.Trim();
-                    if (string.IsNullOrWhiteSpace(key) || ExcludedKeys.Contains(key))
+                    if (!container.TryGetProperty("tags", out var fields) || fields.ValueKind != JsonValueKind.Object) return;
+                    foreach (var property in fields.EnumerateObject())
                     {
-                        continue;
+                        if (property.Value.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var value in property.Value.EnumerateArray()) Add(property.Name, value);
+                        }
+                        else Add(property.Name, property.Value);
                     }
+                }
 
-                    switch (property.Value.ValueKind)
-                    {
-                        case JsonValueKind.String:
-                            Add(tags, key, property.Value.GetString());
-                            break;
-                        case JsonValueKind.Number:
-                            Add(tags, key, property.Value.ToString());
-                            break;
-                        case JsonValueKind.True:
-                        case JsonValueKind.False:
-                            Add(tags, key, property.Value.GetBoolean().ToString());
-                            break;
-                        case JsonValueKind.Array:
-                            foreach (var element in property.Value.EnumerateArray())
-                            {
-                                if (element.ValueKind == JsonValueKind.String)
-                                {
-                                    Add(tags, key, element.GetString());
-                                }
-                                else if (element.ValueKind == JsonValueKind.Number)
-                                {
-                                    Add(tags, key, element.ToString());
-                                }
-                                else if (element.ValueKind == JsonValueKind.True || element.ValueKind == JsonValueKind.False)
-                                {
-                                    Add(tags, key, element.GetBoolean().ToString());
-                                }
-                            }
-                            break;
-                        default:
-                            break;
-                    }
+                void Add(string key, JsonElement value)
+                {
+                    if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+                        tags.AddTag(key, value.ToString());
                 }
             }
             catch (JsonException ex)
@@ -152,31 +119,6 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
             }
 
             return (tags, durationSeconds);
-        }
-
-        private static void Add(Dictionary<string, List<string>> dict, string key, string value)
-        {
-            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
-            {
-                return;
-            }
-
-            var trimmed = value.Trim();
-            if (trimmed.Length == 0)
-            {
-                return;
-            }
-
-            if (!dict.TryGetValue(key, out var list))
-            {
-                list = new List<string>();
-                dict[key] = list;
-            }
-
-            if (!list.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
-            {
-                list.Add(trimmed);
-            }
         }
     }
 }

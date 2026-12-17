@@ -115,21 +115,7 @@ namespace NzbDrone.Core.MediaFiles.TagExtraction
         {
             if (tags == null || tags.Count == 0) return;
 
-            void Add(string key, IEnumerable<string> values)
-            {
-                if (string.IsNullOrWhiteSpace(key) || values == null) return;
-                if (!tags.TryGetValue(key, out var list))
-                {
-                    list = new List<string>();
-                    tags[key] = list;
-                }
-                foreach (var v in values)
-                {
-                    if (string.IsNullOrWhiteSpace(v)) continue;
-                    var t = v.Trim();
-                    if (!list.Contains(t)) list.Add(t);
-                }
-            }
+            void Add(string key, IEnumerable<string> values) => tags.MergeTags(key, values);
 
             IEnumerable<string> Get(string key)
             {

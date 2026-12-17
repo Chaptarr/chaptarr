@@ -468,6 +468,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         private sealed class ThrowingMetadataTagService : IMetadataTagService
         {
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => throw Failure(file);
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file) => throw new NotImplementedException();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file) => throw Failure(file);
             public string ReadAllTagsAsJson(IFileInfo file) => throw Failure(file);
             public void WriteTags(BookFile trackfile, bool newDownload, bool force = false, TagBatch batch = null) => throw new NotImplementedException();

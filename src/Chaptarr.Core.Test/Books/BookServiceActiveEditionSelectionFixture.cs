@@ -128,6 +128,7 @@ namespace Chaptarr.Core.Test.Books
             public List<Edition> GetMonitoredEditionsForBookList(IReadOnlyCollection<int> bookIds)
             {
                 LoadedMonitoredEditionsForBookList = true;
+                RequestedBookIds = bookIds.ToList();
                 return _editions.Where(e => e.Monitored && bookIds.Contains(e.BookId)).ToList();
             }
             public void InsertMany(List<Edition> editions, IDbConnection connection, IDbTransaction transaction) => throw new NotImplementedException();
@@ -314,7 +315,7 @@ namespace Chaptarr.Core.Test.Books
 
             var result = service.GetBooksPaged(0, 2, "title", "ASC");
 
-            Assert.That(editionService.LoadedMonitoredEditionsForBookList, Is.False);
+            Assert.That(editionService.LoadedMonitoredEditionsForBookList, Is.True);
             Assert.That(editionService.RequestedBookIds, Is.EquivalentTo(new[] { 1, 2 }));
             Assert.That(result.Records.Single(b => b.Id == 1).Editions.Select(e => e.Id), Is.EquivalentTo(new[] { 10 }));
             Assert.That(result.Records.Single(b => b.Id == 2).Editions.Select(e => e.Id), Is.EquivalentTo(new[] { 20 }));

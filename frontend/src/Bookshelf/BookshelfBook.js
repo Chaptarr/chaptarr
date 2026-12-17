@@ -83,6 +83,7 @@ BookshelfBook.propTypes = {
   id: PropTypes.number.isRequired,
   title: PropTypes.string.isRequired,
   disambiguation: PropTypes.string,
+  narrator: PropTypes.string,
   monitored: PropTypes.bool.isRequired,
   statistics: PropTypes.object.isRequired,
   isSaving: PropTypes.bool.isRequired,

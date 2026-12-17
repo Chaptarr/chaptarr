@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -7,6 +8,7 @@ using NLog;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.Parser;
 using NzbDrone.Core.MediaFiles.BookImport;
 
 namespace Chaptarr.Core.Test.MediaFiles.BookImport
@@ -266,11 +268,96 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(fields.Single().ResidualValue, Is.EqualTo(expected));
         }
 
+        [TestCase("Frank Herbert Jim Dale The Hobbit", new[] { 2, 3, 4, 5 }, new[] { 0, 1, 4, 5 })]
+        [TestCase("Dune Frank Herbert Dune Jim Dale Dune", new[] { 0, 3, 4, 5, 6 }, new[] { 0, 1, 2, 3, 6 })]
+        [TestCase("Frank Herbert Dune's Café Ⅳ pt01 Jim Dale", new[] { 2, 3, 4, 5, 6, 7, 8 }, new[] { 0, 1, 2, 3, 4, 5, 6 })]
+        public void owner_residual_coordinates_keep_original_occurrences(string value, int[] frank, int[] jim)
+        {
+            var service = CreateService();
+            var consume = typeof(FileMatchingService).GetMethod("ConsumeAuthorEvidence", BindingFlags.Instance | BindingFlags.NonPublic);
+            var tags = new Dictionary<string, List<string>> { ["FIELD"] = new() { value } };
+            var occurrences = (IList)consume.Invoke(service, new object[] { tags, new[] { "Frank Herbert" }, "fixture", null });
+            var other = (IList)consume.Invoke(service, new object[] { tags, new[] { "Jim Dale" }, "fixture", null });
+            occurrences.Add(other[0]);
+            typeof(FileMatchingService).GetMethod("AssignPhysicalTokenCoordinates", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(service, new object[] { occurrences });
+            var property = occurrences[0].GetType().GetProperty("PhysicalTokenIndexes");
+            Assert.That(property.GetValue(occurrences[0]), Is.EqualTo(frank));
+            Assert.That(property.GetValue(occurrences[1]), Is.EqualTo(jim));
+        }
+
+        [Test]
+        public void contextual_numeric_fold_does_not_claim_a_different_original_token()
+        {
+            var service = CreateService();
+            var consume = typeof(FileMatchingService).GetMethod("ConsumeAuthorEvidence", BindingFlags.Instance | BindingFlags.NonPublic);
+            var tags = new Dictionary<string, List<string>> { ["FIELD"] = new() { "1 Frank Herbert ½" } };
+            var occurrences = (IList)consume.Invoke(service, new object[] { tags, new[] { "Frank Herbert" }, "fixture", null });
+            var other = (IList)consume.Invoke(service, new object[] { tags, new[] { "Jim Dale" }, "fixture", null });
+            occurrences.Add(other[0]);
+            typeof(FileMatchingService).GetMethod("AssignPhysicalTokenCoordinates", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(service, new object[] { occurrences });
+            var property = occurrences[0].GetType().GetProperty("PhysicalTokenIndexes");
+            var folded = ((IEnumerable<int>)property.GetValue(occurrences[0])).ToArray();
+            Assert.That(folded, Has.Length.EqualTo(2));
+            Assert.That(folded, Is.All.LessThan(0));
+            Assert.That(folded.Distinct().Count(), Is.EqualTo(2));
+        }
+
+        [Test]
+        public void title_subset_comparison_uses_residual_coordinates_within_a_view_and_original_coordinates_across_views()
+        {
+            var shorter = new TitleOccurrenceExplanation
+            {
+                OccurrenceKey = "residual", MeaningfulConsumedIndexes = new HashSet<int> { 0 },
+                OriginalOccurrenceKey = "physical", OriginalConsumedIndexes = new HashSet<int> { 2 }
+            };
+            var longer = new TitleOccurrenceExplanation
+            {
+                OccurrenceKey = "residual", MeaningfulConsumedIndexes = new HashSet<int> { 0, 1 },
+                OriginalOccurrenceKey = "different physical", OriginalConsumedIndexes = new HashSet<int> { 4, 5 }
+            };
+            Assert.That(TitleOccurrenceComparison.StrictlyExplainsMoreOfSameOccurrence(longer, shorter), Is.True);
+            Assert.That(TitleOccurrenceComparison.StrictlyExplainsMoreOfSameOccurrence(longer, shorter, compareOriginal: true), Is.False,
+                "Equal residual strings from distinct original values are not one physical occurrence.");
+            longer.OriginalOccurrenceKey = "physical";
+            longer.OriginalConsumedIndexes = new HashSet<int> { 2, 3 };
+            longer.OccurrenceKey = "other residual";
+            Assert.That(TitleOccurrenceComparison.StrictlyExplainsMoreOfSameOccurrence(longer, shorter, compareOriginal: true), Is.True,
+                "Different residual offsets must not hide a true physical superset.");
+        }
+
+        [Test]
+        public void maximal_residual_proof_does_not_erase_distinct_original_evidence()
+        {
+            var narrow = new TitleOccurrenceExplanation
+            {
+                OccurrenceKey = "residual", MeaningfulConsumedIndexes = new HashSet<int> { 0, 1 },
+                OriginalOccurrenceKey = "physical X", OriginalConsumedIndexes = new HashSet<int> { 2, 3 }
+            };
+            var broad = new TitleOccurrenceExplanation
+            {
+                OccurrenceKey = "residual", MeaningfulConsumedIndexes = new HashSet<int> { 0, 1, 2 },
+                OriginalOccurrenceKey = "physical Y", OriginalConsumedIndexes = new HashSet<int> { 0, 1, 2 }
+            };
+            var rival = new TitleOccurrenceExplanation
+            {
+                OccurrenceKey = "other residual", MeaningfulConsumedIndexes = new HashSet<int> { 0 },
+                OriginalOccurrenceKey = "physical X", OriginalConsumedIndexes = new HashSet<int> { 2 }
+            };
+            var residual = TitleOccurrenceComparison.MaximalExplanations(new[] { narrow, broad });
+            var original = TitleOccurrenceComparison.MaximalExplanations(new[] { narrow, broad }, compareOriginal: true);
+            Assert.That(residual, Is.EqualTo(new[] { broad }));
+            Assert.That(original, Is.EquivalentTo(new[] { narrow, broad }));
+            Assert.That(TitleOccurrenceComparison.CompareWorkOccurrenceExplanations(original, new[] { rival }, false, compareOriginal: true), Is.EqualTo(1));
+            Assert.That(TitleOccurrenceComparison.CompareWorkOccurrenceExplanations(new[] { rival }, original, false, compareOriginal: true), Is.EqualTo(-1));
+        }
+
         private static List<EditionFtsFieldQuery> ResidualFields(FileMatchingService service,
             Dictionary<string, List<string>> tags, IReadOnlyList<string> names)
         {
             var consume = typeof(FileMatchingService).GetMethod("ConsumeAuthorEvidence", BindingFlags.Instance | BindingFlags.NonPublic);
-            var occurrences = consume.Invoke(service, new object[] { tags, new[] { names }, "fixture", "fixture.m4b" });
+            var occurrences = consume.Invoke(service, new object[] { tags, names, "fixture", "fixture.m4b" });
             var query = typeof(FileMatchingService).GetMethod("BuildStagedFtsFieldQueries", BindingFlags.Instance | BindingFlags.NonPublic);
             return (List<EditionFtsFieldQuery>)query.Invoke(service,
                 new object[] { occurrences, Array.Empty<BookFtsMatch>(), "fixture", "fixture.m4b" });

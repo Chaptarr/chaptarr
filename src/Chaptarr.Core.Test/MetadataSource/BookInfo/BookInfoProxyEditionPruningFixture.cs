@@ -86,13 +86,13 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 ? payload.Replace("\"isPrimary\": PRIMARY_VALUE, ", "")
                 : payload.Replace("PRIMARY_VALUE", primaryJson);
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
-            var proxy = new BookInfoProxy(new StubHttpClient(payload), cachedHttpClient: null,
+            var proxy = new BookInfoProxy(new StubHttpClient(payload),
                 goodreadsSearchProxy: null, hardcoverSearchClient: null, audibleCatalogProxy: null,
                 authorService: null, bookService: null, editionService: null, configService: configService,
                 requestBuilder: null, logger: LogManager.GetCurrentClassLogger(), cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("gr:10746", useCache: false);
+            var author = proxy.GetAuthorInfo("gr:10746");
 
             Assert.That(author.Books.Select(b => b.MediaType), Is.EquivalentTo(new[] { BookMediaType.Audiobook, BookMediaType.Ebook }));
             foreach (var book in author.Books)
@@ -132,7 +132,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -145,7 +144,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
             var ebookBook = author.Books.Single(b => b.MediaType == BookMediaType.Ebook);
@@ -188,7 +187,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -201,7 +199,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
             var ebookBook = author.Books.Single(b => b.MediaType == BookMediaType.Ebook);
@@ -244,7 +242,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -257,7 +254,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: CreateHealthGate(configService));
 
-            var author = proxy.GetAuthorInfo("hc:123", useCache: false);
+            var author = proxy.GetAuthorInfo("hc:123");
 
             var audiobookBook = author.Books.Single(b => b.MediaType == BookMediaType.Audiobook);
 

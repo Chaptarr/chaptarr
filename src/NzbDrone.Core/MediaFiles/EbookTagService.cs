@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Xml;
+using System.Xml.Linq;
 using NLog;
 using NzbDrone.Common.Http;
 using NzbDrone.Common.Instrumentation.Extensions;
@@ -15,9 +17,10 @@ using NzbDrone.Core.MediaFiles.Azw;
 using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.MediaFiles.TagExtraction;
 using NzbDrone.Core.RootFolders;
+using PdfSharpCore.Pdf;
+using PdfSharpCore.Pdf.Advanced;
 using PdfSharpCore.Pdf.IO;
 using VersOne.Epub;
-using VersOne.Epub.Schema;
 
 namespace NzbDrone.Core.MediaFiles
 {
@@ -56,27 +59,32 @@ namespace NzbDrone.Core.MediaFiles
             _logger = logger;
         }
 
-        // Removed legacy ReadTags (ParsedTrackInfo) path; use ReadAllTags for field-agnostic tags
-
         public Dictionary<string, List<string>> ReadAllTags(IFileInfo file)
         {
-            var extension = file.Extension.ToLower();
-            _logger.Debug("[METADATA-EXTRACTION] Reading ALL tags from {0} file: {1}", extension, file.FullName);
-
-            switch (extension)
+            var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            try
             {
-                case ".pdf":
-                    return ToMulti(ReadAllPdfTags(file.FullName));
-                case ".epub":
-                case ".kepub":
-                    return ToMulti(ReadAllEpubTags(file.FullName));
-                case ".azw3":
-                case ".azw":
-                case ".mobi":
-                    return ToMulti(ReadAllAzw3Tags(file.FullName));
-                default:
-                    _logger.Debug("[METADATA-EXTRACTION] Unsupported format for field extraction: {0}", extension);
-                    return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                switch (file.Extension.ToLowerInvariant())
+                {
+                    case ".epub":
+                    case ".kepub":
+                        EpubReader.ReadTags(file.FullName, tags);
+                        break;
+                    case ".azw3":
+                    case ".azw":
+                    case ".mobi":
+                        Azw3File.ReadTags(file.FullName, tags);
+                        break;
+                    case ".pdf":
+                        ReadPdf(file.FullName, tags);
+                        break;
+                }
+
+                return tags;
+            }
+            catch (Exception ex) when (IsTagReadFailure(ex))
+            {
+                throw new TagExtractionException(file.FullName, ex);
             }
         }
 
@@ -89,14 +97,56 @@ namespace NzbDrone.Core.MediaFiles
             return ex is not OperationCanceledException and not OutOfMemoryException;
         }
 
-        private static Dictionary<string, List<string>> ToMulti(Dictionary<string, string> single)
+        private void ReadPdf(string file, Dictionary<string, List<string>> tags)
         {
-            var multi = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var kvp in single ?? new Dictionary<string, string>())
+            using var book = PdfReader.Open(file, PdfDocumentOpenMode.InformationOnly);
+            foreach (var key in book.Info.Elements.Keys)
             {
-                multi[kvp.Key] = new List<string> { kvp.Value };
+                var item = book.Info.Elements[key];
+                if (item is PdfReference reference) item = reference.Value;
+                var value = item switch
+                {
+                    PdfString text => text.Value,
+                    PdfStringObject text => text.Value,
+                    _ => null
+                };
+                var name = key.TrimStart('/');
+                tags.AddTag(name == "Subject" ? "PDF:subject" : name, value);
+                if (name == "Author") tags.AddTag("authors", value);
             }
-            return multi;
+
+            // XMP is optional. A malformed packet must not erase the independent Info fields.
+            try
+            {
+                var stream = book.Internals.Catalog.Elements.GetDictionary("/Metadata")?.Stream;
+                if (stream == null) return;
+                using var input = new System.IO.MemoryStream(stream.UnfilteredValue);
+                using var reader = XmlReader.Create(input, new XmlReaderSettings { XmlResolver = null, DtdProcessing = DtdProcessing.Prohibit });
+                var document = XDocument.Load(reader);
+                XNamespace rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+                foreach (var description in document.Descendants(rdf + "Description"))
+                {
+                    foreach (var attribute in description.Attributes().Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != rdf))
+                        tags.AddTag(Field(attribute.Name), attribute.Value);
+                    foreach (var field in description.Elements())
+                    {
+                        foreach (var text in field.DescendantsAndSelf().Where(e => !e.HasElements))
+                            tags.AddTag(Field(text.Name == rdf + "li" ? field.Name : text.Name), text.Value);
+                    }
+
+                    string Field(XName name)
+                    {
+                        // Dublin Core is identified by its namespace, regardless of the document's prefix.
+                        var prefix = name.NamespaceName == "http://purl.org/dc/elements/1.1/"
+                            ? "dc" : description.GetPrefixOfNamespace(name.Namespace) ?? name.NamespaceName;
+                        return $"XMP:{prefix}:{name.LocalName}";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug(ex, "Unable to read optional XMP metadata for '{0}'", file);
+            }
         }
 
         public void WriteTags(BookFile bookFile, bool newDownload, bool force = false)
@@ -547,455 +597,6 @@ namespace NzbDrone.Core.MediaFiles
                 IsCalibreFormat = true,
                 Changes = oldTags.Diff(newTags)
             };
-        }
-
-        // Removed ParsedTrackInfo read helpers (ReadEpub/ReadAzw3/ReadPdf)
-
-        public string GetIsbn(IEnumerable<EpubMetadataIdentifier> ids)
-        {
-            var candidates = ids.Select(x => StripIsbn(x?.Identifier))
-                .Where(x => x != null)
-                .OrderByDescending(x => x.Length);
-
-            return candidates.FirstOrDefault(x => x.StartsWith("978"))
-                ?? candidates.FirstOrDefault(x => x.StartsWith("979"))
-                ?? candidates.FirstOrDefault();
-        }
-
-        private string GetIsbnChars(string input)
-        {
-            if (input == null)
-            {
-                return null;
-            }
-
-            return new string(input.Where(c => char.IsDigit(c) || c == 'X' || c == 'x').ToArray());
-        }
-
-        private string StripIsbn(string input)
-        {
-            var isbn = GetIsbnChars(input);
-
-            if (isbn == null)
-            {
-                return null;
-            }
-            else if ((isbn.Length == 10 && ValidateIsbn10(isbn)) ||
-                (isbn.Length == 13 && ValidateIsbn13(isbn)))
-            {
-                return isbn;
-            }
-
-            return null;
-        }
-
-        private static char Isbn10Checksum(string isbn)
-        {
-            var sum = 0;
-            for (var i = 0; i < 9; i++)
-            {
-                sum += int.Parse(isbn[i].ToString()) * (10 - i);
-            }
-
-            var result = sum % 11;
-
-            if (result == 0)
-            {
-                return '0';
-            }
-            else if (result == 1)
-            {
-                return 'X';
-            }
-
-            return (11 - result).ToString()[0];
-        }
-
-        private static char Isbn13Checksum(string isbn)
-        {
-            var result = 0;
-            for (var i = 0; i < 12; i++)
-            {
-                result += int.Parse(isbn[i].ToString()) * ((i % 2 == 0) ? 1 : 3);
-            }
-
-            result %= 10;
-
-            return result == 0 ? '0' : (10 - result).ToString()[0];
-        }
-
-        private static bool ValidateIsbn10(string isbn)
-        {
-            return ulong.TryParse(isbn.Substring(0, 9), out _) && isbn[9] == Isbn10Checksum(isbn);
-        }
-
-        private static bool ValidateIsbn13(string isbn)
-        {
-            return ulong.TryParse(isbn, out _) && isbn[12] == Isbn13Checksum(isbn);
-        }
-
-        private static bool IsAsinLike(string value)
-        {
-            if (string.IsNullOrEmpty(value))
-            {
-                return false;
-            }
-
-            // ASINs are typically 10 characters, starting with B (for digital books)
-            // or standard 10-character product codes
-            return value.Length == 10 && (value.StartsWith("B") || char.IsLetterOrDigit(value[0]));
-        }
-
-        // Field-agnostic tag extraction methods
-        private Dictionary<string, string> ReadAllEpubTags(string file)
-        {
-            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            _logger.Debug("[METADATA-EXTRACTION] Extracting ALL fields from EPUB: {0}", file);
-
-            try
-            {
-                using (var bookRef = EpubReader.OpenBook(file))
-                {
-                    // Basic fields
-                    if (!string.IsNullOrWhiteSpace(bookRef.Title))
-                    {
-                        tags["title"] = bookRef.Title;
-                    }
-
-                    if (bookRef.AuthorList?.Any() == true)
-                    {
-                        var authors = string.Join("; ", bookRef.AuthorList);
-                        tags["author"] = authors;
-                        tags["authors"] = authors;
-                    }
-
-                    var meta = bookRef.Schema.Package.Metadata;
-                    if (meta != null)
-                    {
-                        // Publishers
-                        if (meta.Publishers?.Any() == true)
-                        {
-                            tags["publisher"] = string.Join("; ", meta.Publishers);
-                        }
-
-                        // Languages
-                        if (meta.Languages?.Any() == true)
-                        {
-                            tags["language"] = string.Join("; ", meta.Languages);
-                        }
-
-                        // Description
-                        if (!string.IsNullOrWhiteSpace(meta.Description))
-                        {
-                            tags["description"] = meta.Description;
-                            tags["comment"] = meta.Description;
-                        }
-
-                        // Dates
-                        if (meta.Dates?.Any() == true)
-                        {
-                            foreach (var date in meta.Dates)
-                            {
-                                if (!string.IsNullOrWhiteSpace(date.Date))
-                                {
-                                    var key = string.IsNullOrWhiteSpace(date.Event) ? "date" : $"date_{date.Event}";
-                                    tags[key] = date.Date;
-                                }
-                            }
-                        }
-
-                        // Identifiers
-                        if (meta.Identifiers?.Any() == true)
-                        {
-                            foreach (var id in meta.Identifiers)
-                            {
-                                if (!string.IsNullOrWhiteSpace(id.Identifier))
-                                {
-                                    var scheme = id.Scheme?.ToLower() ?? "unknown";
-                                    tags[$"identifier_{scheme}"] = id.Identifier;
-
-                                    // Also add standard fields
-                                    if (scheme.Contains("isbn"))
-                                    {
-                                        tags["isbn"] = id.Identifier;
-                                    }
-                                    else if (scheme.Contains("asin"))
-                                    {
-                                        tags["asin"] = id.Identifier;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Contributors (may contain additional authors, editors, etc.)
-                        if (meta.Contributors?.Any() == true)
-                        {
-                            foreach (var contributor in meta.Contributors)
-                            {
-                                if (!string.IsNullOrWhiteSpace(contributor.Contributor))
-                                {
-                                    var role = contributor.Role?.ToLower() ?? "contributor";
-                                    var key = $"contributor_{role}";
-                                    if (tags.ContainsKey(key))
-                                    {
-                                        tags[key] += "; " + contributor.Contributor;
-                                    }
-                                    else
-                                    {
-                                        tags[key] = contributor.Contributor;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Subjects (genres/categories)
-                        if (meta.Subjects?.Any() == true)
-                        {
-                            tags["subjects"] = string.Join("; ", meta.Subjects);
-                            tags["genres"] = tags["subjects"];
-                        }
-
-                        // Rights/Copyright
-                        if (meta.Rights?.Any() == true)
-                        {
-                            tags["rights"] = string.Join("; ", meta.Rights);
-                            tags["copyright"] = tags["rights"];
-                        }
-
-                        // Coverage
-                        if (meta.Coverages?.Any() == true)
-                        {
-                            tags["coverage"] = string.Join("; ", meta.Coverages);
-                        }
-
-                        // Source
-                        if (meta.Sources?.Any() == true)
-                        {
-                            tags["source"] = string.Join("; ", meta.Sources);
-                        }
-
-                        // Meta items (Calibre and other custom metadata)
-                        if (meta.MetaItems?.Any() == true)
-                        {
-                            foreach (var metaItem in meta.MetaItems)
-                            {
-                                if (!string.IsNullOrWhiteSpace(metaItem.Name) && !string.IsNullOrWhiteSpace(metaItem.Content))
-                                {
-                                    tags[metaItem.Name] = metaItem.Content;
-
-                                    // Extract series info
-                                    if (metaItem.Name == "calibre:series")
-                                    {
-                                        tags["series"] = metaItem.Content;
-                                    }
-                                    else if (metaItem.Name == "calibre:series_index")
-                                    {
-                                        tags["series_index"] = metaItem.Content;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Additional OPF metadata that might contain author info
-                        if (meta.Creators?.Any() == true)
-                        {
-                            foreach (var creator in meta.Creators)
-                            {
-                                if (!string.IsNullOrWhiteSpace(creator.Creator))
-                                {
-                                    var role = creator.Role?.ToLower() ?? "creator";
-                                    tags[$"creator_{role}"] = creator.Creator;
-
-                                    // Add to general author field if it's an author role
-                                    if (role.Contains("aut") || role == "creator")
-                                    {
-                                        if (tags.ContainsKey("all_authors"))
-                                        {
-                                            tags["all_authors"] += "; " + creator.Creator;
-                                        }
-                                        else
-                                        {
-                                            tags["all_authors"] = creator.Creator;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Log all extracted fields
-                    _logger.Debug("[METADATA-EXTRACTION] Extracted {0} fields from EPUB", tags.Count);
-                    foreach (var tag in tags.OrderBy(t => t.Key))
-                    {
-                        _logger.Debug("  {0}: {1}", tag.Key, tag.Value.Truncate(100));
-                    }
-
-                }
-            }
-            catch (Exception e) when (IsTagReadFailure(e))
-            {
-                _logger.Error(e, "[METADATA-EXTRACTION] Error reading EPUB tags");
-                throw new TagExtractionException(file, e);
-            }
-
-            return tags;
-        }
-
-        private Dictionary<string, string> ReadAllAzw3Tags(string file)
-        {
-            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            _logger.Debug("[METADATA-EXTRACTION] Extracting ALL fields from AZW3/MOBI: {0}", file);
-
-            try
-            {
-                var book = new Azw3File(file);
-
-                // Basic fields
-                if (!string.IsNullOrWhiteSpace(book.Title))
-                {
-                    tags["title"] = book.Title;
-                }
-
-                if (book.Authors?.Any() == true)
-                {
-                    var authors = string.Join("; ", book.Authors);
-                    tags["author"] = authors;
-                    tags["authors"] = authors;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Isbn))
-                {
-                    tags["isbn"] = StripIsbn(book.Isbn);
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Asin))
-                {
-                    tags["asin"] = book.Asin;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Language))
-                {
-                    tags["language"] = book.Language;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Description))
-                {
-                    tags["description"] = book.Description;
-                    tags["comment"] = book.Description;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Publisher))
-                {
-                    tags["publisher"] = book.Publisher;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Imprint))
-                {
-                    tags["imprint"] = book.Imprint;
-                }
-
-                if (!string.IsNullOrWhiteSpace(book.Source))
-                {
-                    tags["source"] = book.Source;
-                }
-
-                // PublishDate is a string property
-                if (!string.IsNullOrWhiteSpace(book.PublishDate))
-                {
-                    tags["publish_date"] = book.PublishDate;
-                }
-
-                // Log all extracted fields
-                _logger.Debug("[METADATA-EXTRACTION] Extracted {0} fields from AZW3/MOBI", tags.Count);
-                foreach (var tag in tags.OrderBy(t => t.Key))
-                {
-                    _logger.Debug("  {0}: {1}", tag.Key, tag.Value.Truncate(100));
-                }
-
-            }
-            catch (Exception e) when (IsTagReadFailure(e))
-            {
-                _logger.Error(e, "[METADATA-EXTRACTION] Error reading AZW3/MOBI tags");
-                throw new TagExtractionException(file, e);
-            }
-
-            return tags;
-        }
-
-        private Dictionary<string, string> ReadAllPdfTags(string file)
-        {
-            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            _logger.Debug("[METADATA-EXTRACTION] Extracting ALL fields from PDF: {0}", file);
-
-            try
-            {
-                using var book = PdfReader.Open(file, PdfDocumentOpenMode.InformationOnly);
-                if (book.Info != null)
-                {
-                    // Basic fields
-                    if (!string.IsNullOrWhiteSpace(book.Info.Title))
-                    {
-                        tags["title"] = book.Info.Title;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(book.Info.Author))
-                    {
-                        tags["author"] = book.Info.Author;
-                        tags["authors"] = book.Info.Author;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(book.Info.Subject))
-                    {
-                        tags["subject"] = book.Info.Subject;
-                        tags["description"] = book.Info.Subject;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(book.Info.Keywords))
-                    {
-                        tags["keywords"] = book.Info.Keywords;
-                        tags["tags"] = book.Info.Keywords;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(book.Info.Creator))
-                    {
-                        tags["creator"] = book.Info.Creator;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(book.Info.Producer))
-                    {
-                        tags["producer"] = book.Info.Producer;
-                    }
-
-                    if (book.Info.CreationDate != DateTime.MinValue)
-                    {
-                        tags["creation_date"] = book.Info.CreationDate.ToString("yyyy-MM-dd");
-                    }
-
-                    if (book.Info.ModificationDate != DateTime.MinValue)
-                    {
-                        tags["modification_date"] = book.Info.ModificationDate.ToString("yyyy-MM-dd");
-                    }
-
-                    // Log all extracted fields
-                    _logger.Debug("[METADATA-EXTRACTION] Extracted {0} fields from PDF", tags.Count);
-                    foreach (var tag in tags.OrderBy(t => t.Key))
-                    {
-                        _logger.Debug("  {0}: {1}", tag.Key, tag.Value.Truncate(100));
-                    }
-
-                }
-                else
-                {
-                    _logger.Debug("[METADATA-EXTRACTION] No metadata found in PDF");
-                }
-            }
-            catch (Exception e) when (IsTagReadFailure(e))
-            {
-                _logger.Error(e, "[METADATA-EXTRACTION] Error reading PDF tags");
-                throw new TagExtractionException(file, e);
-            }
-
-            return tags;
         }
     }
 }

@@ -30,21 +30,21 @@ namespace Chaptarr.Core.Test.ImportLists
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
-                var stored = new StoredListLibrary(database);
-                stored.Author.AudiobookMonitored = side == BookMediaType.Audiobook;
-                stored.Author.EbookMonitored = side == BookMediaType.Ebook;
-                stored.Authors.Update(stored.Author);
+                var seededAuthor = CreateStoredListAuthor();
+                seededAuthor.AudiobookMonitored = side == BookMediaType.Audiobook;
+                seededAuthor.EbookMonitored = side == BookMediaType.Ebook;
+                DualDatabaseFixture.InsertLegacy(database, seededAuthor);
                 var listed = CatalogBook(side, "Listed Work", "123");
                 listed.SetMonitored(true);
                 listed.Editions.Single().Monitored = true;
-                stored.Save(listed);
+                SeedLegacySetupBook(database, seededAuthor.Id, listed);
                 var unlisted = CatalogBook(side, "Unlisted Work", "124");
                 unlisted.Editions.Single().Monitored = true;
-                stored.Save(unlisted);
+                SeedLegacySetupBook(database, seededAuthor.Id, unlisted);
                 var opposite = CatalogBook(side == BookMediaType.Audiobook ? BookMediaType.Ebook : BookMediaType.Audiobook,
                     "Listed Work", "123");
                 opposite.Editions.Single().Monitored = true;
-                stored.Save(opposite);
+                SeedLegacySetupBook(database, seededAuthor.Id, opposite);
                 var original = JObject.Parse(LegacyInitialOptionsJson);
                 if (explicitNullMediaPolicies)
                 {
@@ -55,9 +55,9 @@ namespace Chaptarr.Core.Test.ImportLists
                 {
                     Assert.That(connection.ExecuteScalar<long>("SELECT MAX(\"Version\") FROM \"VersionInfo\""), Is.EqualTo(127));
                     connection.Execute("UPDATE \"Authors\" SET \"AddOptions\" = @options WHERE \"Id\" = @id",
-                        new { options = explicitNullMediaPolicies ? original.ToString() : LegacyInitialOptionsJson, id = stored.Author.Id });
+                        new { options = explicitNullMediaPolicies ? original.ToString() : LegacyInitialOptionsJson, id = seededAuthor.Id });
+                    Assert.That(JToken.DeepEquals(JObject.Parse(ReadLegacySetupOptions(connection, seededAuthor.Id)), original), Is.True);
                 }
-                Assert.That(stored.Authors.Get(stored.Author.Id).AddOptions.Monitor, Is.EqualTo(MonitorTypes.All));
 
                 UpgradeLegacySetupDatabase(database);
 
@@ -65,12 +65,14 @@ namespace Chaptarr.Core.Test.ImportLists
                 {
                     var expected = (JObject)original.DeepClone();
                     expected.Remove("monitor");
-                    Assert.That(JToken.DeepEquals(JObject.Parse(ReadLegacySetupOptions(connection, stored.Author.Id)), expected), Is.True);
+                    Assert.That(JToken.DeepEquals(JObject.Parse(ReadLegacySetupOptions(connection, seededAuthor.Id)), expected), Is.True);
                     Assert.That(connection.ExecuteScalar<long>("SELECT MAX(\"Version\") FROM \"VersionInfo\""), Is.EqualTo(128));
                     using var transaction = connection.BeginTransaction();
                     Assert.That(new retain_book_level_extra_files().RemoveLegacyInitialMonitor(connection, transaction, database.DatabaseType), Is.Zero);
                     transaction.Commit();
                 }
+                UpgradeLegacySetupDatabase(database, version: null);
+                var stored = new StoredListLibrary(database, existingAuthor: seededAuthor);
                 var author = stored.Authors.Get(stored.Author.Id);
                 Assert.Multiple(() =>
                 {
@@ -178,12 +180,23 @@ namespace Chaptarr.Core.Test.ImportLists
         private static string ReadLegacySetupOptions(IDbConnection connection, int id) =>
             connection.QuerySingle<string>("SELECT \"AddOptions\" FROM \"Authors\" WHERE \"Id\" = @id", new { id });
 
-        private static void UpgradeLegacySetupDatabase(IMainDatabase database)
+        private static void SeedLegacySetupBook(IMainDatabase database, int authorId, Book book)
+        {
+            book.AuthorId = authorId;
+            DualDatabaseFixture.InsertLegacy(database, book);
+            foreach (var edition in book.Editions)
+            {
+                edition.BookId = book.Id;
+                DualDatabaseFixture.InsertLegacy(database, edition);
+            }
+        }
+
+        private static void UpgradeLegacySetupDatabase(IMainDatabase database, long? version = 128)
         {
             using var connection = database.OpenConnection();
             var connectionString = connection.ConnectionString;
             new MigrationController(LogManager.GetCurrentClassLogger(), null)
-                .Migrate(connectionString, new MigrationContext(MigrationType.Main, 128), database.DatabaseType);
+                .Migrate(connectionString, new MigrationContext(MigrationType.Main, version), database.DatabaseType);
         }
     }
 }

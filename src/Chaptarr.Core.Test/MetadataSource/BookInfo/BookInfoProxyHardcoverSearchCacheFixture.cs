@@ -64,7 +64,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
 
             var proxy = new BookInfoProxy(
                 httpClient: null,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: hardcoverSearchClient,
                 audibleCatalogProxy: null,

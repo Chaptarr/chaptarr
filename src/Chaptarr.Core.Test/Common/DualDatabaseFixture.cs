@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using NLog;
@@ -16,6 +17,22 @@ namespace Chaptarr.Core.Test.Common
     {
         // Templates belong to this test process only; each callback owns an independent clone.
         private static readonly Dictionary<(bool Postgres, MigrationType Type, string Admin, long? Version), string> Templates = new();
+
+        // Historical migration fixtures use the historical columns, not today's INSERT shape.
+        public static T InsertLegacy<T>(IMainDatabase db, T model) where T : ModelBase
+        {
+            using var connection = db.OpenConnection();
+            var table = TableMapping.Mapper.TableNameMapping(typeof(T));
+            var excluded = TableMapping.Mapper.ExcludeProperties(typeof(T)).Select(property => property.Name).ToHashSet();
+            string[] columns;
+            using (var reader = connection.ExecuteReader($"SELECT * FROM \"{table}\" WHERE 1 = 0"))
+                columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName)
+                    .Where(name => name != "Id" && !excluded.Contains(name) && typeof(T).GetProperty(name) != null).ToArray();
+            var parameters = new DynamicParameters();
+            foreach (var name in columns) parameters.Add(name, typeof(T).GetProperty(name).GetValue(model));
+            model.Id = connection.ExecuteScalar<int>($"INSERT INTO \"{table}\" ({string.Join(",", columns.Select(name => $"\"{name}\""))}) VALUES ({string.Join(",", columns.Select(name => $"@{name}"))}) RETURNING \"Id\"", parameters);
+            return model;
+        }
 
         public static void Run(bool postgres, Action<IMainDatabase> test, MigrationType migrationType = MigrationType.Main, long? desiredVersion = null)
         {

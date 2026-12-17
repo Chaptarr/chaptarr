@@ -54,7 +54,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                     if (response.HasHttpError) throw new HttpException(request, response);
                     return response;
                 });
-                var proxy = new BookInfoProxy(http, null, null, null, null, null, null, null, config, null, logger,
+                var proxy = new BookInfoProxy(http, null, null, null, null, null, null, config, null, logger,
                     new CacheManager(), gate);
                 var events = Proxy<IEventAggregator>((_, _) => null);
                 var author = new AuthorRepository(database, events, logger).Insert(new Author {

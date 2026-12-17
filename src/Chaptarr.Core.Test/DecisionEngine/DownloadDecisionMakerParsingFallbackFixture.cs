@@ -127,6 +127,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
                 return Recalls.Take(limit).ToList();
             }
 
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20) => throw new NotSupportedException();
+
             public List<EditionFtsMatch> RankEditions(
                 IReadOnlyCollection<BookFtsMatch> recalledBooks,
                 IReadOnlyCollection<EditionFtsFieldQuery> fieldQueries,
@@ -2435,9 +2438,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
 
         [TestCase(false)]
         [TestCase(true)]
-        public void known_author_alias_away_from_title_should_preserve_same_media_sibling_rejection(bool includeSibling)
+        public void compatible_author_initials_away_from_title_should_preserve_same_media_sibling_rejection(bool includeSibling)
         {
-            var author = new Author { Id = 1, Name = "J.K. Rowling", Pseudonyms = new List<string> { "Joanne Rowling" } };
+            var author = new Author { Id = 1, Name = "J.K. Rowling" };
             var title = "Harry Potter and the Philosopher's Stone";
             var book = new Book
             {
@@ -2764,9 +2767,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
             }
         }
 
-        [TestCase("Robert Louis Stevenson", "Robert Stevenson")]
-        [TestCase("J K Rowling", "Robert Galbraith")]
-        public void stored_alternate_names_should_supply_evidence_for_different_full_names(string canonical, string alternate)
+        [TestCase("Robert Louis Stevenson", "Robert Stevenson", true)]
+        [TestCase("J K Rowling", "Robert Galbraith", false)]
+        public void stored_pseudonyms_should_not_expand_the_authors_own_name(string canonical, string alternate, bool accepted)
         {
             foreach (var structured in new[] { false, true })
             {
@@ -2778,8 +2781,8 @@ namespace Chaptarr.Core.Test.DecisionEngine
                     Title = alternate + " - Verlockende Angst", Author = structured ? alternate : null,
                     Indexer = "Generic", Categories = new List<int> { 7020 }, PublishDate = DateTime.UtcNow
                 });
-                Assert.That(decision.Approved, Is.True);
-                Assert.That(decision.ToResource().Rejections, Is.Empty);
+                Assert.That(decision.Approved, Is.EqualTo(accepted));
+                Assert.That(decision.ToResource().Rejections.Any(), Is.EqualTo(!accepted));
             }
         }
 

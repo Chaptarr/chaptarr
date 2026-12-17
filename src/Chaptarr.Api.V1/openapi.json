@@ -2094,6 +2094,36 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "searchEligibleOnly",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "ordered",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "sortKey",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortDirection",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2151,6 +2181,8 @@
             "name": "pageSize",
             "in": "query",
             "schema": {
+              "maximum": 500,
+              "minimum": 1,
               "type": "integer",
               "format": "int32",
               "default": 200
@@ -2247,6 +2279,111 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PagedBookApiResource"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/book/shelf/authors": {
+      "get": {
+        "tags": [
+          "Book"
+        ],
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookshelfAuthorCountResource"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/book/shelf": {
+      "get": {
+        "tags": [
+          "Book"
+        ],
+        "parameters": [
+          {
+            "name": "authorIds",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          },
+          {
+            "name": "mediaType",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BookResource"
+                  }
                 }
               }
             }
@@ -16056,6 +16193,22 @@
             "type": "string",
             "nullable": true
           },
+          "filingTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorName": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingBucket": {
+            "type": "string",
+            "nullable": true
+          },
+          "filingAuthorBucket": {
+            "type": "string",
+            "nullable": true
+          },
           "seriesTitle": {
             "type": "string",
             "nullable": true
@@ -16517,6 +16670,20 @@
           },
           "monitored": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BookshelfAuthorCountResource": {
+        "type": "object",
+        "properties": {
+          "authorId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "bookCount": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

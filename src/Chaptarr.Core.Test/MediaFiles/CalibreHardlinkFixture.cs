@@ -24,6 +24,7 @@ using NzbDrone.Core.Http;
 using NzbDrone.Core.Localization;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.Commands;
+using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.RemotePathMappings;
 using NzbDrone.Core.RootFolders;
 using static Chaptarr.Core.Test.Common.InterfaceProxy;
@@ -157,6 +158,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var file = new BookFile
                 {
                     Path = Path.Combine(directory, "old.epub"), CalibreId = 7, Author = author,
+                    MediaInfo = new MediaInfoModel { TagRead = new FileTagRead(1, 20, DateTime.UtcNow.Ticks) },
                     Edition = new Edition { Book = book, Title = "Renamed", Language = "en", Isbn13 = "System.Collections.Generic.List`1[System.String]", Isbn10 = "isbn:0593135202" }
                 };
                 var settings = new CalibreSettings { Host = "calibre.invalid", Library = "test" };
@@ -389,6 +391,11 @@ namespace Chaptarr.Core.Test.MediaFiles
                         : !embed || scenario is "normal" or "missing-older" || scenario.StartsWith("file-symlink") ? CalibreTagUpdateResult.Completed
                         : CalibreTagUpdateResult.Incomplete;
                     Assert.That(outcomes, Is.EqualTo(new[] { expected }), "Requested work must not be reported completed when formats were skipped or embedding failed");
+                }
+
+                if (scenario == "normal")
+                {
+                    Assert.That(file.MediaInfo.TagRead == null, Is.EqualTo(embed));
                 }
 
                 if (scenario == "embed-error")

@@ -6,12 +6,12 @@ namespace NzbDrone.Core.MetadataSource
 {
     public interface IProvideAuthorInfo
     {
-        Author GetAuthorInfo(string chaptarrId, bool useCache = true);
+        Author GetAuthorInfo(string chaptarrId);
         RefreshResult RefreshAuthorInfo(string authorId, string etag = null, bool forceRefresh = false, string expectedPublishedETag = null, bool bypassEtag = false);
     }
 
     public interface IProvideAuthorInfoAsync : IProvideAuthorInfo
     {
-        Task<Author> GetAuthorInfoAsync(string chaptarrId, bool useCache = true);
+        Task<Author> GetAuthorInfoAsync(string chaptarrId);
     }
 }

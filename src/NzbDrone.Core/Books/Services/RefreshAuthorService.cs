@@ -1867,12 +1867,18 @@ namespace NzbDrone.Core.Books
                                     continue;
                                 transaction.Commit();
                             }
-                            target.AudiobookMonitored |= source.AudiobookMonitored;
-                            target.EbookMonitored |= source.EbookMonitored;
-                            target.Editions = _editionService.GetEditionsByBook(target.Id);
-                            target.ForeignEditionId = target.Editions.SingleOrDefault(edition => edition.Monitored)?.ForeignEditionId;
                             deletedSourceIds.Add(source.Id);
-                            PublishIdentityChange(new LibraryIdentityChangedEvent(new[] { source.AuthorId, target.AuthorId }, new[] { source.Id, target.Id }, new[] { source.Id }));
+                            try
+                            {
+                                target.AudiobookMonitored |= source.AudiobookMonitored;
+                                target.EbookMonitored |= source.EbookMonitored;
+                                target.Editions = _editionService.GetEditionsByBook(target.Id);
+                                target.ForeignEditionId = target.Editions.SingleOrDefault(edition => edition.Monitored)?.ForeignEditionId;
+                            }
+                            finally
+                            {
+                                PublishIdentityChange(new LibraryIdentityChangedEvent(new[] { source.AuthorId, target.AuthorId }, new[] { source.Id, target.Id }, new[] { source.Id }));
+                            }
                             _logger.Info("[BOOK-MERGE] Absorbed fileless book {0} into {1}", source.Id, target.Id);
                         }
                         catch (Exception ex)

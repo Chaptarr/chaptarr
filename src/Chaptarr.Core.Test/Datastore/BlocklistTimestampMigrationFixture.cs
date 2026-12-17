@@ -30,7 +30,7 @@ namespace Chaptarr.Core.Test.Datastore
                 using var baselineConnection = baseline.OpenConnection();
                 var connectionString = baselineConnection.ConnectionString;
                 var logger = LogManager.GetCurrentClassLogger();
-                var before = new AuthorRepository(baseline, null, logger).Insert(new Author
+                var before = DualDatabaseFixture.InsertLegacy(baseline, new Author
                 {
                     Name = "Fixture Author",
                     CleanName = "fixtureauthor",

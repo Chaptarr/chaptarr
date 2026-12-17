@@ -107,6 +107,7 @@ namespace Chaptarr.Core.Test.Api.Wanted
 
         private sealed class StubAuthorStatisticsService : IAuthorStatisticsService
         {
+            public List<BookStatistics> GetBookStatistics(IEnumerable<int> bookIds) => throw new NotImplementedException();
             public List<AuthorStatistics> AuthorStatistics() => new();
             public AuthorStatistics AuthorStatistics(int authorId) => new();
             public List<AuthorStatistics> AuthorStatistics(IEnumerable<int> authorIds) => new();

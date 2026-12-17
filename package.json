@@ -1,6 +1,6 @@
 {
   "name": "chaptarr",
-  "version": "0.9.1001",
+  "version": "0.9.1002",
   "description": "Chaptarr",
   "scripts": {
     "build": "webpack --env production --config ./frontend/build/webpack.config.js",
@@ -19,6 +19,7 @@
     "check-author-search": "node frontend/build/check-author-search.cjs",
     "check-author-entry": "node frontend/build/check-author-entry.cjs",
     "check-book-route-guards": "node frontend/build/check-book-route-guards.cjs",
+    "check-bookshelf-live": "node frontend/build/check-bookshelf-live.cjs",
     "check-header-search": "node frontend/build/check-header-search.cjs",
     "check-indexer-nfo": "node frontend/build/check-indexer-nfo.cjs",
     "check-book-cover-scope": "node frontend/build/check-book-cover-scope.cjs",

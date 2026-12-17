@@ -13,6 +13,8 @@ import createDimensionsSelector from 'Store/Selectors/createDimensionsSelector';
 import createUISettingsSelector from 'Store/Selectors/createUISettingsSelector';
 import getAuthorMediaTypeRootFolderStatus from 'Utilities/Author/getAuthorMediaTypeRootFolderStatus';
 import createBookSearchFilter from 'Utilities/Book/createBookSearchFilter';
+import getBookFilingKey from 'Utilities/Book/getBookFilingKey';
+import getBookColumnsForMediaType, { getBookSortKeyForMediaType } from 'Utilities/Book/getBookColumnsForMediaType';
 import isLibraryBook from 'Utilities/Book/isLibraryBook';
 import AuthorDetailsSeries from './AuthorDetailsSeries';
 
@@ -34,6 +36,7 @@ function createMapStateToProps() {
       const rootFolderStatus = getAuthorMediaTypeRootFolderStatus(author, selectedMediaType);
       const effectiveMediaType = rootFolderStatus.mediaType;
       const hasRootFolder = rootFolderStatus.hasRootFolder;
+      const sortKey = getBookSortKeyForMediaType(series.sortKey, effectiveMediaType);
 
       if (!currentSeries) {
         return {
@@ -41,8 +44,8 @@ function createMapStateToProps() {
           label: 'Unknown Series',
           items: [],
           positionMap: {},
-          columns: series.columns,
-          sortKey: series.sortKey,
+          columns: getBookColumnsForMediaType(series.columns, effectiveMediaType),
+          sortKey,
           sortDirection: series.sortDirection,
           isSmallScreen: dimensions.isSmallScreen,
           uiSettings,
@@ -70,8 +73,8 @@ function createMapStateToProps() {
           label: currentSeries.title,
           items: [],
           positionMap,
-          columns: series.columns,
-          sortKey: series.sortKey,
+          columns: getBookColumnsForMediaType(series.columns, effectiveMediaType),
+          sortKey,
           sortDirection: series.sortDirection,
           isSmallScreen: dimensions.isSmallScreen,
           uiSettings,
@@ -103,12 +106,13 @@ function createMapStateToProps() {
       }
 
       let sortedBooks = [];
-      if (series.sortKey === 'position') {
+      if (sortKey === 'position') {
         sortedBooks = _.orderBy(booksInSeries,
-          [(book) => positionOrderMap[book.id], (book) => positionMap[book.id] || ''],
-          [sortDir, sortDir]);
+          [(book) => positionOrderMap[book.id], (book) => positionMap[book.id] || '', (book) => getBookFilingKey(book, 'title'), 'id'],
+          [sortDir, sortDir, 'asc', 'asc']);
       } else {
-        sortedBooks = _.orderBy(booksInSeries, series.sortKey, sortDir);
+        const primary = sortKey === 'title' ? (book) => getBookFilingKey(book, 'title') : sortKey;
+        sortedBooks = _.orderBy(booksInSeries, [primary, (book) => getBookFilingKey(book, 'title'), 'id'], [sortDir, 'asc', 'asc']);
       }
 
       return {
@@ -116,8 +120,8 @@ function createMapStateToProps() {
         label: currentSeries.title,
         items: sortedBooks,
         positionMap,
-        columns: series.columns,
-        sortKey: series.sortKey,
+        columns: getBookColumnsForMediaType(series.columns, effectiveMediaType),
+        sortKey,
         sortDirection: series.sortDirection,
         isSmallScreen: dimensions.isSmallScreen,
         uiSettings,

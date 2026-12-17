@@ -181,7 +181,8 @@ namespace Chaptarr.Core.Test.Datastore
                 var valueColumn = type == MigrationType.Log ? "Message" : "Value";
                 Assert.That(connection.ExecuteScalar<string>($"SELECT \"{valueColumn}\" FROM \"{table}\" WHERE \"Id\"=100"), Is.EqualTo("retained"));
                 if (postgres) Assert.That(State(connection, table), Is.EqualTo("101:false"));
-                Assert.That(connection.ExecuteScalar<int>($"INSERT INTO \"{table}\" ({columns}) VALUES ({values}) RETURNING \"Id\""), Is.EqualTo(101));
+                var nextValues = values.Replace("https://counter.invalid/", "https://counter.invalid/next");
+                Assert.That(connection.ExecuteScalar<int>($"INSERT INTO \"{table}\" ({columns}) VALUES ({nextValues}) RETURNING \"Id\""), Is.EqualTo(101));
             }, migrationType: type);
         }
 

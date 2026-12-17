@@ -29,7 +29,7 @@ namespace Chaptarr.Core.Test.Books
             public Func<Author> OnGet { get; set; }
             public int Calls { get; private set; }
 
-            public Author GetAuthorInfo(string chaptarrId, bool useCache = true)
+            public Author GetAuthorInfo(string chaptarrId)
             {
                 Calls++;
                 if (OnGet != null) return OnGet();

@@ -91,7 +91,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public Dictionary<int, Book> BooksById { get; set; }
             public bool PathFallbackUsed { get; set; }
             public string PathFallbackSuppressedReason { get; set; }
+            public bool HasContradictoryEmbeddedEvidence { get; set; }
         }
+
+        private static bool AllowsV5PathEvidence(bool enabled, bool contradictoryEmbeddedEvidence) =>
+            enabled && !contradictoryEmbeddedEvidence;
 
         private enum EmbeddedEvidenceDisposition
         {
@@ -107,6 +111,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public Dictionary<string, List<string>> ProofTags { get; set; }
             public bool PathFallbackUsed { get; set; }
             public string PathFallbackSuppressedReason { get; set; }
+            public bool HasContradictoryEmbeddedEvidence { get; set; }
             public bool MatchedPinnedFirstCrack { get; set; }
             public string MatchedNarrator { get; set; }
             public string PinnedTargetResult { get; set; }
@@ -842,7 +847,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                             }
 
-                        MatchDecision TryMatchOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags, Dictionary<string, List<string>> v5Tags, bool recover = true)
+                        MatchDecision TryMatchOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags, Dictionary<string, List<string>> v5Tags,
+                            bool recover = true, bool memberContradiction = false)
                         {
                             string pinnedFailure = null;
                             // If this import was grabbed for a specific book with a pinned edition (ManualAdd / AnyEditionOk=false),
@@ -908,6 +914,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 match = holyGrailEvaluation?.Match;
                             }
 
+                            var contradictoryEmbeddedEvidence = memberContradiction || holyGrailEvaluation?.HasContradictoryEmbeddedEvidence == true;
                             var triedUnscopedFallback = false;
                             if (match == null && allowUnscopedFallback)
                             {
@@ -925,8 +932,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     }, mediaType, restrictToAuthorId: null, disablePathFallback: isRestrictedAuthorRootFolder || disablePathFallback, inferAuthorFromPathDuringPathFallback: false, unscoped: true, hardAllowedBookIds: hardAllowedBookIds, useSharedGroupText: useSharedGroupText),
                                     rejections);
                                 match = holyGrailEvaluation?.Match;
+                                contradictoryEmbeddedEvidence |= holyGrailEvaluation?.HasContradictoryEmbeddedEvidence == true;
                             }
 
+                            result.HasContradictoryEmbeddedEvidence |= contradictoryEmbeddedEvidence;
                             AuthorSuggestion potentialAuthor = null;
                             string unmatchedReason = null;
                             var matchedViaV5Recovery = false;
@@ -948,7 +957,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     v5Tags,
                                     mediaType,
                                     allowAuthorImport,
-                                    usePathAsTagsFallback,
+                                    AllowsV5PathEvidence(usePathAsTagsFallback, contradictoryEmbeddedEvidence),
                                     v5QuestionsWithoutSuggestion,
                                     hardAllowedBookIds);
                                 if (recovery.match != null)
@@ -981,6 +990,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 BooksById = holyGrailEvaluation?.BooksById,
                                 PathFallbackUsed = holyGrailEvaluation?.PathFallbackUsed ?? false,
                                 PathFallbackSuppressedReason = holyGrailEvaluation?.PathFallbackSuppressedReason,
+                                HasContradictoryEmbeddedEvidence = contradictoryEmbeddedEvidence,
                                 MatchedPinnedFirstCrack = false,
                                 PinnedTargetResult = pinnedFirstCrack != null ? "failed" : null,
                                 PinnedTargetFailure = pinnedFirstCrack != null ? pinnedFailure : null,
@@ -1088,7 +1098,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags, recover: false);
                             if (decision.Match == null && allowV5Identification)
                             {
-                                decision = TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags);
+                                var memberContradiction = decision.HasContradictoryEmbeddedEvidence || unit.Files.Any(file =>
+                                    probeCache.TryGetValue(file.Path, out var probe) && probe.HasContradictoryEmbeddedEvidence);
+                                decision = TryMatchOne(unitFile, unitFile.AllTags, unitFile.AllTags, memberContradiction: memberContradiction);
                             }
 
                             foreach (var file in unit.Files)
@@ -1354,10 +1366,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 // This aligns with "match first, group after" behavior and prevents flat-folder collapse.
                 if (perFileMatching && files.Count > 1)
                 {
-                    (FileMatch match, List<CandidateRejection> rejections) TryMatchUnscopedOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags)
+                    (FileMatch match, List<CandidateRejection> rejections, bool contradictoryEmbeddedEvidence) TryMatchUnscopedOne(DiscoveredFileWithMetadata f, Dictionary<string, List<string>> tags)
                     {
                         var rejections = new List<CandidateRejection>();
-                        var match = RunWithRejectionCapture(
+                        var evaluation = RunWithRejectionCapture(
                             "unrestricted",
                             () => EvaluateHolyGrailMatchFileInternal(new DiscoveredFileWithMetadata
                             {
@@ -1366,10 +1378,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 Modified = f.Modified,
                                 AllTags = tags,
                                 DurationSeconds = f.DurationSeconds
-                            }, mediaType, null, disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds)?.Match,
+                            }, mediaType, null, disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds),
                             rejections);
 
-                        return (match, match != null ? null : NullIfEmpty(rejections));
+                        var contradictoryEmbeddedEvidence = evaluation?.HasContradictoryEmbeddedEvidence == true;
+                        result.HasContradictoryEmbeddedEvidence |= contradictoryEmbeddedEvidence;
+                        return (evaluation?.Match, evaluation?.Match != null ? null : NullIfEmpty(rejections), contradictoryEmbeddedEvidence);
                     }
 
                     Dictionary<string, List<string>> GetTagsForUnscopedMatch(DiscoveredFileWithMetadata f)
@@ -1383,14 +1397,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         return new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                     }
 
-                    var probeCache = new Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections)>(PathEqualityComparer.Instance);
+                    var probeCache = new Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections, bool ContradictoryEmbeddedEvidence)>(PathEqualityComparer.Instance);
                     FileMatch ProbeForGrouping(DiscoveredFileWithMetadata file)
                     {
                         if (!probeCache.TryGetValue(file.Path, out var cached))
                         {
                             var tags = GetTagsForUnscopedMatch(file);
                             var decision = TryMatchUnscopedOne(file, tags);
-                            cached = (tags, decision.match, decision.rejections);
+                            cached = (tags, decision.match, decision.rejections, decision.contradictoryEmbeddedEvidence);
                             probeCache[file.Path] = cached;
                         }
 
@@ -1433,7 +1447,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         isDirectChildOfRootFolder = false;
                     }
 
-                    void MatchPerFile(IEnumerable<DiscoveredFileWithMetadata> subset, Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections)> cachedMatches = null)
+                    void MatchPerFile(IEnumerable<DiscoveredFileWithMetadata> subset, Dictionary<string, (Dictionary<string, List<string>> Tags, FileMatch Match, List<CandidateRejection> Rejections, bool ContradictoryEmbeddedEvidence)> cachedMatches = null)
                     {
                         foreach (var file in subset)
                         {
@@ -1447,12 +1461,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             Dictionary<string, List<string>> tags;
                             FileMatch m;
                             List<CandidateRejection> rejections;
+                            bool contradictoryEmbeddedEvidence;
 
                             if ((cachedMatches ?? probeCache).TryGetValue(file.Path, out var cached))
                             {
                                 tags = cached.Tags ?? GetTagsForUnscopedMatch(file);
                                 m = cached.Match;
                                 rejections = cached.Rejections;
+                                contradictoryEmbeddedEvidence = cached.ContradictoryEmbeddedEvidence;
                             }
                             else
                             {
@@ -1460,6 +1476,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 var res = TryMatchUnscopedOne(file, tags);
                                 m = res.match;
                                 rejections = res.rejections;
+                                contradictoryEmbeddedEvidence = res.contradictoryEmbeddedEvidence;
                             }
 
                             if (m != null)
@@ -1489,9 +1506,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                             tags,
                                             mediaType,
                                             file.Path,
-                                            usePathAsTagsFallback &&
-                                            !disablePathFallback &&
-                                            !HasContradictoryFallbackDisposition(rejections),
+                                            AllowsV5PathEvidence(usePathAsTagsFallback && !disablePathFallback &&
+                                                !HasContradictoryFallbackDisposition(rejections), contradictoryEmbeddedEvidence),
                                             v5QuestionsWithoutSuggestion);
                                         if (v5Suggested != null)
                                         {
@@ -1573,7 +1589,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 cancellationToken.ThrowIfCancellationRequested();
                                 var tags = GetTagsForUnscopedMatch(sample);
                                 var result = TryMatchUnscopedOne(sample, tags);
-                                sampleMatchCache[sample.Path] = (tags, result.match, result.rejections);
+                                sampleMatchCache[sample.Path] = (tags, result.match, result.rejections, result.contradictoryEmbeddedEvidence);
                             }
                         }
 
@@ -1600,6 +1616,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         var groupMatchResult = subgroup.Files.Count == files.Count ? initialGroupResult :
                             TryMatchWithHolyGrail(subgroupFile, mediaType, disablePathFallback: true, hardAllowedBookIds);
                         var match = groupMatchResult?.Match;
+                        var groupHasContradictoryEmbeddedEvidence = groupMatchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                         if (match == null && usePathAsTagsFallback && !disablePathFallback)
                         {
                             PopulateSampleMatchCache();
@@ -1619,9 +1636,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     subgroup.Files.Count);
                                 groupMatchResult = TryMatchWithHolyGrail(subgroupFile, mediaType, disablePathFallback, hardAllowedBookIds);
                                 match = groupMatchResult?.Match;
+                                groupHasContradictoryEmbeddedEvidence |= groupMatchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                             }
                         }
 
+                        result.HasContradictoryEmbeddedEvidence |= groupHasContradictoryEmbeddedEvidence;
                         if (match != null)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -1709,8 +1728,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         {
                             try
                             {
-                                var subgroupHasContradictoryEvidence = sampleMatchCache.Values.Any(item =>
-                                    HasContradictoryFallbackDisposition(item.Rejections));
+                                var subgroupHasContradictoryEvidence = groupHasContradictoryEmbeddedEvidence ||
+                                    sampleMatchCache.Values.Any(item => item.ContradictoryEmbeddedEvidence || HasContradictoryFallbackDisposition(item.Rejections));
                                 var v5Suggested = TryV5SuggestionWithPathFallback(
                                     subgroupTags,
                                     mediaType,
@@ -1855,6 +1874,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 _logger.Debug("[NON-RESTRICT][HOLY-GRAIL-START] path='{0}' media={1}", representative.Path, mediaType);
                 var matchResult = TryMatchWithHolyGrail(groupFile, mediaType, disablePathFallback, hardAllowedBookIds);
+                result.HasContradictoryEmbeddedEvidence |= matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
                 _logger.Debug("[NON-RESTRICT][HOLY-GRAIL-END] path='{0}' matched={1}", representative.Path, matchResult?.Match != null);
 
                 if (matchResult?.Match != null)
@@ -1910,17 +1930,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     V5SuggestionInfo v5Suggested = null;
                     if (allowV5Identification)
                     {
-                        var groupedPathFallbackWasContradictory = string.Equals(
-                            matchResult?.Evaluation?.PathFallbackSuppressedReason,
-                            "blocked_by_embedded_contradiction",
-                            StringComparison.OrdinalIgnoreCase);
                         v5Suggested = TryV5SuggestionWithPathFallback(
                             homogeneousTags,
                             mediaType,
                             representative.Path,
-                            usePathAsTagsFallback &&
-                            !disablePathFallback &&
-                            !groupedPathFallbackWasContradictory,
+                            AllowsV5PathEvidence(usePathAsTagsFallback && !disablePathFallback, matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true),
                             v5QuestionsWithoutSuggestion);
                     }
 
@@ -2326,6 +2340,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             "scoped",
                             () => EvaluateHolyGrailMatchFileInternal(file, mediaType, restrictToAuthorId.Value, disablePathFallback: disablePathFallback, inferAuthorFromPathDuringPathFallback: true, unscoped: false, hardAllowedBookIds: hardAllowedBookIds),
                             rejections);
+                        result.HasContradictoryEmbeddedEvidence |= evaluation?.HasContradictoryEmbeddedEvidence == true;
                         var match = evaluation?.Match;
                         if (match != null)
                         {
@@ -2360,7 +2375,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     embeddedTags,
                                     mediaType,
                                     allowAuthorImport,
-                                    usePathAsTagsFallback,
+                                    AllowsV5PathEvidence(usePathAsTagsFallback, evaluation?.HasContradictoryEmbeddedEvidence == true),
                                     v5QuestionsWithoutSuggestion,
                                     hardAllowedBookIds);
                                 if (recovery.match != null)
@@ -2425,6 +2440,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 // Unrestricted mode: search all authors
                 var matchResult = TryMatchWithHolyGrail(file, mediaType, disablePathFallback, hardAllowedBookIds);
+                result.HasContradictoryEmbeddedEvidence |= matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true;
 
                 if (matchResult?.Match != null)
                 {
@@ -2451,15 +2467,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         V5SuggestionInfo v5Suggested = null;
                         if (allowV5Identification)
                         {
-                            var localPathFallbackWasContradictory = string.Equals(
-                                matchResult?.Evaluation?.PathFallbackSuppressedReason,
-                                "blocked_by_embedded_contradiction",
-                                StringComparison.OrdinalIgnoreCase);
                             v5Suggested = TryV5SuggestionWithPathFallback(
                                 file.AllTags,
                                 mediaType,
                                 file.Path,
-                                usePathAsTagsFallback && !localPathFallbackWasContradictory,
+                                AllowsV5PathEvidence(usePathAsTagsFallback, matchResult?.Evaluation?.HasContradictoryEmbeddedEvidence == true),
                                 v5QuestionsWithoutSuggestion);
                         }
 
@@ -3305,11 +3317,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     FileMatch proof = null;
                     if (exact.Count > 0)
                     {
-                        var identity = TryBuildIdentifierCandidateProof(edition, exact, CategorizeTagsForHolyGrail(tags), authorId, out _, LoadCatalog);
-                        if (identity != null)
+                        // The scope and each captured destination are already verified above.
+                        // Prove every copy separately so ambiguous imports remain on hold.
+                        var text = IdentifierProofTags(CategorizeTagsForHolyGrail(tags), exact);
+                        var narrators = ReleaseNarratorEvidenceExtractor.GetKnownNarratorNames(edition);
+                        var title = string.IsNullOrWhiteSpace(edition.Title)
+                            ? _containmentValidator.GetEditionTitleEvidence(edition.Book.Title, text, knownNarrators: narrators)
+                            : GetCandidateEditionTitleEvidence(edition.Title, edition.Language, text, edition.Book, LoadCatalog, knownNarrators: narrators);
+                        if (title?.Count > 0)
                         {
-                            var provenance = BuildIdentifierMatchProvenance(exact, GetConfiguredMatchingStrictness(), out var identityProof, tags, identity);
-                            proof = CreateFileMatchFromEdition(file, edition, provenance, identityProof);
+                            proof = CreateFileMatchFromEdition(file, edition);
+                            AddIdentifierEvidence(proof, exact, text, true, title);
                         }
                     }
 
@@ -4280,84 +4298,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 ? CategorizeTagsForHolyGrail(embeddedTags)
                 : new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             var stopwatch = Stopwatch.StartNew();
-            var identifierEvidence = ExtractIdentifierEvidence(file, embeddedTags);
-            var shortCircuitEdition = TryShortCircuitByIdentifierCandidates(
-                identifierEvidence,
-                mediaType,
-                out var winningIdentifierEvidence);
-            if (shortCircuitEdition != null &&
-                hardAllowedBookIds?.Count > 0 &&
-                !hardAllowedBookIds.Contains(shortCircuitEdition.BookId))
-            {
-                RecordCapturePhaseRejection(
-                    "identifier",
-                    "HARD_BOOK_CONSTRAINT",
-                    $"identifier BookId={shortCircuitEdition.BookId} is outside the provider-resolved work boundary");
-                shortCircuitEdition = null;
-                winningIdentifierEvidence = new List<IdentifierEvidenceCandidate>();
-            }
-            IdentifierCandidateProof identifierCandidateProof = null;
-            if (shortCircuitEdition != null)
-            {
-                identifierCandidateProof = TryBuildIdentifierCandidateProof(
-                    shortCircuitEdition,
-                    winningIdentifierEvidence,
-                    mainTags,
-                    restrictToAuthorId,
-                    out var identifierProofFailure);
-                if (identifierCandidateProof == null)
-                {
-                    RecordCapturePhaseRejection(
-                        "identifier",
-                        identifierProofFailure,
-                        $"identifier candidate EditionId={shortCircuitEdition.Id} did not satisfy the shared author/title proof");
-                    shortCircuitEdition = null;
-                    winningIdentifierEvidence = new List<IdentifierEvidenceCandidate>();
-                }
-            }
-            if (shortCircuitEdition != null)
-            {
-                // The provider identifier selected this exact edition candidate. It is not identity proof:
-                // the candidate reached this point only after the same author/title compatibility checks
-                // used by ordinary matching.
-                stopwatch.Stop();
-                var identifierSources = winningIdentifierEvidence
-                    .Select(evidence => evidence.Source)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                var identifierRoute = identifierSources.Count > 1
-                    ? "combined_identifier"
-                    : string.Equals(identifierSources.SingleOrDefault(), "filename", StringComparison.OrdinalIgnoreCase)
-                        ? "filename_identifier"
-                        : "embedded_identifier";
-                _logger.Debug("[HOLY-GRAIL] SHORT-CIRCUIT: Provider identifier from {0} selected Edition='{1}' and current author/title proof confirmed it",
-                    string.Join(" and ", identifierSources),
-                    shortCircuitEdition.Title);
-                var identifierProvenance = BuildIdentifierMatchProvenance(
-                    winningIdentifierEvidence,
-                    matchingStrictness,
-                    out var identifierProof,
-                    embeddedTags,
-                    identifierCandidateProof);
-                var identifierMatch = CreateFileMatchFromEdition(
-                    file,
-                    shortCircuitEdition,
-                    identifierProvenance,
-                    identifierProof);
-                FinalizeMatchProvenance(
-                    identifierMatch,
-                    embeddedTags,
-                    matchingStrictness,
-                    BuildDecisionRoute(identifierRoute, unscoped, restrictToAuthorId.HasValue));
-                return new HolyGrailEvaluation
-                {
-                    Match = identifierMatch,
-                    WinningTags = embeddedTags,
-                    PathFallbackUsed = false
-                };
-            }
-
-            if (!hasEmbeddedTags && !usePathAsTagsFallback)
+            var fileDurationSeconds = file.DurationSeconds;
+            var asins = ExtractIdentifierEvidence(file, embeddedTags);
+            if (!hasEmbeddedTags && asins.Count == 0 && !usePathAsTagsFallback)
             {
                 _logger.Debug("[HOLY-GRAIL] No embedded tags for '{0}' (path/filename matching disabled)",
                     Path.GetFileName(file.Path));
@@ -4375,15 +4318,13 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 unscoped ? " (unscoped)" : "",
                 Path.GetFileName(file.Path));
 
-            var fileDurationSeconds = file.DurationSeconds;
             if (!fileDurationSeconds.HasValue && mediaType == BookMediaType.Audiobook && _mediaInfoExtractor != null)
             {
                 fileDurationSeconds = MediaDuration.FromTimeSpan(_mediaInfoExtractor.GetDuration(file.Path));
             }
 
-            // No author pre-discovery from tags. FTS searches ALL authors — BM25 naturally
-            // ranks candidates with matching author names higher since author tokens are in the query.
-            // Only use restrictToAuthorId if the caller explicitly provides it.
+            // Explicit scope remains trusted. Otherwise embedded-tag recall first identifies
+            // plausible local owners from the observed values; their books still need full proof.
             int? authorId = unscoped ? null : restrictToAuthorId;
             string authorName = null;
             if (authorId.HasValue)
@@ -4396,22 +4337,54 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             var embeddedContradiction = false;
             var mainTokens = new List<string>();
 
-            // Attempt 1: embedded tags (preferred)
-            if (hasEmbeddedTags)
+            // Identifiers replace broad recall only. Every candidate goes through the
+            // same author, edition, strictness and ranking checks as ordinary tags.
+            IReadOnlyList<IdentifierEvidenceCandidate> winningIds = null;
+            FtsSmokeTestResult TryIdentifier(IReadOnlyList<IdentifierEvidenceCandidate> identifiers)
             {
-                // Step 1: Extract matchable tags (excludes comments, trash, cover art, genre, etc.)
-                // Tokenize main tags (excluding comments)
-                mainTokens = TokenizeForHolyGrail(mainTags);
-                _logger.Debug("[HOLY-GRAIL] Main tokens: {0}", mainTokens.Count);
+                if (identifiers.Count == 0 || _editionRepository == null) return null;
+                var phase = identifiers[0].IsIsbn ? "isbn" : "asin";
+                FtsSmokeTestResult Reject(string reason)
+                {
+                    // Identifier failures explain the shortcut only. They cannot veto ordinary fallback.
+                    RecordCapturePhaseRejection(phase, "IDENTIFIER_REJECTED", reason);
+                    RecordTrace("identifier_rejected", phase, reason: reason, filePath: file.Path);
+                    if (_logger.IsTraceEnabled)
+                        _logger.Trace("[MATCH-REJECT] {0} {1} {2}", TraceValue(file.Path), phase, reason);
+                    return null;
+                }
 
-                // Try FTS with main tags
-                var matchResult = RunFtsWithSmokeTest(authorId, mainTokens, mediaType, "main-tags", mainTags, file.Path,
-                    rejections: embeddedRejections,
-                    fileDurationSeconds: fileDurationSeconds,
-                    onContradictoryEvidence: () => embeddedContradiction = true,
-                    groupMemberTags: file.GroupMemberTags,
-                    hardAllowedBookIds: hardAllowedBookIds,
-                    useSharedGroupText: useSharedGroupText);
+                var editions = ResolveIdentifierEditions(identifiers, mediaType, hardAllowedBookIds, out var ids, out var failure);
+                if (editions?.Count is not > 0) return Reject(failure ?? "NO_ELIGIBLE_EDITION");
+
+                var tags = IdentifierProofTags(mainTags, ids);
+                var memberTags = file.GroupMemberTags?.Count > 1 && ids[0].IsIsbn
+                    ? file.GroupMemberTags.Select(member => IdentifierProofTags(member, ids)).ToList()
+                    : file.GroupMemberTags;
+                var rejected = new List<CandidateRejection>();
+                var result = RunFtsWithSmokeTest(authorId, TokenizeForHolyGrail(tags), mediaType, phase, tags, file.Path,
+                    rejections: rejected, fileDurationSeconds: fileDurationSeconds, groupMemberTags: memberTags,
+                    hardAllowedBookIds: hardAllowedBookIds, useSharedGroupText: useSharedGroupText, identifierEditions: editions);
+                if (result == null) return Reject(rejected.FirstOrDefault()?.Reason ?? "NO_ELIGIBLE_EDITION");
+                if (!result.IdentityProof.Has(MatchIdentityRole.Title)) return Reject("TITLE_NOT_IN_TAGS");
+                if (!authorId.HasValue && !result.IdentityProof.Has(MatchIdentityRole.Author)) return Reject("AUTHOR_NOT_IN_TAGS");
+
+                winningIds = ids;
+                return result;
+            }
+
+            if (hasEmbeddedTags || asins.Count > 0)
+            {
+                var matchResult = TryIdentifier(asins) ?? TryIdentifier(ExtractIsbnEvidence(mainTags));
+                if (matchResult == null && hasEmbeddedTags)
+                {
+                    mainTokens = TokenizeForHolyGrail(mainTags);
+                    matchResult = RunFtsWithSmokeTest(authorId, mainTokens, mediaType, "main-tags", mainTags, file.Path,
+                        rejections: embeddedRejections, fileDurationSeconds: fileDurationSeconds,
+                        onContradictoryEvidence: () => embeddedContradiction = true,
+                        groupMemberTags: file.GroupMemberTags, hardAllowedBookIds: hardAllowedBookIds,
+                        useSharedGroupText: useSharedGroupText);
+                }
                 var match = matchResult?.Match;
                 if (match != null)
                 {
@@ -4427,15 +4400,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         matchResult.MatchedVia,
                         matchResult.Provenance,
                         matchResult.IdentityProof);
-                    FinalizeMatchProvenance(
-                        fileMatch,
-                        embeddedTags,
-                        matchingStrictness,
-                        BuildDecisionRoute("embedded_tags", unscoped, restrictToAuthorId.HasValue));
+                    var route = "embedded_tags";
+                    if (winningIds != null)
+                    {
+                        AddIdentifierEvidence(fileMatch, winningIds, embeddedTags, authorId.HasValue);
+                        route = winningIds.Any(value => value.Source != winningIds[0].Source) ? "combined_identifier"
+                            : winningIds[0].Source == "filename" ? "filename_identifier" : "embedded_identifier";
+                    }
+
+                    FinalizeMatchProvenance(fileMatch, embeddedTags, matchingStrictness,
+                        BuildDecisionRoute(route, unscoped, restrictToAuthorId.HasValue));
                     return new HolyGrailEvaluation
                     {
                         Match = fileMatch,
-                        WinningTags = mainTags,
+                        WinningTags = winningIds == null ? mainTags : embeddedTags,
                         BooksById = matchResult.BooksById,
                         PathFallbackUsed = false
                     };
@@ -4469,7 +4447,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         Match = null,
                         WinningTags = embeddedTags,
                         PathFallbackUsed = false,
-                        PathFallbackSuppressedReason = "blocked_by_embedded_contradiction"
+                        PathFallbackSuppressedReason = "blocked_by_embedded_contradiction",
+                        HasContradictoryEmbeddedEvidence = true
                     };
                 }
 
@@ -4544,7 +4523,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     Match = null,
                     WinningTags = embeddedTags,
                     PathFallbackUsed = false,
-                    PathFallbackSuppressedReason = usePathAsTagsFallback ? null : pathFallbackSuppressedReason
+                    PathFallbackSuppressedReason = usePathAsTagsFallback ? null : pathFallbackSuppressedReason,
+                    HasContradictoryEmbeddedEvidence = embeddedDisposition == EmbeddedEvidenceDisposition.ContradictoryEvidence
                 };
             }
 
@@ -5386,14 +5366,33 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 return Services.BookImportUnitGroupingService.TokenizeForLeftoverGate(text);
             }
 
-                private List<string> TokenizeForLeftoverGateSequence(string text)
+                private List<string> TokenizeForLeftoverGateSequence(string text) =>
+                    TokenizeForLeftoverGateSequence(text, null);
+
+                private List<string> TokenizeForLeftoverGateSequence(
+                    string text, List<(int Start, int End)> tokenSpans)
                 {
                     if (string.IsNullOrWhiteSpace(text))
                     {
                         return new List<string>();
                     }
 
-                text = StringSuperNormalizer.NormalizeForFts(text);
+                IReadOnlyList<(int Start, int End)> normalizedSpans = null;
+                if (tokenSpans == null)
+                {
+                    text = StringSuperNormalizer.NormalizeForFts(text);
+                }
+                else
+                {
+                    // The mapped form follows the exact FTS normalization order, including
+                    // possessives, rather than using the release parser's different tokenizer.
+                    var possessive = StringSuperNormalizer.PossessiveRegex;
+                    var sourceSpans = MapSingleCharacterReplacements(text, IdentitySourceSpans(text), possessive);
+                    var normalized = UnicodeComparisonNormalizer.NormalizeTextWithSourceSpans(possessive.Replace(text, "s"));
+                    normalizedSpans = normalized.SourceSpans.Select(span =>
+                        (sourceSpans[span.Start].Start, sourceSpans[span.End - 1].End)).ToList();
+                    text = normalized.Text;
+                }
 
                 text = System.Text.RegularExpressions.Regex.Replace(text, @"[–—-]", " ");
                 text = text.Replace('.', ' ');
@@ -5450,6 +5449,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                     var matches = UnicodeComparisonNormalizer.WordSpans(text.ToLowerInvariant());
                     var tokens = new List<string>();
+                    void AddToken(string token, int start)
+                    {
+                        tokens.Add(token);
+                        tokenSpans?.Add((normalizedSpans[start].Start, normalizedSpans[start + token.Length - 1].End));
+                    }
+
                     foreach (var m in matches)
                     {
                         var tok = m.Value;
@@ -5460,12 +5465,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                         if (TrySplitNumericPackagingToken(tok, out var prefix, out var numericSuffix))
                         {
-                            tokens.Add(prefix);
-                            tokens.Add(numericSuffix);
+                            AddToken(prefix, m.Index);
+                            AddToken(numericSuffix, m.Index + prefix.Length);
                             continue;
                         }
 
-                        tokens.Add(tok);
+                        AddToken(tok, m.Index);
                     }
 
                     return tokens;
@@ -5571,7 +5576,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             Action onContradictoryEvidence = null,
             IReadOnlyList<Dictionary<string, List<string>>> groupMemberTags = null,
             IReadOnlySet<int> hardAllowedBookIds = null,
-            bool useSharedGroupText = false)
+            bool useSharedGroupText = false,
+            IReadOnlyDictionary<int, Edition> identifierEditions = null)
         {
             string Truncate(string value, int maxLen)
             {
@@ -5588,13 +5594,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             if (rejections == null && captureContext?.Rejections != null)
             {
                 rejections = captureContext.Rejections;
-                maxRejections = captureContext.MaxRejections;
+                // Keep the full path rejection budget. Losing a contradiction can change V5 recovery.
+                maxRejections = captureContext.MaxRejections + rejections.Count(r => r.Reason == "IDENTIFIER_REJECTED");
                 if (!string.IsNullOrWhiteSpace(captureContext.Scope))
                 {
                     rejectionPhase = $"{captureContext.Scope}/{phase}";
                 }
             }
 
+            // Cheap title misses must not crowd out near matches rejected on other evidence.
+            var titleMissesToTrace = _logger.IsTraceEnabled ? 3 : 0;
+            var otherRejectionsToTrace = _logger.IsTraceEnabled ? 8 : 0;
             bool CanRecord() => rejections != null && rejections.Count < maxRejections;
             void MarkContradictoryEvidence() => onContradictoryEvidence?.Invoke();
 
@@ -5627,6 +5637,16 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 string detail = null,
                 string fallbackDisposition = null)
             {
+                if (reason == "CONTAINMENT_FAILED" ? titleMissesToTrace > 0 : otherRejectionsToTrace > 0)
+                {
+                    if (reason == "CONTAINMENT_FAILED") titleMissesToTrace--;
+                    else otherRejectionsToTrace--;
+                    var explanation = reason == "CONTAINMENT_FAILED" && string.IsNullOrWhiteSpace(detail)
+                        ? "no accepted title evidence" : detail;
+                    _logger.Trace("[MATCH-REJECT] {0} {1} edition={2} '{3}' {4} {5}",
+                        TraceValue(filePath), rejectionPhase, candidate?.EditionId, TraceValue(candidate?.EditionTitle), reason, TraceValue(explanation));
+                }
+
                 if (IsMatchingTraceEnabled())
                 {
                     RecordTrace("candidate_rejected", rejectionPhase, candidate, reason, Truncate(detail, 200), filePath);
@@ -5684,9 +5704,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 var authorRejectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<int> admittedAuthorIds = null;
+                var catalogNames = new Dictionary<int, string>();
 
                 var stagedFieldQueries = new List<EditionFtsFieldQuery>();
-                var stagedGroupFields = new List<GroupPhysicalField>();
+                var evidenceByBook = new Dictionary<int, OwnerResidualEvidence>();
+                OwnerResidualEvidence EvidenceFor(EditionFtsMatch candidate) => evidenceByBook[candidate.BookId];
                 List<EditionFtsMatch> ftsResults;
                 {
                     Action<EditionFtsTraceEvent> trace = IsMatchingTraceEnabled()
@@ -5699,7 +5722,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         Step = "staged_matching",
                         Terms = tokens.ToList()
                     });
-                    var recalledBooks = _editionFtsRepository.RecallBooks(authorId, tokens, mediaType, trace, limit: 20);
                     var authorsToConsume = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
                     var authorFields = allTags
                         .Where(pair => !IsExcludedFromMatching(pair.Key) && pair.Value != null)
@@ -5707,6 +5729,39 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         .Where(value => !string.IsNullOrWhiteSpace(value))
                         .Select(value => (Value: value, Tokens: ReleaseTitleMatchScorer.TokenizeWithSpans(value)))
                         .ToList();
+
+                    IReadOnlyList<string> NormalizeIdentityNames(IEnumerable<string> names) =>
+                        names.Where(name => !string.IsNullOrWhiteSpace(name))
+                            .Select(name => name.Trim())
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+
+                    (string ProvenName, bool HasPossibleSpan) EvaluateEmbeddedAuthorNames(IReadOnlyList<string> identityNames)
+                    {
+                        var possibleSpan = false;
+                        foreach (var name in identityNames)
+                        {
+                            var expectedName = AuthorNameMatcher.PrepareName(name);
+                            foreach (var field in authorFields)
+                            {
+                                foreach (var span in AuthorNameMatcher.FindNameSpans(field.Value, field.Tokens, expectedName))
+                                {
+                                    possibleSpan = true;
+                                    if (AuthorNameMatcher.IsCoherentNameSpan(field.Value, field.Tokens, span))
+                                    {
+                                        return (name, false);
+                                    }
+                                }
+                            }
+
+                            if (TryBuildExactGroupIdentitySpanProof(name, groupMemberTags, out _))
+                            {
+                                return (name, false);
+                            }
+                        }
+
+                        return (null, possibleSpan);
+                    }
 
                     IReadOnlyList<string> ResolveAuthorIdentityNames(BookFtsMatch recalledBook)
                     {
@@ -5728,23 +5783,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     names.Add(author.Name);
                                 }
 
-                                names.AddRange(author.Pseudonyms ?? new List<string>());
+                                // Stored spellings can belong to a different credited persona.
+                                // names.AddRange(author.Pseudonyms ?? new List<string>());
                             }
                         }
                         catch (Exception ex)
                         {
                             _logger.Debug(
                                 ex,
-                                "[HOLY-GRAIL][{0}] Could not load pseudonyms for recalled author {1}; using the recalled canonical name",
+                                "[HOLY-GRAIL][{0}] Could not load author {1}, using the name from book recall",
                                 phase,
                                 recalledBook.AuthorId);
                         }
 
-                        return names
-                            .Where(name => !string.IsNullOrWhiteSpace(name))
-                            .Select(name => name.Trim())
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .ToList();
+                        return NormalizeIdentityNames(names);
                     }
 
                     (bool Proven, bool TrustedScope, string ProvenName, IReadOnlyList<string> IdentityNames, bool HasPossibleSpan)
@@ -5756,34 +5808,89 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         }
 
                         var cacheKey = AuthorGateKey(recalledBook.AuthorId, recalledBook.AuthorName);
-                        if (!authorGateCache.TryGetValue(cacheKey, out var cached))
+                        if (!authorGateCache.TryGetValue(cacheKey, out var cached) ||
+                            (admittedAuthorIds != null && (!catalogNames.TryGetValue(recalledBook.AuthorId, out var name) ||
+                                !string.Equals(name, recalledBook.AuthorName, StringComparison.Ordinal))))
                         {
+                            // A refresh can commit a new canonical name during this match.
+                            // Do not reuse proof for the earlier catalog identity in that case.
                             var identityNames = ResolveAuthorIdentityNames(recalledBook);
                             var trustedScope = authorId.HasValue && recalledBook.AuthorId == authorId.Value;
-                            string provenName = null;
-                            if (!authorId.HasValue)
-                            {
-                                provenName = identityNames.FirstOrDefault(name =>
-                                {
-                                    var expectedName = AuthorNameMatcher.PrepareName(name);
-                                    return authorFields.Any(field => AuthorNameMatcher.ContainsAuthorName(expectedName, field.Value, field.Tokens)) ||
-                                        TryBuildExactGroupIdentitySpanProof(name, groupMemberTags, out _);
-                                });
-                            }
+                            var (provenName, possibleSpan) = authorId.HasValue
+                                ? ((string)null, false)
+                                : EvaluateEmbeddedAuthorNames(identityNames);
 
                             cached = (
                                 Proven: trustedScope || provenName != null,
                                 TrustedScope: trustedScope,
                                 ProvenName: provenName,
                                 IdentityNames: identityNames,
-                                HasPossibleSpan: !authorId.HasValue && provenName == null && identityNames
-                                    .Select(AuthorNameMatcher.PrepareName)
-                                    .Any(name => authorFields.Any(field =>
-                                        AuthorNameMatcher.FindNameSpans(field.Value, field.Tokens, name).Any())));
+                                HasPossibleSpan: possibleSpan);
                             authorGateCache[cacheKey] = cached;
+                            catalogNames[recalledBook.AuthorId] = recalledBook.AuthorName;
                         }
 
                         return cached;
+                    }
+
+                    List<BookFtsMatch> recalledBooks;
+                    if (identifierEditions != null)
+                    {
+                        recalledBooks = identifierEditions.Values.Select(hit => hit.Book)
+                            .DistinctBy(book => book.Id)
+                            .Select(book => new BookFtsMatch
+                            {
+                                BookId = book.Id, BookTitle = book.Title, AuthorId = book.AuthorId,
+                                AuthorName = book.Author?.Name, SeriesName = book.SeriesName, SeriesPosition = book.SeriesPosition
+                            }).ToList();
+                    }
+                    // Kept small on purpose. Saving other changes for matching rework.
+                    else if (!authorId.HasValue && phase == "main-tags")
+                    {
+                        var ownerTimer = Stopwatch.StartNew();
+                        admittedAuthorIds = new HashSet<int>();
+                        var authors = _authorService?.GetAllAuthors() ?? new List<Author>();
+                        foreach (var author in authors)
+                        {
+                            if (author == null || author.Id <= 0 || string.IsNullOrWhiteSpace(author.Name))
+                            {
+                                continue;
+                            }
+
+                            // Only the credited persona may open its catalog and spend a name in the query.
+                            // var names = NormalizeIdentityNames((author.Pseudonyms ?? new List<string>()).Prepend(author.Name));
+                            var names = new[] { author.Name.Trim() };
+                            var evidence = EvaluateEmbeddedAuthorNames(names);
+                            if (evidence.ProvenName == null && !evidence.HasPossibleSpan)
+                            {
+                                continue;
+                            }
+
+                            admittedAuthorIds.Add(author.Id);
+                            catalogNames[author.Id] = author.Name;
+                            authorGateCache[AuthorGateKey(author.Id, author.Name)] =
+                                (evidence.ProvenName != null, false, evidence.ProvenName, names, evidence.HasPossibleSpan);
+                        }
+
+                        _logger.Debug("[HOLY-GRAIL][{0}] Embedded author recall: {1} catalog authors, {2} plausible owners, media {3}, {4} ms",
+                            phase, authors.Count, admittedAuthorIds.Count, mediaType, ownerTimer.ElapsedMilliseconds);
+                        if (IsMatchingTraceEnabled())
+                        {
+                            RecordTrace("fts_author_scope", rejectionPhase, filePath: filePath, data: new Dictionary<string, string>
+                            {
+                                ["authorIds"] = string.Join(",", admittedAuthorIds.OrderBy(id => id)),
+                                ["mediaType"] = mediaType.ToString(),
+                                ["elapsedMs"] = ownerTimer.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)
+                            });
+                        }
+
+                        // Book existence for this media type is enforced by the same FTS
+                        // query before its Book cutoff, not a second catalog read or profile flag.
+                        recalledBooks = _editionFtsRepository.RecallBooksForAuthors(admittedAuthorIds, tokens, mediaType, trace, limit: 20);
+                    }
+                    else
+                    {
+                        recalledBooks = _editionFtsRepository.RecallBooks(authorId, tokens, mediaType, trace, limit: 20);
                     }
 
                     var gatedBooks = new List<BookFtsMatch>();
@@ -5867,11 +5974,58 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         return null;
                     }
 
-                    var residualOccurrences = ConsumeAuthorEvidence(allTags, authorsToConsume.Values, rejectionPhase, filePath);
-                    allTags = residualOccurrences.GroupBy(occurrence => occurrence.Field, StringComparer.OrdinalIgnoreCase)
-                        .ToDictionary(group => group.Key, group => group.Select(occurrence => occurrence.ResidualValue).ToList(), StringComparer.OrdinalIgnoreCase);
-                    stagedFieldQueries = BuildStagedFtsFieldQueries(residualOccurrences, gatedBooks, rejectionPhase, filePath);
-                    stagedGroupFields = BuildCandidateRelativeGroupFields(groupMemberTags, authorsToConsume.Values);
+                    var ownerViews = gatedBooks.GroupBy(book =>
+                    {
+                        var key = AuthorGateKey(book.AuthorId, book.AuthorName);
+                        return authorsToConsume.ContainsKey(key) ? key : string.Empty;
+                    }, StringComparer.OrdinalIgnoreCase).Select(group =>
+                    {
+                        var names = authorsToConsume.GetValueOrDefault(group.Key) ?? Array.Empty<string>();
+                        var occurrences = ConsumeAuthorEvidence(originalTags, names, rejectionPhase, filePath);
+                        var tags = occurrences.GroupBy(occurrence => occurrence.Field, StringComparer.OrdinalIgnoreCase)
+                            .ToDictionary(values => values.Key, values => values.Select(value => value.ResidualValue).ToList(), StringComparer.OrdinalIgnoreCase);
+                        var view = new OwnerResidualEvidence
+                        {
+                            Occurrences = occurrences,
+                            Tags = tags,
+                            FieldQueries = BuildStagedFtsFieldQueries(occurrences, group.ToList(), rejectionPhase, filePath),
+                            GroupFields = BuildCandidateRelativeGroupFields(groupMemberTags, names),
+                            Tokens = tags.Values.SelectMany(values => values).SelectMany(TokenizeForLeftoverGate).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                            DurationComparable = !LooksLikeMultipartAudiobookTrack(tags),
+                            BookIds = group.Select(book => book.BookId).ToHashSet()
+                        };
+                        foreach (var book in group)
+                        {
+                            evidenceByBook[book.BookId] = view;
+                        }
+
+                        return view;
+                    }).ToList();
+
+                    if (ownerViews.Count > 1)
+                    {
+                        // Subset comparisons must use the original physical positions, not
+                        // offsets shifted by spending different names in each owner view.
+                        AssignPhysicalTokenCoordinates(ownerViews.SelectMany(view =>
+                            view.Occurrences.Concat(view.GroupFields.SelectMany(field => field.MemberValues.SelectMany(values => values)))));
+                    }
+
+                    stagedFieldQueries = ownerViews.SelectMany(view => view.FieldQueries.Select(query => (View: view, Query: query)))
+                        .GroupBy(item => (item.Query.Key, item.Query.ResidualValue))
+                        .Select(group =>
+                        {
+                            var first = group.First().Query;
+                            return new EditionFtsFieldQuery
+                            {
+                                Key = first.Key,
+                                ResidualValue = first.ResidualValue,
+                                Terms = first.Terms,
+                                SourceFields = first.SourceFields,
+                                CandidateBookIds = group.Count() == ownerViews.Count
+                                    ? null
+                                    : group.SelectMany(item => item.View.BookIds).ToHashSet()
+                            };
+                        }).ToList();
                     ftsResults = _editionFtsRepository.RankEditions(gatedBooks, stagedFieldQueries, mediaType, trace);
                     stagedStopwatch.Stop();
                     trace?.Invoke(new EditionFtsTraceEvent
@@ -5957,6 +6111,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 var workKeys = BuildMatchingWorkKeys(ftsResults, booksById);
+                var dateFor = BuildEditionDateLookup(originalTags, ftsResults, workKeys, groupMemberTags);
                 var numericAliasAuthorCatalogs = new Dictionary<int, List<Book>>();
                 List<Book> GetNumericAliasAuthorCatalog(int candidateAuthorId)
                 {
@@ -5978,54 +6133,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 HashSet<int> stagedPreferredBookIds = null;
                 HashSet<string> stagedGroupTitleFieldNames = null;
                 string stagedPreferredWorkKey = null;
-                // Pre-compute file-level signals from tags (once, not per-candidate)
-                    // IsGenreExcludeKey removed — no longer needed since callers pass mainTags
-                    // (CategorizeTagsForHolyGrail already excludes genre/language/cover/etc.)
-
-                    var tagTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    HashSet<string> containmentFieldTokens = null;
-                    var captureContainmentDetails = CanRecord();
-                    Dictionary<string, List<string>> authorEvidenceTags = null;
-                if (captureContainmentDetails)
-                {
-                    containmentFieldTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                }
-                    if (allTags != null)
-                    {
-                        // allTags is already mainTags (callers pass CategorizeTagsForHolyGrail output).
-                        // Trash/exclude keys already filtered. All remaining tags treated uniformly.
-                        const int maxContainmentEvidenceValueLength = 400;
-                        authorEvidenceTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var kv in originalTags)
-                        {
-                            if (kv.Value == null) continue;
-                            var authorValues = kv.Value
-                                .Where(v => !string.IsNullOrWhiteSpace(v) && v.Length <= maxContainmentEvidenceValueLength)
-                                .ToList();
-                            if (authorValues.Count > 0)
-                            {
-                                authorEvidenceTags[kv.Key] = authorValues;
-                            }
-                        }
-
-                        foreach (var kv in allTags)
-                        {
-                            if (kv.Value == null) continue;
-                            foreach (var v in kv.Value)
-                            {
-                                if (string.IsNullOrWhiteSpace(v) || v.Length >= 5000) continue;
-                                var valueTokens = TokenizeForLeftoverGate(v);
-                                foreach (var t in valueTokens)
-                                {
-                                    tagTokens.Add(t);
-                                    if (captureContainmentDetails && v.Length <= maxContainmentEvidenceValueLength)
-                                    {
-                                        containmentFieldTokens.Add(t);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                const int maxContainmentEvidenceValueLength = 400;
+                var authorEvidenceTags = originalTags
+                    .Where(pair => pair.Value != null)
+                    .Select(pair => (pair.Key, Values: pair.Value
+                        .Where(value => !string.IsNullOrWhiteSpace(value) && value.Length <= maxContainmentEvidenceValueLength)
+                        .ToList()))
+                    .Where(pair => pair.Values.Count > 0)
+                    .ToDictionary(pair => pair.Key, pair => pair.Values, StringComparer.OrdinalIgnoreCase);
 
                     var candidateAuthorEvidenceCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                     bool CandidateAuthorInTags(string candidateAuthorName, IEnumerable<string> knownTitles = null)
@@ -6059,7 +6174,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                     if (!narratorMatchCache.TryGetValue(candidate.EditionId, out var evidence))
                     {
-                        evidence = GetNarratorEvidenceInResidualTags(candidate.NarratorNames, candidate.AuthorName, allTags);
+                        evidence = GetNarratorEvidenceInResidualTags(candidate.NarratorNames, candidate.AuthorName, EvidenceFor(candidate).Tags);
                         narratorMatchCache[candidate.EditionId] = evidence;
                     }
 
@@ -6162,14 +6277,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                    StringComparison.OrdinalIgnoreCase));
                 }
 
-                bool LooksLikeMultipartAudiobookTrack()
+                bool LooksLikeMultipartAudiobookTrack(Dictionary<string, List<string>> tags)
                 {
-                    if (mediaType != BookMediaType.Audiobook || allTags == null || allTags.Count == 0)
+                    if (mediaType != BookMediaType.Audiobook || tags == null || tags.Count == 0)
                     {
                         return false;
                     }
 
-                    foreach (var kv in allTags)
+                    foreach (var kv in tags)
                     {
                         if (IsSeriesEvidenceNonSeriesNumericKey(kv.Key))
                         {
@@ -6254,7 +6369,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                     var hasAudiobookSibling = ftsResults.Any(other =>
                         IsAudiobookSiblingOf(other, candidate));
-                    var isMultipartTrack = LooksLikeMultipartAudiobookTrack();
+                    var isMultipartTrack = !EvidenceFor(candidate).DurationComparable;
 
                     if (HasEquivalentExplicitNarratorDuplicateSet(candidate))
                     {
@@ -6308,19 +6423,18 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                                    !e.RequiresAudiobookDurationCorroboration);
                 }
 
-                string BuildContainmentMissingTokenDetail(string editionTitle)
+                string BuildContainmentMissingTokenDetail(EditionFtsMatch candidate)
                 {
-                    if (!captureContainmentDetails || containmentFieldTokens == null)
+                    if (string.IsNullOrWhiteSpace(candidate.EditionTitle))
                     {
                         return null;
                     }
 
-                    if (string.IsNullOrWhiteSpace(editionTitle))
-                    {
-                        return null;
-                    }
-
-                    var edTokens = TokenizeForLeftoverGate(editionTitle)
+                    var view = EvidenceFor(candidate);
+                    var containmentFieldTokens = view.ContainmentTokens ??= view.Tags.Values.SelectMany(values => values)
+                        .Where(value => value.Length <= maxContainmentEvidenceValueLength)
+                        .SelectMany(TokenizeForLeftoverGate).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var edTokens = TokenizeForLeftoverGate(candidate.EditionTitle)
                         .Where(t => !string.IsNullOrWhiteSpace(t) && t.Length > 1)
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList();
@@ -6463,7 +6577,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         return Array.Empty<EditionTitleEvidence>();
                     }
 
-                    var baseEvidence = _containmentValidator.GetEditionTitleEvidence(baseTitle, allTags, includeDurationGatedNearExact, SplitNarrators(candidate.NarratorNames));
+                    var baseEvidence = _containmentValidator.GetEditionTitleEvidence(baseTitle, EvidenceFor(candidate).Tags, includeDurationGatedNearExact, SplitNarrators(candidate.NarratorNames));
                     if (baseEvidence == null || baseEvidence.Count == 0)
                     {
                         return Array.Empty<EditionTitleEvidence>();
@@ -6510,20 +6624,18 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
 
-                var fileYear = TryExtractYearFromTags(allTags);
                 {
                     var stagedDecision = SelectStagedBookByFieldRepresentation(
                         ftsResults,
                         stagedFieldQueries,
                         mediaType,
-                        stagedGroupFields,
+                        EvidenceFor,
                         booksById,
                         workKeys,
+                        dateFor,
                         GetCorroboratedAudiobookBaseTitle,
                         GetNumericAliasAuthorCatalog,
                         fileDurationSeconds,
-                        fileYear,
-                        !LooksLikeMultipartAudiobookTrack(),
                         rejectionPhase,
                         filePath);
                     if (stagedDecision != null)
@@ -6533,13 +6645,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         stagedPreferredWorkKey = stagedDecision.WorkKey;
                     }
                 }
-
-                // fileDurationSeconds comes from the parameter (computed during discovery, not re-extracted from tags)
-                var useGroupedSelection =
-                    (mediaType == BookMediaType.Audiobook &&
-                     fileDurationSeconds.HasValue &&
-                     ftsResults.Any(result => result?.DurationSeconds.HasValue == true)) ||
-                    (mediaType == BookMediaType.Ebook && fileYear.HasValue);
 
                 var titleEvidenceCandidateCount = 0;
                 var strictSeriesPositionRejectedCount = 0;
@@ -6569,12 +6674,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         ? GetCandidateEditionTitleEvidence(
                             title,
                             candidate.Lang,
-                            allTags,
+                            EvidenceFor(candidate).Tags,
                             candidateBook,
                             GetNumericAliasAuthorCatalog,
                             includeDurationGatedNearExact,
                             SplitNarrators(candidate.NarratorNames))
-                        : _containmentValidator.GetEditionTitleEvidence(title, allTags, includeDurationGatedNearExact, SplitNarrators(candidate?.NarratorNames));
+                        : _containmentValidator.GetEditionTitleEvidence(title, EvidenceFor(candidate).Tags, includeDurationGatedNearExact, SplitNarrators(candidate?.NarratorNames));
                     if (candidateEvidence != null)
                     {
                         combined.AddRange(candidateEvidence.Where(item => item != null));
@@ -6585,7 +6690,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         combined.AddRange(GetCandidateRelativeGroupTitleEvidence(
                             candidate,
                             title,
-                            stagedGroupFields,
+                            EvidenceFor(candidate).GroupFields,
                             stagedGroupTitleFieldNames,
                             booksById,
                             GetNumericAliasAuthorCatalog));
@@ -6608,7 +6713,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         return cached;
                     }
 
-                    var evidence = GetSeriesPositionEvidence(candidate, allTags, booksById);
+                    var evidence = GetSeriesPositionEvidence(candidate, EvidenceFor(candidate).Tags, booksById);
                     if (canReuse)
                     {
                         candidateSeriesPositionEvidence[candidate.BookId] = evidence;
@@ -6663,13 +6768,18 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 ScoredCandidate TryScoreCandidate(EditionFtsMatch result)
                 {
-                    if (allTags == null || allTags.Count == 0)
+                    var ownerEvidence = EvidenceFor(result);
+                    if (ownerEvidence.Tags.Count == 0)
                     {
                         return null;
                     }
 
                     var includeDurationGatedNearExact = mediaType == BookMediaType.Audiobook && fileDurationSeconds.HasValue;
-                    var unfilteredDirectEditionEvidence = GetCandidateTitleEvidence(result, result.EditionTitle, includeDurationGatedNearExact);
+                    // An ASIN can still identify a legacy edition with no title. Use
+                    // ordinary containment of the work title, never numeric aliases.
+                    var title = identifierEditions != null && string.IsNullOrWhiteSpace(result.EditionTitle)
+                        ? result.BookTitle : result.EditionTitle;
+                    var unfilteredDirectEditionEvidence = GetCandidateTitleEvidence(result, title, includeDurationGatedNearExact);
                     var directEditionEvidence = unfilteredDirectEditionEvidence;
                     var seriesPositionEvidence = GetCandidateSeriesPositionEvidence(result);
                     var invalidatedTitleEvidenceFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -6721,7 +6831,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     {
                         evidence = GetSeriesExplainableEditionTitleEvidence(
                             result,
-                            allTags,
+                            ownerEvidence.Tags,
                             booksById,
                             IsTitleEvidenceFieldEligible);
                     }
@@ -6736,7 +6846,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             if (hasTrailingParenthetical)
                             {
                                 var baseEvidence = ApplyStrictSeriesPositionFieldPolicy(
-                                    _containmentValidator.GetEditionTitleEvidence(stripped, allTags, includeDurationGatedNearExact, SplitNarrators(result.NarratorNames)));
+                                    _containmentValidator.GetEditionTitleEvidence(stripped, ownerEvidence.Tags, includeDurationGatedNearExact, SplitNarrators(result.NarratorNames)));
                                 if (baseEvidence != null && baseEvidence.Count > 0)
                                 {
                                     evidence = baseEvidence;
@@ -6783,11 +6893,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             return null;
                         }
 
-                        if (CanRecord())
+                        if (CanRecord() || titleMissesToTrace > 0)
                         {
                             try
                             {
-                                var detail = BuildContainmentMissingTokenDetail(result.EditionTitle);
+                                var detail = BuildContainmentMissingTokenDetail(result);
                                 RecordCandidateRejection(
                                     result,
                                     "CONTAINMENT_FAILED",
@@ -6935,7 +7045,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     var (passesLeftover, leftoverField, leftovers) = PassesLeftoverTokenGate(
                         result,
                         bookIdentityEvidence,
-                        allTags,
+                        ownerEvidence.Tags,
                         booksById,
                         strictness: strictness,
                         seriesPositionEvidence: seriesPositionEvidence);
@@ -6949,7 +7059,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             result.EditionTitle?.Length > 60 ? result.EditionTitle.Substring(0, 60) + "..." : result.EditionTitle,
                             safeField,
                             string.Join(", ", leftovers.Take(6)));
-                        if (CanRecord())
+                        if (CanRecord() || otherRejectionsToTrace > 0)
                         {
                             try
                             {
@@ -6969,8 +7079,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     var scoredCandidate = ScoreCandidate(
                         result,
                         evidence,
-                        tagTokens,
-                        fileYear,
+                        ownerEvidence.Tokens,
+                        dateFor(result),
                         fileDurationSeconds,
                         mediaType,
                         leftovers,
@@ -6990,9 +7100,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     scoredCandidate.TitleOccurrenceExplanations = BuildTitleOccurrenceExplanations(
                         result,
                         bookIdentityEvidence,
-                        allTags,
+                        ownerEvidence.Tags,
                         mediaType,
-                        booksById);
+                        booksById,
+                        ownerEvidence: ownerEvidence);
                     bool? hasStrictlyCleanTitleOccurrence = scoredCandidate.TitleOccurrenceExplanations.Count > 0
                         ? scoredCandidate.TitleOccurrenceExplanations.Any(explanation => explanation.NearbyUnexplainedTokens.Count == 0)
                         : null;
@@ -7052,10 +7163,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 void RecordProductionRanking(
                     IReadOnlyList<ScoredCandidate> candidates,
                     string selectionScope,
+                    IMatchingTraceSink sink,
                     string logicalWorkKey = null)
                 {
-                    var sink = _matchingTraceSink.Value;
-                    if (sink == null || candidates == null || candidates.Count == 0)
+                    var traceRanks = _logger.IsTraceEnabled && selectionScope != "within-logical-work";
+                    if ((sink == null && !traceRanks) || candidates == null || candidates.Count == 0)
                     {
                         return;
                     }
@@ -7063,15 +7175,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     try
                     {
                         var editionRankingPriority = mediaType == BookMediaType.Ebook
-                            ? "titleEvidenceTier,exactYear,closestYear,publisherMatches,author,seriesName,seriesPosition,readingFormat,fewerLeftovers,ftsScore,monitoredEdition"
-                            : "titleEvidenceTier,audiobookProofTier,durationProof,representativeRank,narratorTier,narratorMatches,independentNarratorMatches,completeNarratorEvidence,author,seriesName,seriesPosition,readingFormat,closestDurationOutsideTolerance,exactYear,closestYear,fewerLeftovers,ftsScore,monitoredEdition,providerIdentityTie";
+                            ? "titleEvidenceTier,dateMatch,publisherMatches,author,seriesName,seriesPosition,readingFormat,fewerLeftovers,ftsScore,monitoredEdition"
+                            : "titleEvidenceTier,audiobookProofTier,durationProof,representativeRank,narratorTier,narratorMatches,independentNarratorMatches,completeNarratorEvidence,author,seriesName,seriesPosition,readingFormat,closestDurationOutsideTolerance,dateMatch,fewerLeftovers,ftsScore,monitoredEdition,providerIdentityTie";
                         var rankingPriority = string.Equals(selectionScope, "global-stage2-selected-provider-book", StringComparison.OrdinalIgnoreCase)
                             ? "stage2ProviderBookScore," + editionRankingPriority
                             : selectionScope?.StartsWith("global-", StringComparison.OrdinalIgnoreCase) == true
                                 ? "sameOccurrenceBookTitleDominance," + editionRankingPriority
                                 : editionRankingPriority;
 
-                        for (var i = 0; i < candidates.Count; i++)
+                        const int traceLimit = 5;
+                        var count = sink == null ? Math.Min(traceLimit, candidates.Count) : candidates.Count;
+                        for (var i = 0; i < count; i++)
                         {
                             var scored = candidates[i];
                             var candidate = scored?.Match;
@@ -7083,9 +7197,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             var durationDiff = scored.DurationDiff == int.MaxValue
                                 ? "unknown"
                                 : scored.DurationDiff.ToString(CultureInfo.InvariantCulture);
-                            var yearDiff = scored.YearDiff == int.MaxValue
-                                ? "unknown"
-                                : scored.YearDiff.ToString(CultureInfo.InvariantCulture);
                             var evidenceFields = scored.TitleEvidenceFields == null
                                 ? string.Empty
                                 : string.Join(",", scored.TitleEvidenceFields.OrderBy(field => field, StringComparer.OrdinalIgnoreCase));
@@ -7103,6 +7214,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 ? $"matched({scored.NarratorMatchCount.ToString(CultureInfo.InvariantCulture)})"
                                 : "none";
 
+                            // Series position can break a tie between works only, after sibling editions were sorted.
+                            var position = selectionScope == "winning-work-editions" ? "n/a" : scored.SeriesPositionMatch.ToString();
+                            var detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={position}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; dateMatch={scored.DateMatch}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}";
+                            if (traceRanks && i < traceLimit)
+                            {
+                                _logger.Trace("[MATCH-RANK] {0} {1} {2} {3}/{4} edition={5} monitored={6} {7}",
+                                    TraceValue(filePath), rejectionPhase, selectionScope, i + 1, candidates.Count,
+                                    candidate.EditionId, candidate.Monitored, TraceValue(detail, 640));
+                            }
+
+                            if (sink == null) continue;
                             sink.Record(new MatchingTraceEvent
                             {
                                 EventType = "candidate_ranked",
@@ -7115,7 +7237,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 Title = candidate.EditionTitle ?? candidate.BookTitle,
                                 Rank = i + 1,
                                 Reason = i == 0 ? "production-winner-at-this-scope" : "eligible-runner-up",
-                                Detail = $"titleProof={titleProof} in {scored.TitleEvidenceCount} field(s) [{evidenceFields}]; audiobookProof={audiobookProof}; durationProof={scored.HasDurationProof}; narrator={narratorProof}; author={scored.AuthorMatch}; series={scored.SeriesNameMatch}; position={scored.SeriesPositionMatch}; nativeFormat={scored.ReadingFormatMatch}; durationDiff={durationDiff}; yearDiff={yearDiff}; publisherMatches={scored.PublisherMatchCount}; leftovers={scored.LeftoverCount}; fts={scored.Bm25Score.ToString("R", CultureInfo.InvariantCulture)}",
+                                Detail = detail,
                                 Data = new Dictionary<string, string>
                                 {
                                     ["selectionScope"] = selectionScope ?? string.Empty,
@@ -7139,7 +7261,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     ["seriesPositionMatch"] = scored.SeriesPositionMatch.ToString(CultureInfo.InvariantCulture),
                                     ["readingFormatMatch"] = scored.ReadingFormatMatch.ToString(CultureInfo.InvariantCulture),
                                     ["durationDiffSeconds"] = durationDiff,
-                                    ["yearDiff"] = yearDiff,
+                                    ["dateMatch"] = scored.DateMatch.ToString(),
                                     ["publisherMatchCount"] = scored.PublisherMatchCount.ToString(CultureInfo.InvariantCulture),
                                     ["leftoverCount"] = scored.LeftoverCount.ToString(CultureInfo.InvariantCulture),
                                     ["leftovers"] = leftovers,
@@ -7161,6 +7283,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 var scoredCandidates = new List<ScoredCandidate>();
                 foreach (var result in ftsResults)
                 {
+                    // Siblings can supply conflicts. Only the recalled editions can win.
+                    if (identifierEditions != null && !identifierEditions.ContainsKey(result.EditionId)) continue;
                     var scored = TryScoreCandidate(result);
                     if (scored != null)
                     {
@@ -7196,18 +7320,16 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     var occurrenceSelection = BuildOccurrenceSelection(
                         scoredCandidates,
                         ftsResults,
-                        allTags,
+                        EvidenceFor,
                         mediaType,
                         booksById,
                         workKeys);
 
                     foreach (var work in occurrenceSelection.Works)
                     {
-                        if (CanRecord())
+                        if (IsMatchingTraceEnabled() && CanRecord())
                         {
-                            var withinWork = work.Candidates.ToList();
-                            withinWork.Sort((left, right) => CompareScoredCandidates(right, left, mediaType));
-                            RecordProductionRanking(withinWork, "within-logical-work", work.LogicalWorkKey);
+                            RecordProductionRanking(work.RankedEditions, "within-logical-work", _matchingTraceSink.Value, work.LogicalWorkKey);
                         }
 
                         if (!work.IsDominated || work.EditionWinner?.Match == null)
@@ -7224,6 +7346,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             "contradictory");
                     }
 
+                    var useGroupedSelection = mediaType == BookMediaType.Ebook
+                        ? scoredCandidates.Any(candidate => candidate.DateEvidence != null)
+                        : fileDurationSeconds.HasValue && ftsResults.Any(result => result?.DurationSeconds.HasValue == true);
                     var selectionCandidates = stagedPreferredBookIds == null
                         ? new List<ScoredCandidate>()
                         : occurrenceSelection.Works
@@ -7256,10 +7381,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         selectionCandidates,
                         useStagedSelection ? "global-stage2-selected-provider-book"
                             : useGroupedSelection ? "global-logical-work-winners" : "global-eligible-candidates",
+                        _matchingTraceSink.Value,
                         useStagedSelection ? stagedPreferredWorkKey : null);
                     selectedCandidate = selectionCandidates.FirstOrDefault();
                     if (selectedCandidate != null)
                     {
+                        // Grouped ranking compares one edition per work. Show the winning work's
+                        // alternatives in the app log too. The diagnostic sink already has them.
+                        if (_logger.IsTraceEnabled && useGroupedSelection && !useStagedSelection)
+                        {
+                            var siblings = occurrenceSelection.Works.FirstOrDefault(work =>
+                                ReferenceEquals(work.EditionWinner, selectedCandidate))?.RankedEditions;
+                            if (siblings?.Count > 1) RecordProductionRanking(siblings, "winning-work-editions", null);
+                        }
+
                         if (useStagedSelection && string.IsNullOrWhiteSpace(selectedCandidate.MatchedVia))
                         {
                             selectedCandidate.MatchedVia = "staged_field_representation";
@@ -7325,10 +7460,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     Provenance = BuildSelectedMatchProvenance(
                         selectedCandidate,
                         identityProof,
-                        allTags,
+                        EvidenceFor(winner).Tags,
                         mediaType,
                         fileDurationSeconds,
-                        fileYear,
                         strictness,
                         phase,
                         booksById),
@@ -7396,7 +7530,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 public bool UndistinguishedAudiobookEditionFallback { get; set; }
                 public string MatchedVia { get; set; }
                 public int DurationDiff { get; set; } = int.MaxValue;
-                public int YearDiff { get; set; } = int.MaxValue;
+                public EditionDateEvidence DateEvidence { get; set; }
+                public DateAgreement DateMatch => DateEvidence?.Agreement ?? DateAgreement.None;
                 public double Bm25Score { get; set; }
                 public IReadOnlyList<TitleOccurrenceExplanation> TitleOccurrenceExplanations { get; set; } = Array.Empty<TitleOccurrenceExplanation>();
             }
@@ -7407,7 +7542,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 public bool HasProviderBookIdentity { get; set; }
                 public List<ScoredCandidate> Candidates { get; set; } = new List<ScoredCandidate>();
                 public List<TitleOccurrenceExplanation> Explanations { get; set; } = new List<TitleOccurrenceExplanation>();
-                public ScoredCandidate EditionWinner { get; set; }
+                public IReadOnlyList<TitleOccurrenceExplanation> ResidualExplanations { get; set; }
+                public IReadOnlyList<TitleOccurrenceExplanation> OriginalExplanations { get; set; }
+                public IReadOnlyList<ScoredCandidate> RankedEditions { get; set; }
+                public ScoredCandidate EditionWinner => RankedEditions[0];
                 public bool IsDominated { get; set; }
             }
 
@@ -7425,7 +7563,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 EditionFtsMatch candidate,
                 IReadOnlyList<EditionTitleEvidence> evidence,
                 HashSet<string> tagTokens,
-                int? fileYear,
+                EditionDateEvidence dateEvidence,
                 int? fileDurationSeconds,
                 BookMediaType mediaType,
                 IReadOnlyList<string> leftovers,
@@ -7444,6 +7582,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 var scored = new ScoredCandidate
                 {
                     Match = candidate,
+                    DateEvidence = dateEvidence,
                     LeftoverCount = leftovers?.Count ?? 0,
                     Leftovers = leftovers ?? Array.Empty<string>(),
                     TitleEvidenceTier = evidence != null && evidence.Any(e => !e.IsNearExact) ? 1 : 0,
@@ -7494,12 +7633,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     scored.DurationDiff = Math.Abs(candidate.DurationSeconds.Value - fileDurationSeconds.Value);
                 }
 
-                // Year signal
-                if (fileYear.HasValue && candidate.ReleaseDate.HasValue)
-                {
-                    scored.YearDiff = Math.Abs(candidate.ReleaseDate.Value.Year - fileYear.Value);
-                }
-
                 // Publisher signal (ebooks only)
                 if (mediaType == BookMediaType.Ebook && tagTokens.Count > 0 && !string.IsNullOrWhiteSpace(candidate.Publisher))
                 {
@@ -7532,7 +7665,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 IDictionary<string, List<string>> allTags,
                 BookMediaType mediaType,
                 IDictionary<int, Book> booksById,
-                bool includeDirectEditionTitleAlignment = false)
+                bool includeDirectEditionTitleAlignment = false,
+                OwnerResidualEvidence ownerEvidence = null)
             {
                 if (candidate == null ||
                     allTags == null ||
@@ -7774,6 +7908,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 void AddExplanation(
                     string fieldName,
+                    string fieldValue,
                     IReadOnlyList<string> fieldTokens,
                     HashSet<int> consumed,
                     bool isNearExact)
@@ -7787,15 +7922,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         .Where(index => index >= 0 && index < fieldTokens.Count && IsBookIdentityComparativeToken(fieldTokens, index))
                         .ToHashSet();
                     if (meaningfulConsumed.Count == 0)
-                    {
-                        return;
-                    }
-
-                    // Normalized value identity deliberately collapses duplicate raw/canonical aliases. If two
-                    // genuinely independent fields carry identical text, treating them as one is conservative.
-                    var occurrenceKey = string.Join("\u001f", fieldTokens);
-                    var dedupeKey = occurrenceKey + "\u001e" + string.Join(",", meaningfulConsumed.OrderBy(index => index)) + "\u001e" + isNearExact;
-                    if (!seen.Add(dedupeKey))
                     {
                         return;
                     }
@@ -7833,14 +7959,34 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         }
                     }
 
-                    explanations.Add(new TitleOccurrenceExplanation
+                    // In a multi-owner match, residual text alone is not an occurrence
+                    // identity: different author credits can shift the same physical title.
+                    var sources = ownerEvidence?.Occurrences.Where(occurrence =>
+                        occurrence.PhysicalTokenIndexes != null &&
+                        string.Equals(occurrence.Field, fieldName, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(occurrence.ResidualValue.Trim(), fieldValue.Trim(), StringComparison.Ordinal)).ToList();
+                    var occurrenceKey = string.Join("\u001f", fieldTokens);
+                    var coordinates = sources?.Count > 0
+                        ? sources.Select(source => (Key: source.OriginalOccurrenceKey, Indexes: source.PhysicalIndexes(meaningfulConsumed)))
+                        : new[] { (Key: (string)null, Indexes: (HashSet<int>)null) }.AsEnumerable();
+                    foreach (var coordinate in coordinates)
                     {
-                        OccurrenceKey = occurrenceKey,
-                        FieldName = fieldName,
-                        IsNearExact = isNearExact,
-                        MeaningfulConsumedIndexes = meaningfulConsumed,
-                        NearbyUnexplainedTokens = nearbyUnexplained.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-                    });
+                        var dedupeKey = occurrenceKey + "\u001e" + string.Join(",", meaningfulConsumed.OrderBy(index => index)) + "\u001e" + isNearExact +
+                            "\u001e" + coordinate.Key + "\u001e" + string.Join(",", coordinate.Indexes?.OrderBy(index => index) ?? Enumerable.Empty<int>());
+                        if (seen.Add(dedupeKey))
+                        {
+                            explanations.Add(new TitleOccurrenceExplanation
+                            {
+                                OccurrenceKey = occurrenceKey,
+                                FieldName = fieldName,
+                                IsNearExact = isNearExact,
+                                MeaningfulConsumedIndexes = meaningfulConsumed,
+                                NearbyUnexplainedTokens = nearbyUnexplained.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                                OriginalOccurrenceKey = coordinate.Key,
+                                OriginalConsumedIndexes = coordinate.Indexes
+                            });
+                        }
+                    }
                 }
 
                 foreach (var item in evidence ?? Array.Empty<EditionTitleEvidence>())
@@ -7855,7 +8001,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     var fieldTokens = TokenizeForLeftoverGateSequence(item.FieldValue);
                     var titleTokens = TokenizeForLeftoverGateSequence(item.MatchedTitle);
                     var consumed = FindConsumedIndexes(item, fieldTokens, titleTokens);
-                    AddExplanation(item.FieldName, fieldTokens, consumed, item.IsNearExact);
+                    AddExplanation(item.FieldName, item.FieldValue, fieldTokens, consumed, item.IsNearExact);
                 }
 
                 if (includeDirectEditionTitleAlignment)
@@ -7888,6 +8034,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                                 AddExplanation(
                                     field.Key,
+                                    rawValue,
                                     fieldTokens,
                                     alignment.ConsumedFieldIndexes.ToHashSet(),
                                     isNearExact: false);
@@ -7902,7 +8049,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             private OccurrenceSelectionResult BuildOccurrenceSelection(
                 IReadOnlyList<ScoredCandidate> scoredCandidates,
                 IReadOnlyList<EditionFtsMatch> recalledCandidates,
-                IDictionary<string, List<string>> allTags,
+                Func<EditionFtsMatch, OwnerResidualEvidence> evidenceFor,
                 BookMediaType mediaType,
                 IDictionary<int, Book> booksById,
                 IReadOnlyDictionary<int, string> workKeys)
@@ -7934,18 +8081,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             // A weaker sibling Edition must not make its Book lose when another sibling under
                             // that same provider Book explains the occurrence just as fully as the rival does.
                             Explanations = explanations,
-                            EditionWinner = ordered[0]
+                            RankedEditions = ordered
                         };
                     })
                     .ToList();
 
                 result.Works = works;
-                var observedValues = (allTags ?? new Dictionary<string, List<string>>())
-                    .Where(field => !IsExcludedFromMatching(field.Key) && field.Value != null)
-                    .SelectMany(field => field.Value.Where(value => !string.IsNullOrWhiteSpace(value))
-                        .Select(value => (FieldName: field.Key, Tokens: TokenizeForLeftoverGateSequence(value))))
-                    .Where(value => value.Tokens.Count > 0)
-                    .ToList();
                 foreach (var work in works)
                 {
                     var workBook = TryGetBookCached(work.EditionWinner.Match.BookId, booksById);
@@ -7969,18 +8110,23 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             .Select(TokenizeForLeftoverGateSequence)
                             .Where(tokens => tokens.Count > 0)
                             .ToList();
-                        foreach (var observed in observedValues)
+                        var view = evidenceFor(candidate.Match);
+                        foreach (var observed in view.Occurrences)
                         {
+                            var tokens = ResidualTokens(observed);
                             foreach (var seriesTokens in seriesNames)
                             {
-                                foreach (var span in ReleaseTitleMatchScorer.FindExactTitleSpans(observed.Tokens, seriesTokens))
+                                foreach (var span in ReleaseTitleMatchScorer.FindExactTitleSpans(tokens, seriesTokens))
                                 {
+                                    var indexes = Enumerable.Range(span.Start, span.End - span.Start + 1).ToHashSet();
                                     work.Explanations.Add(new TitleOccurrenceExplanation
                                     {
-                                        OccurrenceKey = string.Join("\u001f", observed.Tokens),
-                                        FieldName = observed.FieldName,
+                                        OccurrenceKey = string.Join("\u001f", tokens),
+                                        FieldName = observed.Field,
                                         IsSeriesContext = true,
-                                        MeaningfulConsumedIndexes = Enumerable.Range(span.Start, span.End - span.Start + 1).ToHashSet()
+                                        MeaningfulConsumedIndexes = indexes,
+                                        OriginalOccurrenceKey = observed.OriginalOccurrenceKey,
+                                        OriginalConsumedIndexes = observed.PhysicalTokenIndexes == null ? null : observed.PhysicalIndexes(indexes)
                                     });
                                 }
                             }
@@ -8004,18 +8150,23 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 existing.IsNearExact == explanation.IsNearExact &&
                                 existing.IsSeriesContext == explanation.IsSeriesContext &&
                                 existing.MeaningfulConsumedIndexes.SetEquals(explanation.MeaningfulConsumedIndexes) &&
+                                string.Equals(existing.OriginalOccurrenceKey, explanation.OriginalOccurrenceKey, StringComparison.Ordinal) &&
+                                (existing.OriginalConsumedIndexes == null
+                                    ? explanation.OriginalConsumedIndexes == null
+                                    : explanation.OriginalConsumedIndexes != null && existing.OriginalConsumedIndexes.SetEquals(explanation.OriginalConsumedIndexes)) &&
                                 existing.NearbyUnexplainedTokens.SequenceEqual(explanation.NearbyUnexplainedTokens, StringComparer.Ordinal)))
                             {
                                 explanations.Add(explanation);
                             }
                         }
 
-                        work.Explanations = explanations
-                            .Where(explanation => !explanations.Any(other =>
-                                !ReferenceEquals(other, explanation) &&
-                                other.IsSeriesContext == explanation.IsSeriesContext &&
-                                StrictlyExplainsMoreOfSameOccurrence(other, explanation)))
-                            .ToList();
+                        // A maximal residual explanation may come from a different original
+                        // value. Keep both domains available, including for sibling expansion.
+                        work.Explanations = explanations;
+                        work.ResidualExplanations = MaximalExplanations(explanations);
+                        work.OriginalExplanations = explanations.Any(item => item.OriginalConsumedIndexes != null)
+                            ? MaximalExplanations(explanations, compareOriginal: true)
+                            : work.ResidualExplanations;
                     }
                 }
 
@@ -8045,7 +8196,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             var sameAuthorAndMedia = leftBook != null && rightBook != null &&
                                 leftBook.MediaType == mediaType && rightBook.MediaType == mediaType &&
                                 leftBook.AuthorId > 0 && leftBook.AuthorId == rightBook.AuthorId;
-                            var comparison = CompareWorkOccurrenceExplanations(left.Explanations, right.Explanations, sameAuthorAndMedia);
+                            var compareOriginal = !ReferenceEquals(evidenceFor(left.EditionWinner.Match), evidenceFor(right.EditionWinner.Match));
+                            var comparison = CompareWorkOccurrenceExplanations(
+                                compareOriginal ? left.OriginalExplanations : left.ResidualExplanations,
+                                compareOriginal ? right.OriginalExplanations : right.ResidualExplanations,
+                                sameAuthorAndMedia, compareOriginal);
                             if (comparison == 0)
                             {
                                 continue;
@@ -8086,10 +8241,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         work.Explanations.AddRange(BuildTitleOccurrenceExplanations(
                             recalledCandidate,
                             Array.Empty<EditionTitleEvidence>(),
-                            allTags,
+                            evidenceFor(recalledCandidate).Tags,
                             mediaType,
                             booksById,
-                            includeDirectEditionTitleAlignment: true));
+                            includeDirectEditionTitleAlignment: true,
+                            ownerEvidence: evidenceFor(recalledCandidate)));
                     }
 
                     KeepOnlyMaximalWorkExplanations();
@@ -8123,7 +8279,6 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 IDictionary<string, List<string>> evidenceTags,
                 BookMediaType mediaType,
                 int? observedDurationSeconds,
-                int? observedYear,
                 BookMatchingStrictness strictness,
                 string phase,
                 IDictionary<int, Book> booksById)
@@ -8391,55 +8546,35 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     }
                 }
 
-                if (mediaType == BookMediaType.Ebook)
+                var observedDate = selected.DateEvidence;
+                if (observedDate != null || mediaType == BookMediaType.Ebook)
                 {
-                    if (observedYear.HasValue && candidate.ReleaseDate.HasValue)
+                    var day = selected.DateMatch == DateAgreement.Day;
+                    AddSignal(observedDate != null ? provenance.SupportingSignals : provenance.NeutralSignals, new MatchSignal
                     {
-                        var yearSignal = new MatchSignal
-                        {
-                            Type = "publication_year",
-                            Scope = "edition",
-                            Source = source,
-                            Observed = observedYear.Value.ToString(CultureInfo.InvariantCulture),
-                            Expected = candidate.ReleaseDate.Value.Year.ToString(CultureInfo.InvariantCulture),
-                            Detail = observedYear.Value == candidate.ReleaseDate.Value.Year
-                                ? "Publication year corroborated this edition."
-                                : "Publication year conflicted with this edition; stronger book identity evidence won."
-                        };
-                        AddSignal(
-                            observedYear.Value == candidate.ReleaseDate.Value.Year
-                                ? provenance.SupportingSignals
-                                : provenance.ConflictingSignals,
-                            yearSignal);
-                    }
-                    else
-                    {
-                        AddSignal(provenance.NeutralSignals, new MatchSignal
-                        {
-                            Type = "publication_year",
-                            Scope = "edition",
-                            Source = source,
-                            Observed = observedYear?.ToString(CultureInfo.InvariantCulture),
-                            Expected = candidate.ReleaseDate?.Year.ToString(CultureInfo.InvariantCulture),
-                            Detail = observedYear.HasValue
-                                ? "The catalog edition has no usable publication year."
-                                : "No usable publication year was found in the matchable metadata."
-                        });
-                    }
-
-                    if (selected.PublisherMatchCount > 0)
-                    {
-                        AddSignal(provenance.SupportingSignals, new MatchSignal
-                        {
-                            Type = "publisher",
-                            Scope = "edition",
-                            Source = source,
-                            Expected = candidate.Publisher,
-                            Detail = "Publisher tokens corroborated this edition."
-                        });
-                    }
+                        Type = day ? "publication_date" : "publication_year",
+                        Scope = "edition",
+                        Source = SourceForField(observedDate?.Field),
+                        Field = observedDate?.Field,
+                        Observed = observedDate?.Value,
+                        Expected = candidate.ReleaseDate?.ToString(day ? "yyyy-MM-dd" : "yyyy", CultureInfo.InvariantCulture),
+                        Detail = day ? "The file date matched this edition's release day."
+                            : observedDate != null ? "The file year matched this edition's release year."
+                            : "No usable file date matched this edition's release year."
+                    });
                 }
 
+                if (mediaType == BookMediaType.Ebook && selected.PublisherMatchCount > 0)
+                {
+                    AddSignal(provenance.SupportingSignals, new MatchSignal
+                    {
+                        Type = "publisher",
+                        Scope = "edition",
+                        Source = source,
+                        Expected = candidate.Publisher,
+                        Detail = "Publisher tokens corroborated this edition."
+                    });
+                }
 
                 if (candidate.ReadingFormatId.HasValue)
                 {
@@ -8661,6 +8796,24 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             continue;
                         }
 
+                        if (signal.Field != null && !string.IsNullOrWhiteSpace(signal.Observed) &&
+                            signal.Type is "publication_year" or "publication_date" or "provider_identifier")
+                        {
+                            // Preserve the physical value, including any punctuation in a printed ISBN.
+                            var literal = signal.Type switch
+                            {
+                                "publication_date" => signal.Observed.Trim()[..10],
+                                "publication_year" => signal.Observed.Trim()[..4],
+                                _ => IsbnValue.Match(signal.Observed).Groups["code"].Value
+                            };
+                            if (literal.Length > 0)
+                            {
+                                builder.AddLiteral(signalSource, signal.Field, signal.Observed, literal,
+                                    bucket.Disposition, signal.Type, signal.Scope, signal.Detail);
+                                continue;
+                            }
+                        }
+
                         if (!string.IsNullOrWhiteSpace(signal.Field) &&
                             !string.IsNullOrWhiteSpace(signal.Observed) &&
                             !string.IsNullOrWhiteSpace(signal.Expected))
@@ -8737,9 +8890,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             continue;
                         }
 
-                        if ((string.Equals(signal.Type, "publication_year", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(signal.Type, "provider_identifier", StringComparison.OrdinalIgnoreCase)) &&
-                            !string.IsNullOrWhiteSpace(signal.Observed))
+                        if (signal.Type == "provider_identifier" && !string.IsNullOrWhiteSpace(signal.Observed))
                         {
                             foreach (var pair in evidenceTags ?? new Dictionary<string, List<string>>())
                             {
@@ -9041,7 +9192,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 /// <summary>
                 /// Compare two scored candidates for sorting (higher = better).
-            /// Audiobooks prioritize narrator-aware sibling selection; ebooks prioritize year/publisher.
+            /// Audiobooks prioritize narrator-aware sibling selection; ebooks prioritize date/publisher.
             /// </summary>
             private int CompareScoredCandidates(ScoredCandidate a, ScoredCandidate b, BookMediaType mediaType)
             {
@@ -9105,14 +9256,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     if (cmp != 0) return cmp;
                 }
 
-                cmp = (a.YearDiff == 0).CompareTo(b.YearDiff == 0);
+                cmp = a.DateMatch.CompareTo(b.DateMatch);
                 if (cmp != 0) return cmp;
-
-                if (a.YearDiff != int.MaxValue || b.YearDiff != int.MaxValue)
-                {
-                    cmp = b.YearDiff.CompareTo(a.YearDiff);
-                    if (cmp != 0) return cmp;
-                }
 
                 cmp = b.LeftoverCount.CompareTo(a.LeftoverCount);
                 if (cmp != 0) return cmp;
@@ -9155,14 +9300,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 if (cmp != 0) return cmp;
 
 
-                cmp = (a.YearDiff == 0).CompareTo(b.YearDiff == 0);
+                cmp = a.DateMatch.CompareTo(b.DateMatch);
                 if (cmp != 0) return cmp;
-
-                if (a.YearDiff != int.MaxValue || b.YearDiff != int.MaxValue)
-                {
-                    cmp = b.YearDiff.CompareTo(a.YearDiff);
-                    if (cmp != 0) return cmp;
-                }
 
                 cmp = a.PublisherMatchCount.CompareTo(b.PublisherMatchCount);
                 if (cmp != 0) return cmp;
@@ -10009,56 +10148,68 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     seriesPositionEvidence.GetField(evidence?.FieldName)?.Disposition == SeriesPositionDisposition.Mismatch);
             }
 
-                private static readonly Regex YearRegex = new Regex(@"\b(1[0-9]{3}|20[0-9]{2})\b", RegexOptions.Compiled);
-
-            private static int? TryExtractYearFromTags(Dictionary<string, List<string>> tags)
+            // A timestamp and a calendar date both describe a day. Time zone and fractional
+            // second precision don't make a library timestamp better publication evidence.
+            private static readonly string[] CalendarDates =
             {
-                if (tags == null || tags.Count == 0)
-                {
-                    return null;
-                }
+                "yyyy-MM-dd", "yyyy/MM/dd", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK", "yyyy-MM-dd HH:mm:ss.FFFFFFFK"
+            };
 
-                int? TryExtract(IEnumerable<string> values)
-                {
-                    if (values == null)
-                    {
-                        return null;
-                    }
+            private enum DateAgreement { None, Year, Day }
 
-                    foreach (var v in values)
+            private sealed record EditionDateEvidence(string Field, string Value, DateAgreement Agreement);
+
+            private static Func<EditionFtsMatch, EditionDateEvidence> BuildEditionDateLookup(
+                IDictionary<string, List<string>> tags,
+                IReadOnlyList<EditionFtsMatch> candidates,
+                IReadOnlyDictionary<int, string> workKeys,
+                IReadOnlyList<Dictionary<string, List<string>>> groupMemberTags)
+            {
+                var days = new Dictionary<DateTime, EditionDateEvidence>();
+                var years = new Dictionary<int, EditionDateEvidence>();
+                foreach (var (field, values) in tags)
+                {
+                    if (values == null || TagExclusionPolicy.IsExcludedFromMatching(field)) continue;
+                    foreach (var value in values)
                     {
-                        if (string.IsNullOrWhiteSpace(v)) continue;
-                        foreach (Match m in YearRegex.Matches(v))
+                        var text = value?.Trim();
+                        if (text == null || text.Length < 4 || text.Length > 34 ||
+                            !int.TryParse(text.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year) ||
+                            year < 1000) continue;
+
+                        // A group substring must also exist as a whole value on a physical file.
+                        if (groupMemberTags?.Count > 1 && !groupMemberTags.Any(member =>
+                                member.TryGetValue(field, out var raw) && raw != null && raw.Contains(value))) continue;
+
+                        if (text.Length >= 10 && DateTimeOffset.TryParseExact(text, CalendarDates,
+                                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
                         {
-                            if (int.TryParse(m.Value, out var y) && y >= 1000 && y <= 2100)
-                            {
-                                return y;
-                            }
+                            // Use the calendar day as written, without converting to UTC.
+                            days.TryAdd(date.Date, new(field, value, DateAgreement.Day));
                         }
-                    }
+                        else if (text.Length != 4 && !(text.Length == 7 && text[4] == '-' &&
+                                 int.TryParse(text.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out var month) &&
+                                 month is >= 1 and <= 12)) continue;
 
-                    return null;
-                }
-
-                // Preferred keys first (when present).
-                var preferredKeys = new[] { "YEAR", "DATE", "ORIGINALYEAR", "ORIGINALDATE", "ORIGINALRELEASEYEAR", "RELEASEDATE" };
-                foreach (var key in preferredKeys)
-                {
-                    if (tags.TryGetValue(key, out var vals))
-                    {
-                        var y = TryExtract(vals);
-                        if (y.HasValue) return y;
+                        if (!years.TryGetValue(year, out var existing) || (existing.Value.Trim().Length == 4 && text.Length > 4))
+                            years[year] = new(field, value, DateAgreement.Year);
                     }
                 }
 
-                // Fallback: scan all values.
-                foreach (var kv in tags)
-                {
-                    var y = TryExtract(kv.Value);
-                    if (y.HasValue) return y;
-                }
+                // A bare numeric title (1984) cannot prove its own year, including on another copy of the work.
+                string Work(EditionFtsMatch c) => GetProviderOccurrenceWorkKey(c, workKeys) ?? $"local-book-row:{c.BookId}";
+                var numericTitles = years.Values.Any(v => v.Value.Trim().Length == 4)
+                    ? candidates.Where(c => c?.EditionTitle?.Trim().Length == 4).Select(c => (Work(c), c.EditionTitle.Trim())).ToHashSet()
+                    : null;
 
-                return null;
+                return candidate =>
+                {
+                    if (candidate.ReleaseDate is not DateTime release) return null;
+                    if (days.TryGetValue(release.Date, out var day)) return day;
+                    if (!years.TryGetValue(release.Year, out var year)) return null;
+                    var text = year.Value.Trim();
+                    return text.Length == 4 && numericTitles?.Contains((Work(candidate), text)) == true ? null : year;
+                };
             }
 
                 private static int? ResolveGroupedMatchDurationSeconds(
@@ -10584,16 +10735,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         /// every member of a multipart group.
         /// Raw values remain member-specific for exact identity proof.
         /// </summary>
-        private sealed class GroupPhysicalFieldValue
-        {
-            public string OriginalValue { get; set; }
-            public string ResidualValue { get; set; }
-        }
-
         private sealed class GroupPhysicalField
         {
             public string FieldName { get; set; }
-            public List<List<GroupPhysicalFieldValue>> MemberValues { get; set; } = new();
+            public List<List<ResidualTagOccurrence>> MemberValues { get; set; } = new();
         }
 
         private sealed class GroupIdentitySpanProof
@@ -10609,6 +10754,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             public EditionFtsMatch Candidate { get; set; }
             public string Phrase { get; set; }
             public List<HashSet<int>> ConsumedMemberIndexes { get; set; } = new();
+            public List<HashSet<int>> PhysicalMemberIndexes { get; set; } = new();
             public List<string> ObservedValues { get; set; } = new();
             public string ObservedSpanKey { get; set; }
             public int Specificity { get; set; }
@@ -10618,14 +10764,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
         private List<GroupPhysicalField> BuildCandidateRelativeGroupFields(
             IReadOnlyList<Dictionary<string, List<string>>> groupMemberTags,
-            IEnumerable<IReadOnlyList<string>> authorsToConsume)
+            IReadOnlyList<string> identityNames)
         {
             if (groupMemberTags == null || groupMemberTags.Count < 2)
             {
                 return new List<GroupPhysicalField>();
             }
 
-            var members = new List<Dictionary<string, List<GroupPhysicalFieldValue>>>();
+            var members = new List<Dictionary<string, List<ResidualTagOccurrence>>>();
 
             foreach (var memberTags in groupMemberTags)
             {
@@ -10634,27 +10780,23 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     return new List<GroupPhysicalField>();
                 }
 
-                var physicalFields = new Dictionary<string, List<GroupPhysicalFieldValue>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var occurrence in ConsumeAuthorEvidence(memberTags, authorsToConsume, "group", null))
+                var physicalFields = new Dictionary<string, List<ResidualTagOccurrence>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var occurrence in ConsumeAuthorEvidence(memberTags, identityNames, "group", null))
                 {
-                    if (TokenizeForLeftoverGateSequence(occurrence.ResidualValue).Count == 0)
+                    if (ResidualTokens(occurrence).Count == 0)
                     {
                         continue;
                     }
 
                     if (!physicalFields.TryGetValue(occurrence.Field, out var values))
                     {
-                        values = new List<GroupPhysicalFieldValue>();
+                        values = new List<ResidualTagOccurrence>();
                         physicalFields[occurrence.Field] = values;
                     }
 
                     if (!values.Any(value => string.Equals(value.OriginalValue, occurrence.OriginalValue, StringComparison.Ordinal)))
                     {
-                        values.Add(new GroupPhysicalFieldValue
-                        {
-                            OriginalValue = occurrence.OriginalValue,
-                            ResidualValue = occurrence.ResidualValue
-                        });
+                        values.Add(occurrence);
                     }
                 }
 
@@ -10831,12 +10973,14 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             IDictionary<int, Book> booksById,
             Func<int, List<Book>> authorCatalogLoader,
             out List<HashSet<int>> consumedMemberIndexes,
+            out List<HashSet<int>> physicalMemberIndexes,
             out List<string> observedValues,
             out string observedSpanKey,
             out int specificity,
             out bool usedNumberEquivalent)
         {
             consumedMemberIndexes = new List<HashSet<int>>();
+            physicalMemberIndexes = new List<HashSet<int>>();
             observedValues = new List<string>();
             observedSpanKey = null;
             specificity = 0;
@@ -10848,17 +10992,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
             foreach (var memberValues in field.MemberValues)
             {
-                GroupPhysicalFieldValue bestValue = null;
+                ResidualTagOccurrence bestValue = null;
                 HashSet<int> bestConsumed = null;
                 string bestObservedSpanKey = null;
                 var bestSpecificity = 0;
                 var bestUsedNumberEquivalent = false;
-                foreach (var value in memberValues ?? new List<GroupPhysicalFieldValue>())
+                foreach (var value in memberValues ?? new List<ResidualTagOccurrence>())
                 {
                     if (value == null ||
                         !TryAlignStagedTitlePhrase(
                             phrase,
-                            TokenizeForLeftoverGateSequence(value.ResidualValue),
+                            ResidualTokens(value),
                             candidate,
                             allowNumberEquivalent,
                             booksById,
@@ -10886,6 +11030,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 if (bestValue == null || bestConsumed == null)
                 {
                     consumedMemberIndexes.Clear();
+                    physicalMemberIndexes.Clear();
                     observedValues.Clear();
                     observedSpanKey = null;
                     specificity = 0;
@@ -10898,6 +11043,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     !string.Equals(observedSpanKey, bestObservedSpanKey, StringComparison.Ordinal))
                 {
                     consumedMemberIndexes.Clear();
+                    physicalMemberIndexes.Clear();
                     observedValues.Clear();
                     observedSpanKey = null;
                     specificity = 0;
@@ -10906,6 +11052,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 consumedMemberIndexes.Add(bestConsumed);
+                physicalMemberIndexes.Add(bestValue.PhysicalIndexes(bestConsumed));
                 observedValues.Add(bestValue.OriginalValue);
                 observedSpanKey ??= bestObservedSpanKey;
                 specificity = Math.Max(specificity, bestSpecificity);
@@ -10945,6 +11092,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         allowNumberEquivalent,
                         booksById,
                         authorCatalogLoader,
+                        out _,
                         out _,
                         out var observedValues,
                         out _,
@@ -11016,14 +11164,13 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             IReadOnlyList<EditionFtsMatch> candidates,
             IReadOnlyList<EditionFtsFieldQuery> fieldQueries,
             BookMediaType mediaType,
-            IReadOnlyList<GroupPhysicalField> groupFields,
+            Func<EditionFtsMatch, OwnerResidualEvidence> evidenceFor,
             IDictionary<int, Book> booksById,
             IReadOnlyDictionary<int, string> workKeys,
+            Func<EditionFtsMatch, EditionDateEvidence> dateFor,
             Func<EditionFtsMatch, string> corroboratedBaseTitle,
             Func<int, List<Book>> authorCatalogLoader,
             int? fileDurationSeconds,
-            int? fileYear,
-            bool durationComparable,
             string phase,
             string filePath)
         {
@@ -11111,26 +11258,25 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     out _);
             }
 
-            foreach (var fieldQuery in fieldQueries.Where(query => query != null))
+            var physicalQueries = fieldQueries.Where(query => query != null)
+                .GroupBy(query => query.Key, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var variants in physicalQueries)
             {
-                var fieldKey = fieldQuery.Key ?? string.Join(" ", fieldQuery.Terms ?? Array.Empty<string>());
-                var residualValue = fieldQuery.ResidualValue ?? string.Join(" ", fieldQuery.Terms ?? Array.Empty<string>());
-                var fieldTokens = TokenizeForLeftoverGateSequence(residualValue);
-                if (fieldTokens.Count == 0)
-                {
-                    continue;
-                }
-
+                var fieldKey = variants.Key;
+                var residualValue = string.Join(" | ", variants.Select(query => query.ResidualValue).Distinct(StringComparer.Ordinal));
                 var representations = new List<StagedFieldRepresentation>();
                 var directBookTitleWorks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in keyedCandidates)
                 {
                     var hit = FindFieldHit(item.Candidate, fieldKey);
-                    if (hit?.TitleHit != true)
+                    var view = evidenceFor(item.Candidate);
+                    var field = view.FindField(fieldKey);
+                    if (hit?.TitleHit != true || field == null)
                     {
                         continue;
                     }
 
+                    var fieldTokens = ResidualTokens(field);
                     if (TryRepresentPhrase(item.Candidate, item.Candidate.BookTitle, fieldTokens, false, out _, out _))
                     {
                         directBookTitleWorks.Add(item.WorkKey);
@@ -11149,7 +11295,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             WorkKey = item.WorkKey,
                             Candidate = item.Candidate,
                             Phrase = phrase,
-                            ConsumedFieldIndexes = consumed,
+                            ConsumedFieldIndexes = field.PhysicalIndexes(consumed),
                             Specificity = specificity
                         });
                     }
@@ -11226,7 +11372,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         data: new Dictionary<string, string>
                         {
                             ["field"] = fieldKey,
-                            ["residual"] = residualValue,
+                            ["residual"] = evidenceFor(winningRepresentation.Candidate).FindField(fieldKey).ResidualValue,
                             ["representedPhrase"] = winningRepresentation.Phrase,
                             ["providerWorkKey"] = workKey,
                             ["sharedRepresentation"] = (maximalWorks.Count > 1).ToString(CultureInfo.InvariantCulture),
@@ -11246,11 +11392,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     return false;
                 }
 
+                var sameView = ReferenceEquals(evidenceFor(left.Candidate), evidenceFor(right.Candidate));
+                if (!sameView && !left.ObservedValues.SequenceEqual(right.ObservedValues, StringComparer.Ordinal))
+                {
+                    return false;
+                }
+
                 var foundStrictSuperset = false;
                 for (var index = 0; index < left.ConsumedMemberIndexes.Count; index++)
                 {
-                    var leftIndexes = left.ConsumedMemberIndexes[index];
-                    var rightIndexes = right.ConsumedMemberIndexes[index];
+                    var leftIndexes = (sameView ? left.ConsumedMemberIndexes : left.PhysicalMemberIndexes)[index];
+                    var rightIndexes = (sameView ? right.ConsumedMemberIndexes : right.PhysicalMemberIndexes)[index];
                     if (leftIndexes == null ||
                         rightIndexes == null ||
                         !leftIndexes.IsSubsetOf(rightIndexes))
@@ -11271,24 +11423,26 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     : Regex.Replace(fieldKey, @"\[\d+\]$", string.Empty);
             }
 
-            var queriedPhysicalFields = fieldQueries
-                .Where(query => query != null)
-                .SelectMany(query => query.SourceFields ?? new[] { query.Key })
-                .Select(PhysicalFieldName)
-                .Where(field => !string.IsNullOrWhiteSpace(field))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var groupField in (groupFields ?? Array.Empty<GroupPhysicalField>())
-                         .Where(field =>
-                             field != null &&
-                             !string.IsNullOrWhiteSpace(field.FieldName) &&
-                             !queriedPhysicalFields.Contains(field.FieldName)))
+            var queriedFieldsByView = keyedCandidates.Select(item => evidenceFor(item.Candidate)).Distinct()
+                .ToDictionary(view => view, view => view.FieldQueries.Select(query => PhysicalFieldName(query.Key))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase));
+            var groupFieldNames = queriedFieldsByView.Keys
+                .SelectMany(view => view.GroupFields.Where(field => !queriedFieldsByView[view].Contains(field.FieldName)))
+                .Select(field => field.FieldName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
+            foreach (var fieldName in groupFieldNames)
             {
-                var fieldKey = groupField.FieldName + "[group]";
+                var fieldKey = fieldName + "[group]";
                 var representations = new List<StagedGroupFieldRepresentation>();
                 var directBookTitleWorks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in keyedCandidates)
                 {
+                    var view = evidenceFor(item.Candidate);
+                    var groupField = view.GroupFields.FirstOrDefault(field => string.Equals(field.FieldName, fieldName, StringComparison.OrdinalIgnoreCase));
+                    if (groupField == null || queriedFieldsByView[view].Contains(fieldName))
+                    {
+                        continue;
+                    }
+
                     if (TryRepresentPhraseAcrossGroup(
                             item.Candidate.BookTitle,
                             groupField,
@@ -11296,6 +11450,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             false,
                             booksById,
                             authorCatalogLoader,
+                            out _,
                             out _,
                             out _,
                             out _,
@@ -11316,6 +11471,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 booksById,
                                 authorCatalogLoader,
                                 out var consumedMemberIndexes,
+                                out var physicalMemberIndexes,
                                 out var observedValues,
                                 out var observedSpanKey,
                                 out var specificity,
@@ -11330,6 +11486,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             Candidate = item.Candidate,
                             Phrase = phrase,
                             ConsumedMemberIndexes = consumedMemberIndexes,
+                            PhysicalMemberIndexes = physicalMemberIndexes,
                             ObservedValues = observedValues,
                             ObservedSpanKey = observedSpanKey,
                             Specificity = specificity
@@ -11343,6 +11500,28 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 titleReservedFields.Add(fieldKey);
+                // A different owner may still have an ordinary query for a value whose
+                // source supplied this group title. It is the same physical evidence,
+                // not a second narrator/publisher vote.
+                foreach (var representation in representations)
+                {
+                    var view = evidenceFor(representation.Candidate);
+                    foreach (var source in view.Occurrences.Where(occurrence =>
+                        occurrence.SpentSpan.HasValue &&
+                        string.Equals(occurrence.Field, fieldName, StringComparison.OrdinalIgnoreCase) &&
+                        physicalQueries.Any(variants => string.Equals(variants.Key, occurrence.FieldKey, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        // Consensus values are either complete member values or shared
+                        // title-token spans (UnitTagConsensusBuilder.FindSharedText).
+                        var tokens = ReleaseTitleMatchScorer.Tokenize(source.OriginalValue);
+                        if (representation.ObservedValues.Any(value => ReleaseTitleMatchScorer.FindExactTitleSpans(
+                            ReleaseTitleMatchScorer.Tokenize(value), tokens).Any()))
+                        {
+                            titleReservedFields.Add(source.FieldKey);
+                        }
+                    }
+                }
+
                 var bestByWork = representations
                     .GroupBy(representation => representation.WorkKey, StringComparer.OrdinalIgnoreCase)
                     .Select(group => group
@@ -11371,7 +11550,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         filePath: filePath,
                         data: new Dictionary<string, string>
                         {
-                            ["field"] = groupField.FieldName,
+                            ["field"] = fieldName,
                             ["providerWorkKeys"] = string.Join(" | ", maximalWorks)
                         });
                 }
@@ -11390,7 +11569,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         workVotes.TitleSpecificity += winningRepresentation.Specificity;
                     }
 
-                    workVotes.GroupTitleFieldNames.Add(groupField.FieldName);
+                    workVotes.GroupTitleFieldNames.Add(fieldName);
                     if (directBookTitleWorks.Contains(workKey))
                     {
                         workVotes.DirectBookTitleFields.Add(fieldKey);
@@ -11406,8 +11585,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         filePath: filePath,
                         data: new Dictionary<string, string>
                         {
-                            ["field"] = groupField.FieldName,
-                            ["memberCount"] = groupField.MemberValues.Count.ToString(CultureInfo.InvariantCulture),
+                            ["field"] = fieldName,
+                            ["memberCount"] = winningRepresentation.ObservedValues.Count.ToString(CultureInfo.InvariantCulture),
                             ["representedPhrase"] = winningRepresentation.Phrase,
                             ["observedSpan"] = winningRepresentation.ObservedSpanKey ?? string.Empty,
                             ["providerWorkKey"] = workKey,
@@ -11421,30 +11600,26 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 .Where(work => work.TitleFields.Count > 0)
                 .Select(work => work.WorkKey)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var fieldQuery in fieldQueries.Where(query => query != null))
+            foreach (var variants in physicalQueries)
             {
-                var fieldKey = fieldQuery.Key ?? string.Join(" ", fieldQuery.Terms ?? Array.Empty<string>());
+                var fieldKey = variants.Key;
                 if (titleReservedFields.Contains(fieldKey))
                 {
                     continue;
                 }
 
-                var residualValue = fieldQuery.ResidualValue ?? string.Join(" ", fieldQuery.Terms ?? Array.Empty<string>());
-                var fieldTokens = TokenizeForLeftoverGateSequence(residualValue);
-                if (fieldTokens.Count == 0)
-                {
-                    continue;
-                }
-
-                var representedWorks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var residualValue = string.Join(" | ", variants.Select(query => query.ResidualValue).Distinct(StringComparer.Ordinal));
+                var representedWorks = new Dictionary<string, EditionFtsMatch>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in keyedCandidates.Where(item => titleEligibleWorks.Contains(item.WorkKey)))
                 {
                     var hit = FindFieldHit(item.Candidate, fieldKey);
-                    if (hit?.DetailHit != true)
+                    var field = evidenceFor(item.Candidate).FindField(fieldKey);
+                    if (hit?.DetailHit != true || field == null)
                     {
                         continue;
                     }
 
+                    var fieldTokens = ResidualTokens(field);
                     var detailPhrases = mediaType == BookMediaType.Audiobook
                         ? SplitNarrators(item.Candidate.NarratorNames)
                         : new List<string> { item.Candidate.Publisher };
@@ -11452,7 +11627,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         .Where(phrase => !string.IsNullOrWhiteSpace(phrase))
                         .Any(phrase => TryRepresentPhrase(null, phrase, fieldTokens, false, out _, out _)))
                     {
-                        representedWorks.Add(item.WorkKey);
+                        representedWorks.TryAdd(item.WorkKey, item.Candidate);
                     }
                 }
 
@@ -11473,17 +11648,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         {
                             ["field"] = fieldKey,
                             ["residual"] = residualValue,
-                            ["providerWorkKeys"] = string.Join(" | ", representedWorks)
+                            ["providerWorkKeys"] = string.Join(" | ", representedWorks.Keys)
                         });
                 }
 
-                foreach (var workKey in representedWorks)
+                foreach (var (workKey, candidate) in representedWorks)
                 {
                     votesByWork[workKey].DetailFields.Add(fieldKey);
                     RecordTrace(
                         "fts_stage2_detail_field_assigned",
                         phase,
-                        votesByWork[workKey].Representative,
+                        candidate,
                         detail: representedWorks.Count == 1
                             ? "One unspent physical field cast one narrator/publisher vote."
                             : "One unspent physical field corroborated this Book and at least one tied Book; final agreement remains conservative.",
@@ -11491,7 +11666,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                         data: new Dictionary<string, string>
                         {
                             ["field"] = fieldKey,
-                            ["residual"] = residualValue,
+                            ["residual"] = evidenceFor(candidate).FindField(fieldKey).ResidualValue,
                             ["providerWorkKey"] = workKey,
                             ["sharedRepresentation"] = (representedWorks.Count > 1).ToString(CultureInfo.InvariantCulture),
                             ["detailKind"] = mediaType == BookMediaType.Audiobook ? "narrator" : "publisher"
@@ -11502,12 +11677,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             foreach (var work in votesByWork.Values.Where(work => work.TitleFields.Count > 0))
             {
                 if (mediaType == BookMediaType.Audiobook &&
-                    durationComparable &&
                     fileDurationSeconds.HasValue &&
                     fileDurationSeconds.Value > 0)
                 {
                     var knownDurations = work.Candidates
                         .Where(candidate =>
+                            evidenceFor(candidate).DurationComparable &&
                             EditionReadingFormat.IsAudiobook(candidate.ReadingFormatId) &&
                             candidate.DurationSeconds.HasValue &&
                             candidate.DurationSeconds.Value > 0)
@@ -11520,11 +11695,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     work.DurationConflict = knownDurations.Count > 0 && !work.DurationCompatible;
                 }
 
-                if (mediaType == BookMediaType.Ebook && fileYear.HasValue)
+                if (mediaType == BookMediaType.Ebook)
                 {
-                    work.YearExact = work.Candidates.Any(candidate =>
-                        candidate.ReleaseDate.HasValue &&
-                        candidate.ReleaseDate.Value.Year == fileYear.Value);
+                    work.YearExact = work.Candidates.Any(candidate => dateFor(candidate) != null);
                 }
 
                 RecordTrace(
@@ -11655,12 +11828,171 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             };
         }
 
+        private sealed class OwnerResidualEvidence
+        {
+            public HashSet<int> BookIds { get; set; }
+            public List<ResidualTagOccurrence> Occurrences { get; set; }
+            public Dictionary<string, List<string>> Tags { get; set; }
+            private Dictionary<string, ResidualTagOccurrence> _fields;
+            public ResidualTagOccurrence FindField(string key) =>
+                (_fields ??= Occurrences.ToDictionary(occurrence => occurrence.FieldKey, StringComparer.OrdinalIgnoreCase)).GetValueOrDefault(key);
+            public List<EditionFtsFieldQuery> FieldQueries { get; set; }
+            public List<GroupPhysicalField> GroupFields { get; set; }
+            public HashSet<string> Tokens { get; set; }
+            public HashSet<string> ContainmentTokens { get; set; }
+            public bool DurationComparable { get; set; }
+        }
+
         private sealed class ResidualTagOccurrence
         {
             public string Field { get; set; }
             public int ValueIndex { get; set; }
             public string OriginalValue { get; set; }
             public string ResidualValue { get; set; }
+            public (int Start, int End)? SpentSpan { get; set; }
+            public string FieldKey => $"{Field}[{ValueIndex}]";
+            public string OriginalOccurrenceKey { get; set; }
+            public IReadOnlyList<int> PhysicalTokenIndexes { get; set; }
+            public List<string> Tokens { get; set; }
+
+            public HashSet<int> PhysicalIndexes(IEnumerable<int> residualIndexes) =>
+                residualIndexes.Select(index => PhysicalTokenIndexes == null ? index : PhysicalTokenIndexes[index]).ToHashSet();
+        }
+
+        private List<string> ResidualTokens(ResidualTagOccurrence occurrence) =>
+            occurrence.Tokens ??= TokenizeForLeftoverGateSequence(occurrence.ResidualValue);
+
+        private static List<(int Start, int End)> IdentitySourceSpans(string text) =>
+            Enumerable.Range(0, text.Length).Select(index => (index, index + 1)).ToList();
+
+        // Map a regex replacement with one output character per match back to its input.
+        private static List<(int Start, int End)> MapSingleCharacterReplacements(
+            string text, List<(int Start, int End)> spans, Regex pattern)
+        {
+            var mapped = new List<(int Start, int End)>();
+            var previous = 0;
+            foreach (Match match in pattern.Matches(text))
+            {
+                mapped.AddRange(spans.GetRange(previous, match.Index - previous));
+                mapped.Add((spans[match.Index].Start, spans[match.Index + match.Length - 1].End));
+                previous = match.Index + match.Length;
+            }
+
+            mapped.AddRange(spans.GetRange(previous, spans.Count - previous));
+            return mapped;
+        }
+
+        private static readonly Regex ResidualWhitespace = new Regex(@"\s+");
+        private static readonly char[] ResidualTrimCharacters = { ' ', ',', ';', '-', '_' };
+
+        private static string RemoveAuthorCredit(string value, (int Start, int End) span) =>
+            ResidualWhitespace.Replace(value.Remove(span.Start, span.End - span.Start).Insert(span.Start, " "), " ")
+                .Trim(ResidualTrimCharacters);
+
+        private static List<(int Start, int End)> ResidualSourceSpans(ResidualTagOccurrence occurrence)
+        {
+            var spans = IdentitySourceSpans(occurrence.OriginalValue);
+            if (!occurrence.SpentSpan.HasValue)
+            {
+                return spans;
+            }
+
+            var spent = occurrence.SpentSpan.Value;
+            spans.RemoveRange(spent.Start, spent.End - spent.Start);
+            spans.Insert(spent.Start, spent);
+            var untrimmed = occurrence.OriginalValue.Remove(spent.Start, spent.End - spent.Start).Insert(spent.Start, " ");
+            var collapsed = ResidualWhitespace.Replace(untrimmed, " ");
+            var start = collapsed.Length - collapsed.TrimStart(ResidualTrimCharacters).Length;
+            return MapSingleCharacterReplacements(untrimmed, spans, ResidualWhitespace)
+                .GetRange(start, occurrence.ResidualValue.Length);
+        }
+
+        private void AssignPhysicalTokenCoordinates(IEnumerable<ResidualTagOccurrence> occurrences)
+        {
+            // Normalized equal original values retain the existing conservative alias identity.
+            // A token created by a contextual fold after deletion does not get a fabricated
+            // original ordinal. Only the same actual span/token can share its coordinate.
+            var generated = new Dictionary<(string Original, int Start, int End, string Token, int Ordinal), int>();
+            foreach (var sameValue in occurrences.GroupBy(occurrence => occurrence.OriginalValue, StringComparer.Ordinal))
+            {
+                var original = sameValue.Key;
+                if (sameValue.All(occurrence => !occurrence.SpentSpan.HasValue))
+                {
+                    var tokens = ResidualTokens(sameValue.First());
+                    var key = string.Join("\u001f", tokens);
+                    var indexes = Enumerable.Range(0, tokens.Count).ToArray();
+                    foreach (var occurrence in sameValue)
+                    {
+                        occurrence.OriginalOccurrenceKey = key;
+                        occurrence.PhysicalTokenIndexes = indexes;
+                        occurrence.Tokens = tokens;
+                    }
+
+                    continue;
+                }
+
+                var originalSpans = new List<(int Start, int End)>();
+                var originalTokens = TokenizeForLeftoverGateSequence(original, originalSpans);
+                var originalKey = string.Join("", originalTokens);
+
+                List<(int Start, int End, string Token, int Ordinal)> Coordinates(
+                    IReadOnlyList<string> tokens, IReadOnlyList<(int Start, int End)> spans)
+                {
+                    var counts = new Dictionary<(int Start, int End, string Token), int>();
+                    return tokens.Select((token, index) =>
+                    {
+                        var key = (spans[index].Start, spans[index].End, token);
+                        var ordinal = counts.GetValueOrDefault(key);
+                        counts[key] = ordinal + 1;
+                        return (key.Start, key.End, token, ordinal);
+                    }).ToList();
+                }
+
+                var originalIndexes = Coordinates(originalTokens, originalSpans)
+                    .Select((coordinate, index) => (coordinate, index))
+                    .ToDictionary(item => item.coordinate, item => item.index);
+                var maps = new Dictionary<(int Start, int End), (List<string> Tokens, int[] Indexes)>();
+                foreach (var occurrence in sameValue)
+                {
+                    occurrence.OriginalOccurrenceKey = originalKey;
+                    if (!occurrence.SpentSpan.HasValue)
+                    {
+                        occurrence.PhysicalTokenIndexes = Enumerable.Range(0, originalTokens.Count).ToArray();
+                        occurrence.Tokens = originalTokens;
+                        continue;
+                    }
+
+                    if (maps.TryGetValue(occurrence.SpentSpan.Value, out var cached))
+                    {
+                        occurrence.Tokens = cached.Tokens;
+                        occurrence.PhysicalTokenIndexes = cached.Indexes;
+                        continue;
+                    }
+
+                    var spans = new List<(int Start, int End)>();
+                    var tokens = TokenizeForLeftoverGateSequence(occurrence.ResidualValue, spans);
+                    var source = ResidualSourceSpans(occurrence);
+                    var sourceSpans = spans.Select(span => (source[span.Start].Start, source[span.End - 1].End)).ToList();
+                    var indexes = Coordinates(tokens, sourceSpans).Select(coordinate =>
+                    {
+                        if (originalIndexes.TryGetValue(coordinate, out var index))
+                        {
+                            return index;
+                        }
+
+                        var key = (original, coordinate.Start, coordinate.End, coordinate.Token, coordinate.Ordinal);
+                        if (!generated.TryGetValue(key, out index))
+                        {
+                            generated[key] = index = -generated.Count - 1;
+                        }
+
+                        return index;
+                    }).ToArray();
+                    maps[occurrence.SpentSpan.Value] = (tokens, indexes);
+                    occurrence.Tokens = tokens;
+                    occurrence.PhysicalTokenIndexes = indexes;
+                }
+            }
         }
 
         private sealed class NormalizedWordSpan
@@ -11672,7 +12004,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
         private List<ResidualTagOccurrence> ConsumeAuthorEvidence(
             IDictionary<string, List<string>> tags,
-            IEnumerable<IReadOnlyList<string>> authorsToConsume,
+            IReadOnlyList<string> identityNames,
             string phase,
             string filePath)
         {
@@ -11719,7 +12051,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
 
             // Spend the cleanest physical credit so tag order cannot consume a name from a title first.
-            foreach (var identityNames in authorsToConsume)
+            if (identityNames.Count > 0)
             {
                 var preparedNames = identityNames.Select(AuthorNameMatcher.PrepareName).ToList();
                 var authorSpan = occurrences.SelectMany(occurrence =>
@@ -11742,13 +12074,13 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     .FirstOrDefault();
                 if (authorSpan == null)
                 {
-                    continue;
+                    return occurrences;
                 }
 
                 var occurrence = authorSpan.Occurrence;
                 var before = occurrence.ResidualValue;
-                occurrence.ResidualValue = Regex.Replace(before.Remove(authorSpan.Start, authorSpan.End - authorSpan.Start).Insert(authorSpan.Start, " "), @"\s+", " ")
-                    .Trim(' ', ',', ';', '-', '_');
+                occurrence.SpentSpan = (authorSpan.Start, authorSpan.End);
+                occurrence.ResidualValue = RemoveAuthorCredit(before, occurrence.SpentSpan.Value);
                 RecordTrace("fts_context_consumed", phase,
                     detail: "Consumed one author token span from the cleanest credit; subsequent roles use the residual text.", filePath: filePath,
                     data: new Dictionary<string, string>
@@ -11799,7 +12131,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 .Where(item => item.Terms.Count > 0)
                 .Select(item =>
                 {
-                    var fieldKey = $"{item.Occurrence.Field}[{item.Occurrence.ValueIndex}]";
+                    var fieldKey = item.Occurrence.FieldKey;
                     return new EditionFtsFieldQuery
                     {
                         Key = fieldKey,
@@ -12026,8 +12358,25 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     pinnedTargetFailure,
                     rejections);
 
+                if (_logger.IsTraceEnabled && result.Provenance != null)
+                {
+                    // Represent each type of proof before spending space on duplicate tag aliases.
+                    var signals = result.Provenance.SupportingSignals.Where(signal => !string.IsNullOrWhiteSpace(signal?.Observed));
+                    var proof = signals.DistinctBy(signal => signal.Type).Concat(signals)
+                        .Select(signal => $"{signal.Type} {signal.Source}{(signal.Field == null ? "" : " " + TraceValue(signal.Field))}='{TraceValue(signal.Observed)}'")
+                        .Distinct().Take(8);
+                    _logger.Trace("[MATCH-PROOF] {0} {1} edition={2} {3}", TraceValue(filePath), result.Provenance.Route,
+                        matchForLog.EditionId, string.Join(" | ", proof));
+                }
+
                 _matchingLogger.LogFinalDecision(filePath, result, extractedTags, commandId, correlationId);
             }
+
+        private static string TraceValue(string value, int limit = 180)
+        {
+            if (value == null) return string.Empty;
+            return (value.Length > limit ? value.Substring(0, limit) + "..." : value).Replace('\r', ' ').Replace('\n', ' ');
+        }
 
         private MatchResult BuildLoggedMatchResult(
             string decision,
@@ -12223,6 +12572,30 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             {
                 return new ProofMembership { Passes = false, Reason = "exact-identity-proof-missing" };
             }
+
+            // I'll revisit this as part of the larger matching rework
+            // if (match.File?.GroupMemberTags?.Count > 1)
+            // {
+            //     // Only a group seed can omit an individual track's identifier.
+            //     if (!memberProof.Has(MatchIdentityRole.ProviderIdentifier) &&
+            //         !proofEvidence.Has(MatchIdentityRole.Isbn) && tags != null && ExtractIsbnEvidence(tags).Count != 0)
+            //     {
+            //         return new ProofMembership { Passes = false, Reason = "member-has-isbn" };
+            //     }
+
+            //     // A shared title or ISBN alone cannot transfer an edition to another track.
+            //     // An extra identifier must go through normal ASIN-first selection on that file.
+            //     if (proofEvidence.Has(MatchIdentityRole.Isbn) &&
+            //         (!memberProof.Has(MatchIdentityRole.Isbn) || !memberProof.Has(MatchIdentityRole.Title) ||
+            //          (!memberProof.Has(MatchIdentityRole.Author) && proofEvidence.Values.Any(v =>
+            //              v.Role == MatchIdentityRole.Author && v.Source == "embedded_tag")) ||
+            //          ExtractIdentifierEvidence(file, tags).Count != 0 ||
+            //          ExtractIsbnEvidence(tags).Any(code => !memberProof.Values.Any(v =>
+            //              v.Role == MatchIdentityRole.Isbn && v.Expected == code.Identifier))))
+            //     {
+            //         return new ProofMembership { Passes = false, Reason = "isbn-needs-individual-proof" };
+            //     }
+            // }
 
             var proofTags = BuildIdentityProofTags(memberProof);
             // Candidate eligibility was already decided by the active matching mode. Group membership
@@ -12627,7 +13000,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     {
                         MatchIdentityRole.Author => "author",
                         MatchIdentityRole.Title => "title",
-                        MatchIdentityRole.ProviderIdentifier => "provider_identifier",
+                        MatchIdentityRole.ProviderIdentifier or MatchIdentityRole.Isbn => "provider_identifier",
                         _ => null
                     },
                     Scope = proofValue.Scope,
@@ -12639,11 +13012,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 });
             }
 
-            provenance.ExcludedSignals = embeddedTags.Keys
-                .Where(TagExclusionPolicy.IsExcludedFromMatching)
-                .Where(field => !string.IsNullOrWhiteSpace(field))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(field => field, StringComparer.OrdinalIgnoreCase)
+            provenance.ExcludedSignals = TagExclusionPolicy.ReportableExclusions(embeddedTags.Keys)
                 .Select(field => new MatchSignal
                 {
                     Type = "ignored_tag",
@@ -12663,275 +13032,69 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             return $"{scope}/{evidenceRoute}";
         }
 
-        private IdentifierCandidateProof TryBuildIdentifierCandidateProof(
-            Edition edition,
-            IReadOnlyCollection<IdentifierEvidenceCandidate> winningEvidence,
-            IDictionary<string, List<string>> matchableTags,
-            int? restrictToAuthorId,
-            out string failureCode,
-            Func<int, List<Book>> authorCatalogLoader = null)
+        private static Dictionary<string, List<string>> IdentifierProofTags(
+            IDictionary<string, List<string>> tags, IReadOnlyList<IdentifierEvidenceCandidate> ids)
         {
-            failureCode = null;
-            if (edition?.Book == null || _containmentValidator == null)
+            // Keep physical tags intact. An ISBN cannot also prove a numeric title.
+            var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (tags == null) return result;
+            foreach (var pair in tags)
             {
-                failureCode = "IDENTIFIER_CANDIDATE_INCOMPLETE";
-                return null;
+                result[pair.Key] = (pair.Value ?? new List<string>())
+                    .Where(value => !ids[0].IsIsbn || ParseIsbn(value) == null).ToList();
             }
 
-            var proofTags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in matchableTags ?? new Dictionary<string, List<string>>())
+            foreach (var id in ids.Where(id => id.Source == "filename"))
             {
-                proofTags[pair.Key] = (pair.Value ?? new List<string>()).ToList();
+                if (!result.TryGetValue(id.Field, out var values)) result[id.Field] = values = new();
+                if (!values.Contains(id.Observed)) values.Add(id.Observed);
             }
 
-            // The leaf filename is valid evidence for this route even though generic path matching
-            // remains excluded. Never add parent directories.
-            foreach (var value in (winningEvidence ?? Array.Empty<IdentifierEvidenceCandidate>())
-                         .Where(value => value != null &&
-                                         string.Equals(value.Source, "filename", StringComparison.OrdinalIgnoreCase) &&
-                                         !string.IsNullOrWhiteSpace(value.Field) &&
-                                         !string.IsNullOrWhiteSpace(value.Observed)))
-            {
-                if (!proofTags.TryGetValue(value.Field, out var values))
-                {
-                    values = new List<string>();
-                    proofTags[value.Field] = values;
-                }
-
-                if (!values.Contains(value.Observed, StringComparer.Ordinal))
-                {
-                    values.Add(value.Observed);
-                }
-            }
-
-            var book = edition.Book;
-            // Identifiers select editions; use the work title only when the edition has no title.
-            var candidateTitles = !string.IsNullOrWhiteSpace(edition.Title)
-                ? new[] { edition.Title }
-                : new[] { book.Title };
-            if (book.Author == null && _authorService != null)
-            {
-                try
-                {
-                    book.Author = _authorService.GetAuthor(book.AuthorId);
-                }
-                catch (Exception ex)
-                {
-                    _logger.Debug(ex, "[HOLY-GRAIL] Could not load author proof for identifier candidate EditionId={0}", edition.Id);
-                }
-            }
-
-            var trustedAuthorScope = false;
-            string provenAuthorName;
-            if (restrictToAuthorId.HasValue)
-            {
-                if (book.AuthorId != restrictToAuthorId.Value)
-                {
-                    failureCode = "IDENTIFIER_AUTHOR_SCOPE_MISMATCH";
-                    return null;
-                }
-
-                trustedAuthorScope = true;
-                provenAuthorName = book.Author?.Name;
-            }
-            else
-            {
-                var identityNames = new List<string>();
-                if (!string.IsNullOrWhiteSpace(book.Author?.Name))
-                {
-                    identityNames.Add(book.Author.Name);
-                }
-
-                identityNames.AddRange(book.Author?.Pseudonyms ?? new List<string>());
-                provenAuthorName = identityNames
-                    .Where(name => !string.IsNullOrWhiteSpace(name))
-                    .Select(name => name.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault(name => _containmentValidator.ValidateAuthorInTags(name, proofTags, candidateTitles));
-                if (provenAuthorName == null)
-                {
-                    failureCode = "IDENTIFIER_AUTHOR_PROOF_FAILED";
-                    return null;
-                }
-            }
-
-            string provenTitle = null;
-            IReadOnlyList<EditionTitleEvidence> titleEvidence = Array.Empty<EditionTitleEvidence>();
-            // Identifiers select editions; a generic work title cannot prove a specific volume.
-            // Retain work-title fallback only when the edition has no title, without numeric relaxation.
-            foreach (var title in candidateTitles
-                         .Where(title => !string.IsNullOrWhiteSpace(title))
-                         .Select(title => title.Trim())
-                         .Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                var evidence = string.IsNullOrWhiteSpace(edition.Title)
-                    ? _containmentValidator.GetEditionTitleEvidence(title, proofTags, knownNarrators: ReleaseNarratorEvidenceExtractor.GetKnownNarratorNames(edition))
-                    : GetCandidateEditionTitleEvidence(title, edition.Language, proofTags, book, authorCatalogLoader, knownNarrators: ReleaseNarratorEvidenceExtractor.GetKnownNarratorNames(edition));
-                if (evidence?.Count > 0)
-                {
-                    provenTitle = title;
-                    titleEvidence = evidence;
-                    break;
-                }
-            }
-
-            if (provenTitle == null)
-            {
-                failureCode = "IDENTIFIER_TITLE_PROOF_FAILED";
-                return null;
-            }
-
-            return new IdentifierCandidateProof
-            {
-                Tags = proofTags,
-                AuthorName = provenAuthorName,
-                TrustedAuthorScope = trustedAuthorScope,
-                Title = provenTitle,
-                TitleEvidence = titleEvidence
-            };
+            return result;
         }
 
-        private MatchProvenance BuildIdentifierMatchProvenance(
-            IReadOnlyCollection<IdentifierEvidenceCandidate> evidence,
-            BookMatchingStrictness strictness,
-            out MatchIdentityProof identityProof,
-            IDictionary<string, List<string>> embeddedTags,
-            IdentifierCandidateProof candidateProof)
+        private void AddIdentifierEvidence(FileMatch match, IReadOnlyList<IdentifierEvidenceCandidate> ids,
+            IDictionary<string, List<string>> tags, bool trustedAuthor, IReadOnlyList<EditionTitleEvidence> capturedTitle = null)
         {
-            var provenance = new MatchProvenance
+            var extra = new MatchProvenance();
+            var proof = new List<MatchIdentityProofValue>();
+            void Add(MatchIdentityRole role, string type, string source, string field, string observed, string expected, string scope, string detail)
             {
-                Mode = strictness.ToString(),
-                MatchedVia = "provider_identifier",
-                Summary = "Matched by exact provider identifier confirmed by author and title proof"
-            };
-
-            var matchingValues = (evidence ?? Array.Empty<IdentifierEvidenceCandidate>())
-                .Where(value => value != null &&
-                                !string.IsNullOrWhiteSpace(value.Identifier) &&
-                                !string.IsNullOrWhiteSpace(value.Field) &&
-                                !string.IsNullOrWhiteSpace(value.Observed))
-                .GroupBy(
-                    value => $"{value.Source}\u001f{value.Field}\u001f{value.Observed}\u001f{value.Identifier}",
-                    StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .ToList();
-
-            var identityValues = matchingValues.Select(value =>
-                new MatchIdentityProofValue(
-                    MatchIdentityRole.ProviderIdentifier,
-                    value.Source,
-                    value.Field,
-                    value.Observed,
-                    value.Identifier,
-                    "edition",
-                    "An exact ASIN/Audible ASIN lookup selected this edition candidate."))
-                .ToList();
-
-            foreach (var value in matchingValues)
-            {
-                provenance.SupportingSignals.Add(new MatchSignal
+                proof.Add(new MatchIdentityProofValue(role, source, field, observed, expected, scope, detail));
+                extra.SupportingSignals.Add(new MatchSignal
                 {
-                    Type = "provider_identifier",
-                    Scope = "edition",
-                    Source = value.Source,
-                    Field = value.Field,
-                    Observed = value.Observed,
-                    Expected = value.Identifier,
-                    Detail = "An exact ASIN/Audible ASIN lookup selected this edition candidate."
+                    Type = type, Source = source, Field = field, Scope = scope,
+                    Observed = LimitSignalValue(observed), Expected = LimitSignalValue(expected), Detail = detail
                 });
             }
 
-            if (candidateProof?.TrustedAuthorScope == true)
+            foreach (var id in ids.DistinctBy(id => (id.Source, id.Field, id.Observed, id.Identifier)))
             {
-                var scopedAuthor = string.IsNullOrWhiteSpace(candidateProof.AuthorName)
-                    ? "caller-selected author scope"
-                    : candidateProof.AuthorName;
-                identityValues.Add(new MatchIdentityProofValue(
-                    MatchIdentityRole.Author,
-                    "caller_scope",
-                    "author_scope",
-                    scopedAuthor,
-                    scopedAuthor,
-                    "book",
-                    "The identifier candidate belongs to the caller-restricted author."));
-                provenance.SupportingSignals.Add(new MatchSignal
-                {
-                    Type = "author",
-                    Scope = "book",
-                    Source = "caller_scope",
-                    Field = "author_scope",
-                    Observed = LimitSignalValue(scopedAuthor),
-                    Expected = LimitSignalValue(scopedAuthor),
-                    Detail = "The identifier candidate belongs to the caller-restricted author."
-                });
-            }
-            else
-            {
-                foreach (var authorEvidence in BuildRawAuthorEvidenceTags(candidateProof?.AuthorName, candidateProof?.Tags, new[] { candidateProof?.Title }))
-                {
-                    foreach (var value in authorEvidence.Value ?? new List<string>())
-                    {
-                        var source = matchingValues.Any(match =>
-                            string.Equals(match.Source, "filename", StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(match.Field, authorEvidence.Key, StringComparison.OrdinalIgnoreCase))
-                            ? "filename"
-                            : "embedded_tag";
-                        identityValues.Add(new MatchIdentityProofValue(
-                            MatchIdentityRole.Author,
-                            source,
-                            authorEvidence.Key,
-                            value,
-                            candidateProof.AuthorName,
-                            "book",
-                            "This logical field proved the identifier candidate's author."));
-                        provenance.SupportingSignals.Add(new MatchSignal
-                        {
-                            Type = "author",
-                            Scope = "book",
-                            Source = source,
-                            Field = authorEvidence.Key,
-                            Observed = LimitSignalValue(value),
-                            Expected = LimitSignalValue(candidateProof.AuthorName),
-                            Detail = "This logical field proved the identifier candidate's author."
-                        });
-                    }
-                }
+                Add(id.IsIsbn ? MatchIdentityRole.Isbn : MatchIdentityRole.ProviderIdentifier, "provider_identifier",
+                    id.Source, id.Field, id.Observed, id.Identifier, "edition",
+                    id.IsIsbn ? "This edition carries the file's ISBN." : "This edition matches the ASIN or Audible ASIN.");
             }
 
-            foreach (var titleEvidence in candidateProof?.TitleEvidence ?? Array.Empty<EditionTitleEvidence>())
+            if (trustedAuthor)
             {
-                var source = matchingValues.Any(match =>
-                    string.Equals(match.Source, "filename", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(match.Field, titleEvidence.FieldName, StringComparison.OrdinalIgnoreCase))
-                    ? "filename"
-                    : "embedded_tag";
-                identityValues.Add(new MatchIdentityProofValue(
-                    MatchIdentityRole.Title,
-                    source,
-                    titleEvidence.FieldName,
-                    titleEvidence.FieldValue,
-                    candidateProof.Title,
-                    "edition",
-                    "This logical field proved the identifier candidate's book or edition title."));
-                provenance.SupportingSignals.Add(new MatchSignal
-                {
-                    Type = "title",
-                    Scope = "edition",
-                    Source = source,
-                    Field = titleEvidence.FieldName,
-                    Observed = LimitSignalValue(titleEvidence.FieldValue),
-                    Expected = LimitSignalValue(candidateProof.Title),
-                    Detail = "This logical field proved the identifier candidate's book or edition title."
-                });
+                var author = string.IsNullOrWhiteSpace(match.AuthorName) ? "caller-selected author scope" : match.AuthorName;
+                Add(MatchIdentityRole.Author, "author", "caller_scope", "author_scope", author, author, "book",
+                    "The edition belongs to the caller-selected author.");
             }
 
-            identityProof = new MatchIdentityProof(identityValues);
-            provenance.EvidenceValues = BuildEvidenceValuesFromSignals(
-                provenance,
-                candidateProof?.Tags ?? embeddedTags,
-                "embedded_tag",
-                candidateProof?.TitleEvidence);
-            return provenance;
+            foreach (var title in capturedTitle ?? Array.Empty<EditionTitleEvidence>())
+            {
+                Add(MatchIdentityRole.Title, "title", ResolveEvidenceSource(title.FieldName, "embedded_tag"),
+                    title.FieldName, title.FieldValue, title.MatchedTitle, "edition", "This field confirmed the captured copy's title.");
+            }
+
+            var provenance = match.Provenance ??= new MatchProvenance { Mode = GetConfiguredMatchingStrictness().ToString() };
+            provenance.MatchedVia = match.MatchedVia = "provider_identifier";
+            provenance.Summary = "Matched by identifier with author and title evidence";
+            provenance.SupportingSignals.AddRange(extra.SupportingSignals);
+            provenance.EvidenceValues.AddRange(BuildEvidenceValuesFromSignals(extra, tags, "embedded_tag", capturedTitle));
+            if (match.IdentityProof != null) proof.AddRange(match.IdentityProof.Values);
+            match.IdentityProof = new MatchIdentityProof(proof);
         }
 
         private static void FinalizeMatchProvenance(
@@ -12953,12 +13116,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             match.Provenance.Route = route;
             match.Provenance.MatchedVia ??= match.MatchedVia;
 
-            foreach (var field in (embeddedTags ?? new Dictionary<string, List<string>>())
-                         .Keys
-                         .Where(TagExclusionPolicy.IsExcludedFromMatching)
-                         .Where(field => !string.IsNullOrWhiteSpace(field))
-                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                         .OrderBy(field => field, StringComparer.OrdinalIgnoreCase))
+            foreach (var field in TagExclusionPolicy.ReportableExclusions(embeddedTags?.Keys ?? Enumerable.Empty<string>()))
             {
                 if (match.Provenance.ExcludedSignals.Any(signal =>
                         signal != null &&
@@ -12978,17 +13136,9 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
         }
 
-        private sealed class IdentifierCandidateProof
-        {
-            public Dictionary<string, List<string>> Tags { get; init; }
-            public string AuthorName { get; init; }
-            public bool TrustedAuthorScope { get; init; }
-            public string Title { get; init; }
-            public IReadOnlyList<EditionTitleEvidence> TitleEvidence { get; init; }
-        }
-
         private sealed class IdentifierEvidenceCandidate
         {
+            public bool IsIsbn { get; init; }
             public string Identifier { get; init; }
             public string Source { get; init; }
             public string Field { get; init; }
@@ -13045,39 +13195,87 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             return evidence;
         }
 
-        private Edition TryShortCircuitByIdentifierCandidates(
-            IEnumerable<IdentifierEvidenceCandidate> identifierEvidence,
-            BookMediaType mediaType,
-            out IReadOnlyList<IdentifierEvidenceCandidate> winningEvidence)
+        // Only a complete identifier value can supply an ISBN. Keep the source text for provenance.
+        private static readonly Regex IsbnValue = new(
+            @"^\s*(?:urn:\s*)?(?:(?:isbn(?:-?1[03])?|ean)\s*[: ]\s*)?(?<code>[0-9](?:[ -]?[0-9]){8,11}[ -]?[0-9X])\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        private static List<IdentifierEvidenceCandidate> ExtractIsbnEvidence(IDictionary<string, List<string>> tags)
         {
-            winningEvidence = Array.Empty<IdentifierEvidenceCandidate>();
-            if (_editionRepository == null || identifierEvidence == null)
+            var evidence = new List<IdentifierEvidenceCandidate>();
+            foreach (var pair in tags)
             {
-                return null;
+                if (pair.Value == null || TagExclusionPolicy.IsExcludedFromMatching(pair.Key)) continue;
+                foreach (var raw in pair.Value)
+                {
+                    var isbn = ParseIsbn(raw);
+                    if (isbn == null) continue;
+                    evidence.Add(new IdentifierEvidenceCandidate
+                    {
+                        IsIsbn = true,
+                        Identifier = isbn,
+                        Source = "embedded_tag",
+                        Field = pair.Key,
+                        Observed = raw
+                    });
+                }
             }
 
-            var evidence = identifierEvidence
-                .Where(value => value != null && !string.IsNullOrWhiteSpace(value.Identifier))
-                .ToList();
-            var resolved = new List<(string Identifier, Edition Edition)>();
-            foreach (var asin in evidence
-                         .Select(value => value.Identifier.Trim())
-                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                         .OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+            return evidence;
+        }
+
+        private static string ParseIsbn(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length < 10) return null;
+            var match = IsbnValue.Match(value);
+            if (!match.Success) return null;
+            var isbn = match.Groups["code"].Value.Replace("-", "").Replace(" ", "").ToUpperInvariant();
+            if (isbn.Length != 10 && (isbn.Length != 13 || isbn[0] != '9' || isbn[1] != '7' ||
+                isbn[2] is not ('8' or '9') || isbn[12] == 'X')) return null;
+            var sum = 0;
+            for (var i = 0; i < isbn.Length; i++)
             {
-                foreach (var edition in _editionRepository.FindAllByAsin(asin, mediaType) ?? new List<Edition>())
+                var digit = isbn[i] == 'X' ? 10 : isbn[i] - '0';
+                sum += digit * (isbn.Length == 10 ? 10 - i : i % 2 == 0 ? 1 : 3);
+            }
+
+            return sum % (isbn.Length == 10 ? 11 : 10) == 0 ? isbn : null;
+        }
+
+        private IReadOnlyDictionary<int, Edition> ResolveIdentifierEditions(
+            IReadOnlyList<IdentifierEvidenceCandidate> evidence,
+            BookMediaType mediaType,
+            IReadOnlySet<int> hardAllowedBookIds,
+            out IReadOnlyList<IdentifierEvidenceCandidate> winningEvidence,
+            out string failure)
+        {
+            winningEvidence = Array.Empty<IdentifierEvidenceCandidate>();
+            failure = "NO_IDENTIFIER_HIT";
+
+            var resolved = new List<(string Identifier, Edition Edition)>();
+            var isIsbn = evidence[0].IsIsbn;
+            var started = Stopwatch.GetTimestamp();
+            var codes = evidence.Select(value => value.Identifier).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var code in codes)
+            {
+                var hits = isIsbn ? _editionRepository.FindAllByIsbn(code, mediaType) : _editionRepository.FindAllByAsin(code, mediaType);
+                foreach (var edition in hits ?? new List<Edition>())
                 {
-                    if (edition?.Book != null && edition.Book.MediaType == mediaType)
+                    if (edition?.Book?.MediaType == mediaType &&
+                        (!isIsbn || edition.ReadingFormatId == EditionReadingFormat.NativeFor(mediaType)))
                     {
-                        resolved.Add((asin, edition));
+                        resolved.Add((code, edition));
                     }
                 }
             }
 
-            if (resolved.Count == 0)
+            if (isIsbn)
             {
-                return null;
+                _logger.Debug("[HOLY-GRAIL] ISBN lookup: {0} codes, {1} native hits in {2:F1} ms",
+                    codes.Count, resolved.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
+
+            if (resolved.Count == 0) return null;
 
             // Local copy rows are not distinct provider editions. Build connected
             // provider-identity components so rows sharing any provider-owned edition
@@ -13087,7 +13285,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             {
                 var matchingGroups = identityGroups
                     .Where(group => group.Any(existing =>
-                        IdentifierHitsShareProviderIdentity(existing, hit)))
+                        IdentifierHitsShareProviderIdentity(existing, hit, isIsbn)))
                     .ToList();
 
                 if (matchingGroups.Count == 0)
@@ -13105,46 +13303,58 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
             }
 
-            if (identityGroups.Count != 1)
+            // Check all hits before applying scope. A constraint must not make a
+            // cross-work ISBN or competing identifiers appear unambiguous.
+            var winningIdentifiers = resolved.Select(hit => hit.Identifier).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            failure = "AMBIGUOUS_IDENTIFIER";
+            if (identityGroups.Count > 1)
             {
-                _logger.Debug(
-                    "[HOLY-GRAIL] Identifier evidence resolved to {0} distinct provider editions; continuing normal matching",
-                    identityGroups.Count);
-                return null;
+                if (!isIsbn || winningIdentifiers.Count != 1) return null;
+                var books = resolved.Select(hit => hit.Edition.Book).DistinctBy(book => book.Id).ToList();
+                if (books.Count > 1)
+                {
+                    var workIds = BookIdentity.GetStableWorkProviderIdentityTokens(books[0]);
+                    foreach (var book in books.Skip(1))
+                    {
+                        if (book.AuthorId != books[0].AuthorId) return null;
+                        workIds.IntersectWith(BookIdentity.GetStableWorkProviderIdentityTokens(book));
+                        if (workIds.Count == 0) return null;
+                    }
+                }
             }
 
-            var winner = identityGroups[0];
-            var winningIdentifiers = winner
-                .Select(hit => hit.Identifier)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            winningEvidence = evidence
-                .Where(value => winningIdentifiers.Contains(value.Identifier))
-                .ToList();
+            failure = null;
+            winningEvidence = evidence.Where(value => winningIdentifiers.Contains(value.Identifier)).ToList();
 
-            // This local row is only the canonical input to the existing destination
-            // router; copy-row ownership is resolved later by BookUnitDestinationService.
-            var selected = winner
-                .Select(hit => hit.Edition)
-                .OrderBy(edition => edition.Book?.UnitKeyHash.IsNotNullOrWhiteSpace() == true)
+            // Prefer an allowed copy before applying the usual base-row ordering.
+            return identityGroups.Select(group => group.Select(hit => hit.Edition)
+                .OrderBy(edition => isIsbn && hardAllowedBookIds?.Count > 0 && !hardAllowedBookIds.Contains(edition.BookId))
+                .ThenBy(edition => edition.Book?.UnitKeyHash.IsNotNullOrWhiteSpace() == true)
                 .ThenBy(edition => edition.Book?.BaseBookId.IsNotNullOrWhiteSpace() == true)
                 .ThenBy(edition => BookEditionIdentity.GetTrustedForeignEditionId(edition) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(edition => edition.Id)
-                .First();
-
-            _logger.Debug(
-                "[HOLY-GRAIL] SHORT-CIRCUIT: Identifier(s) '{0}' resolved to one provider edition, Title='{1}'",
-                string.Join(", ", winningIdentifiers.OrderBy(value => value, StringComparer.OrdinalIgnoreCase)),
-                selected.Title);
-            return selected;
+                .First())
+                .Where(edition => !isIsbn || !string.IsNullOrWhiteSpace(edition.Title))
+                .ToDictionary(edition => edition.Id);
         }
 
         private static bool IdentifierHitsShareProviderIdentity(
             (string Identifier, Edition Edition) left,
-            (string Identifier, Edition Edition) right)
+            (string Identifier, Edition Edition) right,
+            bool isIsbn)
         {
-            if (string.Equals(left.Identifier, right.Identifier, StringComparison.OrdinalIgnoreCase))
+            // ISBNs can be reused by distinct editions. Only merge actual copies.
+            if (isIsbn)
+            {
+                if (left.Edition.Id == right.Edition.Id) return true;
+                if (left.Edition.Book.AuthorId != right.Edition.Book.AuthorId ||
+                    (left.Edition.BookId != right.Edition.BookId &&
+                     !BookIdentity.MatchesByStableWorkProviderId(left.Edition.Book, right.Edition.Book))) return false;
+
+                return BookEditionIdentity.GetWantedEditionCopyTokens(left.Edition)
+                    .Intersect(BookEditionIdentity.GetWantedEditionCopyTokens(right.Edition), StringComparer.OrdinalIgnoreCase).Any();
+            }
+            else if (string.Equals(left.Identifier, right.Identifier, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

@@ -37,6 +37,9 @@ namespace Chaptarr.Core.Test.DecisionEngine
             public void RebuildIndex() => throw new NotImplementedException();
             public List<BookFtsMatch> RecallBooks(int? authorId, IEnumerable<string> tokens, BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20, bool monitoredOnly = false)
                 => mediaType == Book.MediaType ? new List<BookFtsMatch> { new() { BookId = Book.Id, AuthorId = Book.AuthorId, BookTitle = Book.Title } } : new();
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20) => throw new NotSupportedException();
+
             public List<EditionFtsMatch> RankEditions(IReadOnlyCollection<BookFtsMatch> recalledBooks, IReadOnlyCollection<EditionFtsFieldQuery> queries, BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null) => throw new NotImplementedException();
         }
 

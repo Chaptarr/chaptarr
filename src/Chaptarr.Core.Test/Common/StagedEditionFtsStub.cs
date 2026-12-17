@@ -10,6 +10,7 @@ namespace Chaptarr.Core.Test.Common
     internal abstract class StagedEditionFtsStub : IEditionFtsRepository
     {
         private List<EditionFtsMatch> _recalledEditions = new();
+        public List<(IReadOnlyCollection<int> AuthorIds, IReadOnlyList<string> Terms)> AuthorScopedCalls { get; } = new();
 
         public abstract bool FtsTableExists();
         public abstract void RebuildIndex();
@@ -19,11 +20,27 @@ namespace Chaptarr.Core.Test.Common
 
         public virtual List<BookFtsMatch> RecallBooks(int? authorId, IEnumerable<string> tokens, BookMediaType mediaType,
             Action<EditionFtsTraceEvent> trace = null, int limit = 20, bool monitoredOnly = false)
+            => Recall(authorId, null, tokens, mediaType, trace, limit);
+
+        public virtual List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+            BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20)
+            => Recall(null, candidateAuthorIds, tokens, mediaType, trace, limit);
+
+        private List<BookFtsMatch> Recall(int? authorId, IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+            BookMediaType mediaType, Action<EditionFtsTraceEvent> trace, int limit)
         {
             var terms = (tokens ?? Array.Empty<string>()).ToList();
+            if (candidateAuthorIds != null)
+            {
+                AuthorScopedCalls.Add((candidateAuthorIds.ToArray(), terms));
+            }
+
             limit = limit > 0 ? limit : int.MaxValue;
-            _recalledEditions = SelectEditions(authorId, terms, mediaType, limit) ?? new List<EditionFtsMatch>();
-            var books = _recalledEditions.Where(candidate => candidate != null)
+            _recalledEditions = candidateAuthorIds?.Count == 0
+                ? new List<EditionFtsMatch>()
+                : SelectEditions(authorId, terms, mediaType, candidateAuthorIds == null ? limit : int.MaxValue) ?? new List<EditionFtsMatch>();
+            var books = _recalledEditions.Where(candidate => candidate != null &&
+                    (candidateAuthorIds == null || candidateAuthorIds.Contains(candidate.AuthorId)))
                 .GroupBy(candidate => candidate.BookId)
                 .Select(group =>
                 {
@@ -52,7 +69,7 @@ namespace Chaptarr.Core.Test.Common
                 var titleTokens = ReleaseTitleMatchScorer.Tokenize(candidate.MatchingTitle ?? candidate.EditionTitle ?? candidate.BookTitle).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var detailTokens = ReleaseTitleMatchScorer.Tokenize(mediaType == BookMediaType.Audiobook ? candidate.NarratorNames : candidate.Publisher).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 candidate.BroadRecallScore = books[candidate.BookId].MatchScore;
-                candidate.Stage2FieldHits = queries.Select(query => new EditionFtsFieldHit
+                candidate.Stage2FieldHits = queries.Where(query => query.AppliesToBook(candidate.BookId)).Select(query => new EditionFtsFieldHit
                 {
                     FieldKey = query.Key,
                     SourceFields = query.SourceFields,

@@ -87,7 +87,7 @@ namespace Chaptarr.Core.Test.Books
                 _author = author;
             }
 
-            public Author GetAuthorInfo(string chaptarrId, bool useCache = true) => _author;
+            public Author GetAuthorInfo(string chaptarrId) => _author;
             public RefreshResult RefreshAuthorInfo(string authorId, string etag = null, bool forceRefresh = false, string expectedPublishedETag = null, bool bypassEtag = false) => throw new NotImplementedException();
         }
 

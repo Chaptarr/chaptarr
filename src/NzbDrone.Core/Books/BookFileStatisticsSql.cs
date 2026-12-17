@@ -16,10 +16,10 @@ namespace NzbDrone.Core.Books
             CROSS JOIN ""Editions""
             WHERE ""Editions"".""Id"" = ""BookFiles"".""EditionId""" + _groupBy;
 
-        internal static string GroupedByBookForAuthors(string authorIdPredicate) => _select + $@"
+        internal static string GroupedByBookForSelection(string bookPredicate) => _select + $@"
             FROM ""Books""
             INNER JOIN ""Editions"" ON ""Editions"".""BookId"" = ""Books"".""Id""
             INNER JOIN ""BookFiles"" ON ""BookFiles"".""EditionId"" = ""Editions"".""Id""
-            WHERE ""Books"".""AuthorId"" {authorIdPredicate}" + _groupBy;
+            WHERE {bookPredicate}" + _groupBy;
     }
 }

@@ -22,7 +22,12 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         public string ISBN { get; set; }
         public string ASIN { get; set; }
         public string Narrator { get; set; }
-        public Dictionary<string, List<string>> AllTags { get; set; }
+        private Dictionary<string, List<string>> _allTags;
+        public Dictionary<string, List<string>> AllTags
+        {
+            get => _allTags;
+            set => _allTags = TagExclusionPolicy.WithoutLegacyId3Placeholders(value);
+        }
         public IReadOnlyList<Dictionary<string, List<string>>> GroupMemberTags { get; set; }
         public QualityModel Quality { get; set; }
         public int? DurationSeconds { get; set; }

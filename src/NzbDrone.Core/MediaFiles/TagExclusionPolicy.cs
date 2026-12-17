@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace NzbDrone.Core.MediaFiles
 {
@@ -15,38 +17,51 @@ namespace NzbDrone.Core.MediaFiles
     /// </summary>
     public static class TagExclusionPolicy
     {
-        private static readonly HashSet<string> MatchingExclusionTagKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // These are container housekeeping, diagnostics or encoded artwork, never book text.
+        private static readonly HashSet<string> ExtractionNoiseKeys = new(StringComparer.OrdinalIgnoreCase)
         {
-            // Cover/artwork — binary data, never useful
-            "covr", "APIC", "cover", "artwork", "picture",
-            "MP4:covr", "ID3v2:bin:APIC",
+            // Account and purchase data are private.
+            "MP4:apID", "MP4:ownr", "MP4:purd", "MP4:akID", "MP4:sfID",
+            "MP4:AACR",
+            "__UNSUPPORTED__", "__FORMAT__", "__INTERNAL",
+            "major_brand", "minor_version", "compatible_brands", "creation_time", "handler_name", "vendor_id",
+            "ENCODEDBY", "ENCODED_BY", "ENCODED-BY", "ENCODER", "ENCODING", "TENC", "©too", "©enc",
+            "ENCODERSETTINGS", "ENCODER_SETTINGS", "WM/EncodedBy", "WM/EncodingSettings",
+            "covr", "APIC", "cover", "artwork", "picture", "METADATA_BLOCK_PICTURE", "COVERART", "COVERARTMIME"
+        };
+
+        private static readonly HashSet<string> MatchingExclusionTagKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "RiffInfo:ICMT", "RiffInfo:IGNR", "RiffInfo:ICOP", "RiffInfo:ISFT", "RiffInfo:ILNG",
 
             // Path-derived — users may have legacy-bad folder/file names
             "path", "folder", "pathcomponents", "filename",
 
             // Series/subtitle — often collection metadata and can cause false positives
-            "series", "series-part", "subtitle", TagExtraction.AppleTagFields.TonePartKey,
+            "series", "series-part", "subtitle", "calibre:series_index", "series_index", "MP4:SRNM", "MP4:SRSQ", "MP4:SRLK", TagExtraction.AppleTagFields.TonePartKey,
 
             // Duration — used for tie-breaking, not token search
             "duration", "runtime", "length", "totalduration", "total_time",
             "TLEN", "TLEN_MS", "ID3v2:TLEN",
 
             // Genre — "Fantasy", "Romance" etc. cause false evidence matches
-            "genre", "ID3v2:TCON", "MP4:©gen", "XIPH:GENRE",
+            "genre", "genres", "subjects", "EPUB:subject", "se:subject", "XMP:dc:subject", "TCON", "©gen", "WM/Genre", "WM/GenreID",
 
             // Language — "English", "en" never useful for matching
-            "language", "XIPH:LANGUAGE",
+            "language", "MP4:LANG", "WM/Language", "TLAN",
 
             // Writing mode / contributor backup
             "primary-writing-mode", "contributor_bkp",
+
+            // Calibre library timestamps and EPUB revisions stay visible in file details.
+            "calibre:timestamp", "XMP:calibre:timestamp", "dcterms:modified", "date_modification",
 
             // Copyright/rights boilerplate — legal text frequently names unrelated authors,
             // series, publishers, and years. Keep it stored for display, never as match evidence.
             "copyright", "rights", "TCOP", "©cpy", "cprt",
 
             // Encoding / tool markers that should not imply "real book metadata"
-            "ENCODEDBY", "ENCODED_BY", "ENCODER", "ENCODING", "TENC", "TOOL", "SOFTWARE", "©too",
-            "ENCODERSETTINGS", "ENCODER_SETTINGS",
+            "TOOL", "SOFTWARE",
 
             // Common audio-only quality tags that should not imply "real book metadata"
             "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK",
@@ -54,21 +69,75 @@ namespace NzbDrone.Core.MediaFiles
 
             // Comment-like fields that should never influence matching
             "©cmt", "desc", "©des", "COMM", "comment", "description", "lyr", "©lyr", "USLT",
-            "MP4:©cmt", "MP4:©des", "MP4:©lyr",
-            "XIPH:COMMENT", "XIPH:DESCRIPTION"
+            "comments", "long-description", "lyrics", "ldes", "synopsis", "WM/Description", "WM/Lyrics", "WM/SubTitle",
+            "WM/Copyright", "EXTH:subject", "PDF:subject", "EXTH:review", "belongs-to-collection", "group-position"
         };
+
+        // Older TagLib reads invented these exact strings for undecoded ID3 frames.
+        // The same text in a title or a custom field is genuine metadata.
+        public static bool IsLegacyId3Placeholder(string key, string value)
+        {
+            return value switch
+            {
+                "[Binary Data]" => key?.StartsWith("ID3v2:BIN:", StringComparison.OrdinalIgnoreCase) == true ||
+                                   key?.StartsWith("ID3v2:UFID:", StringComparison.OrdinalIgnoreCase) == true,
+                "[Unknown Frame]" => key?.Length == "ID3v2:XXXX".Length &&
+                                     key.StartsWith("ID3v2:", StringComparison.OrdinalIgnoreCase) &&
+                                     !key.StartsWith("ID3v2:T", StringComparison.OrdinalIgnoreCase),
+                _ => false
+            };
+        }
+
+        public static Dictionary<string, List<string>> WithoutLegacyId3Placeholders(Dictionary<string, List<string>> tags)
+        {
+            if (tags == null) return null;
+
+            Dictionary<string, List<string>> clean = null;
+            foreach (var (key, values) in tags)
+            {
+                if (values == null || !key.StartsWith("ID3v2:", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var value in values)
+                {
+                    if (!IsLegacyId3Placeholder(key, value)) continue;
+
+                    clean ??= new Dictionary<string, List<string>>(tags, tags.Comparer);
+                    var kept = values.FindAll(item => item != value);
+                    if (kept.Count == 0) clean.Remove(key);
+                    else clean[key] = kept;
+                    break;
+                }
+            }
+
+            return clean ?? tags;
+        }
+
+        private static readonly Regex ChapterKey = new("^(?:CHAPTER[0-9]+(?:NAME|URL)?|CUESHEET)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        internal static bool IsChapterKey(string key) => ChapterKey.IsMatch(key);
+
+        // These compound fields can mix book facts with user-defined column names, notes and settings.
+        internal static bool IsPrivateMetadata(string key) =>
+            key.Equals("MP4:JSON", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("calibre:user_metadata", StringComparison.OrdinalIgnoreCase) ||
+            key.StartsWith("calibre:user_metadata:", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("calibre:user_categories", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("calibre:author_link_map", StringComparison.OrdinalIgnoreCase);
+
+        internal static IEnumerable<string> ReportableExclusions(IEnumerable<string> keys) =>
+            keys.Where(key => !string.IsNullOrWhiteSpace(key) && !IsPrivateMetadata(key) && IsExcludedFromMatching(key))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(key => key, StringComparer.OrdinalIgnoreCase);
 
         public static bool IsExcludedFromMatching(string key)
         {
-            if (string.IsNullOrWhiteSpace(key))
+            if (IsExtractionNoiseKey(key) || Matches(MatchingExclusionTagKeys, key))
             {
                 return true;
             }
 
-            if (MatchingExclusionTagKeys.Contains(key))
-            {
+            if (IsPrivateMetadata(key)) return true;
+
+            if (key.StartsWith("XIPH:", StringComparison.OrdinalIgnoreCase) && IsChapterKey(key[5..]))
                 return true;
-            }
 
             // TagLibSharpExtractor emits ID3v2 comments/lyrics as "ID3v2:COMM:<desc>" / "ID3v2:USLT:<desc>"
             if (key.StartsWith("ID3v2:COMM:", StringComparison.OrdinalIgnoreCase) ||
@@ -85,30 +154,26 @@ namespace NzbDrone.Core.MediaFiles
                 return true;
             }
 
-            var lastSeparator = key.LastIndexOf(':');
-            if (lastSeparator > -1 && lastSeparator < key.Length - 1)
-            {
-                var suffix = key.Substring(lastSeparator + 1);
-                if (MatchingExclusionTagKeys.Contains(suffix))
-                {
-                    return true;
-                }
-            }
-
             return false;
         }
 
-        public static bool IsExtractionNoiseKey(string key)
-        {
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                return true;
-            }
+        public static bool IsExtractionNoiseKey(string key) =>
+            string.IsNullOrWhiteSpace(key) || Matches(ExtractionNoiseKeys, key);
 
-            // Keep extraction cleanup conservative: match the current intended raw-tag cleanup only.
-            // Synthetic keys emitted by some extractors are not user metadata and should never be persisted.
-            return key.IndexOf("encode", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   key.StartsWith("__", StringComparison.Ordinal);
+        private static bool Matches(HashSet<string> keys, string key)
+        {
+            var separator = key.LastIndexOf(':');
+            return keys.Contains(key) || (separator >= 0 && keys.Contains(key[(separator + 1)..]));
+        }
+
+        internal static void Clean(Dictionary<string, List<string>> tags)
+        {
+            if (tags == null) return;
+            foreach (var (key, values) in tags)
+            {
+                values?.RemoveAll(string.IsNullOrWhiteSpace);
+                if (IsExtractionNoiseKey(key) || values == null || values.Count == 0) tags.Remove(key);
+            }
         }
     }
 }

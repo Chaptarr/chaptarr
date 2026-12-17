@@ -645,10 +645,21 @@ namespace Chaptarr.Core.Test.Parser
                 }
 
                 LogManager.Flush();
+                if (!hasAnchor)
+                {
+                    Assert.That(memory.Logs, Is.Empty);
+                    return;
+                }
+
                 Assert.That(memory.Logs, Has.Count.EqualTo(1));
-                Assert.That(memory.Logs[0], Does.Contain($"tokens=103, maxSpan=103, examined={(hasAnchor ? 1 : 0)}"));
+                Assert.That(memory.Logs[0], Does.Contain("tokens=103, maxSpan=103, examined=1"));
                 Assert.That(memory.Logs[0], Does.Match(@"matched=\d+, elapsedMs=\d+[.,]\d{3}"));
                 Assert.That(memory.Logs[0], Does.Contain($"possessiveAnchors={(surnameSuffix ? 1 : 0)}"));
+                const string nearMiss = "Robert Andrew Stevenson";
+                var candidates = AuthorNameMatcher.FindNameSpans(nearMiss, ReleaseTitleMatchScorer.TokenizeWithSpans(nearMiss),
+                    AuthorNameMatcher.PrepareName("Robert Louis Stevenson"));
+                Assert.That(candidates, Is.Empty);
+                Assert.That(memory.Logs.Last(), Does.Contain("examined=1, matched=0"));
             }
             finally
             {
