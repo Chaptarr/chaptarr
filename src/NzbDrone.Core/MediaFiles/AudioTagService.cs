@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
 using NzbDrone.Core.Localization;
 using NLog;
 using NzbDrone.Common.Disk;
@@ -192,6 +191,7 @@ namespace NzbDrone.Core.MediaFiles
             var fileInfo = _diskProvider.GetFileInfo(path);
             trackfile.Size = fileInfo.Length;
             trackfile.Modified = fileInfo.LastWriteTimeUtc;
+            if (trackfile.MediaInfo != null) trackfile.MediaInfo.TagRead = null;
 
             if (trackfile.Id > 0)
             {
@@ -855,8 +855,6 @@ namespace NzbDrone.Core.MediaFiles
             return batch.AudioCover;
         }
 
-        private static readonly Regex ChapterKey = new("^(?:CHAPTER[0-9]+(?:NAME|URL)?|CUESHEET)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
         private static Tag PrimaryPictureTag(TagLib.File file) => PrimaryTag(file, pictures: true);
         private static IEnumerable<Tag> PictureTags(TagLib.File file) => NativeTags(file, pictures: true);
 
@@ -885,7 +883,7 @@ namespace NzbDrone.Core.MediaFiles
                 foreach (var descriptor in asf) Add("ASF-descriptor", descriptor.Render());
                 foreach (var record in asf.MetadataLibraryObject) Add("ASF-metadata", record.Render());
             }
-            foreach (var type in new[] { TagTypes.RiffInfo, TagTypes.MovieId })
+            foreach (var type in TagExtraction.TagLibSharpExtractor.RiffTypes)
             {
                 if (file.GetTag(type) is not TagLib.Riff.ListTag riff) continue;
                 foreach (var field in new TagLib.Riff.List(riff.Render()))
@@ -1007,7 +1005,7 @@ namespace NzbDrone.Core.MediaFiles
             var id3 = file.GetTag(TagTypes.Id3v2) as TagLib.Id3v2.Tag;
             var xiph = file.GetTag(TagTypes.Xiph) as TagLib.Ogg.XiphComment;
             var chapters = scrub ? id3?.GetFrames().Where(frame => frame.FrameId.ToString() is "CHAP" or "CTOC").ToArray() : null;
-            var chapterFields = scrub ? xiph?.Where(key => ChapterKey.IsMatch(key)).ToDictionary(key => key, key => xiph.GetField(key)) : null;
+            var chapterFields = scrub ? xiph?.Where(TagExclusionPolicy.IsChapterKey).ToDictionary(key => key, key => xiph.GetField(key)) : null;
             var identities = scrub ? new[] { "ASIN", "ISBN" }.Where(desired.ContainsKey)
                 .Select(key => IdentityFields(file, key).FirstOrDefault()).Where(field => field.Tag != null).ToArray() : null;
             var apePublisher = scrub && desired.ContainsKey("PUBLISHER") && PrimaryTag(file) is TagLib.Ape.Tag ape

@@ -66,7 +66,7 @@ namespace Chaptarr.Core.Test.Books
             var library = DispatchProxy.Create<IAuthorLibraryService, AuthorLibraryProxy>();
             var imports = (AuthorLibraryProxy)library;
             imports.AddedAuthor = new NzbDrone.Core.Books.Author { Id = -77 };
-            if (outcome.StartsWith("author_")) imports.BeforeAdd = () => metadata.GetAuthorInfo("hc:2222", false);
+            if (outcome.StartsWith("author_")) imports.BeforeAdd = () => metadata.GetAuthorInfo("hc:2222");
             if (outcome == "fault") imports.BeforeAdd = () => throw new InvalidOperationException("Unexpected author writer fault");
             var localAuthors = new[]
             {

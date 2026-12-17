@@ -42,7 +42,7 @@ namespace Chaptarr.Core.Test.Books
 
             public List<Edition> FindAllByAsin(string asin) => AsinMatches;
             public List<Edition> FindAllByAsin(string asin, BookMediaType? mediaType) => AsinMatches;
-            public List<Edition> FindAllByIsbn(string isbn) => IsbnMatches;
+            public List<Edition> FindAllByIsbn(string isbn, BookMediaType? mediaType = null) => IsbnMatches;
             public List<Edition> FindAllByHardcoverEditionId(string hardcoverEditionId) => HardcoverMatches;
             public List<Edition> FindAllByHardcoverEditionId(IEnumerable<string> ids) => HardcoverMatches;
             public Dictionary<string, List<Edition>> FindAllByProviderIds(string provider, IEnumerable<string> ids) =>

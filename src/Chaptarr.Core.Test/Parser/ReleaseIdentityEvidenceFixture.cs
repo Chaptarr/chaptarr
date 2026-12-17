@@ -69,7 +69,7 @@ namespace Chaptarr.Core.Test.Parser
 
         [TestCase("")]
         [TestCase("Joanne Rowling")]
-        public void should_accept_a_provider_author_alias_in_the_title_or_structured_author_field(string structuredAuthor)
+        public void should_recognize_compatible_initials_without_an_alternate_name(string structuredAuthor)
         {
             var identity = Analyze(
                 "Joanne Rowling - [Harry Potter 1] - Harry Potter and the Philosopher's Stone",
@@ -77,8 +77,7 @@ namespace Chaptarr.Core.Test.Parser
                 "Harry Potter and the Philosopher's Stone",
                 "Harry Potter",
                 "1",
-                new[] { "Joanne Rowling" },
-                structuredAuthor);
+                structuredAuthor: structuredAuthor);
 
             Assert.That(identity.HasStructuredAuthorMismatch, Is.False);
             Assert.That(identity.HasAuthorIdentityEvidence, Is.True);
@@ -87,8 +86,8 @@ namespace Chaptarr.Core.Test.Parser
         [TestCase("John Smith", "Jane Jones", "Jane Jones", false, false)]
         [TestCase("John Smith", "Jane Jones", "John Smith", false, true)]
         [TestCase("John Smith", "Smith, John", "Smith, John", false, true)]
-        [TestCase("John Smith", "Jane Jones", "Jane Jones", true, true)]
-        public void sort_metadata_should_not_add_author_identity(string canonicalName, string sortName, string releaseAuthor, bool explicitPseudonym, bool hasAuthorEvidence)
+        [TestCase("John Smith", "Jane Jones", "Jane Jones", true, false)]
+        public void sort_names_and_pseudonyms_should_not_add_author_identity(string canonicalName, string sortName, string releaseAuthor, bool explicitPseudonym, bool hasAuthorEvidence)
         {
             var author = new Author
             {
@@ -373,13 +372,9 @@ namespace Chaptarr.Core.Test.Parser
             };
         }
 
-        private static ReleaseIdentityEvidence Analyze(string releaseTitle, string authorName, string editionTitle, string seriesName, string seriesPosition, IEnumerable<string> authorPseudonyms = null, string structuredAuthor = "")
+        private static ReleaseIdentityEvidence Analyze(string releaseTitle, string authorName, string editionTitle, string seriesName, string seriesPosition, string structuredAuthor = "")
         {
-            var author = new Author
-            {
-                Name = authorName,
-                Pseudonyms = authorPseudonyms?.ToList() ?? new List<string>()
-            };
+            var author = new Author { Name = authorName };
             var book = new Book
             {
                 Author = author,

@@ -98,6 +98,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         private class MetadataTagServiceProxy : DispatchProxy
         {
             public int Reads { get; private set; }
+            public int FirstTrackFailuresRemaining { get; set; }
 
             protected override object Invoke(MethodInfo targetMethod, object[] args)
             {
@@ -106,6 +107,12 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 {
                     Reads++;
                     var number = int.Parse(System.IO.Path.GetFileNameWithoutExtension(file.FullName).Split('-').Last());
+                    if (number == 1 && FirstTrackFailuresRemaining > 0)
+                    {
+                        FirstTrackFailuresRemaining--;
+                        throw new System.IO.IOException("Tag read failed");
+                    }
+
                     var duration = number <= 336 ? 133 : 132;
                     return (new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
                     {
@@ -406,8 +413,10 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             });
         }
 
-        [Test]
-        public void explicit_metadata_selection_should_materialize_once_and_bypass_evidence_vetoes()
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        public void explicit_metadata_selection_should_materialize_once_and_bypass_evidence_vetoes(int failedReads)
         {
             var root = new RootFolder { Id = 1, Path = "/library" };
             var author = new Author
@@ -484,6 +493,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 null,
                 LogManager.GetCurrentClassLogger(), new NzbDrone.Core.Download.TrackedDownloads.TrackedDownloadAlreadyImported(NLog.LogManager.GetCurrentClassLogger()));
 
+            ((MetadataTagServiceProxy)(object)tags).FirstTrackFailuresRemaining = failedReads;
             var files = Enumerable.Range(1, 16)
                 .Select(number => new ManualImportFile
                 {
@@ -516,6 +526,11 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Assert.That(matcher.GroupedCalls, Is.Zero);
                 Assert.That(matcher.HolyGrailCalls, Is.Zero);
                 Assert.That(importer.Decisions, Has.Count.EqualTo(16));
+                var first = importer.Decisions.Single(d => d.Item.Path == files[0].Path).Item;
+                if (failedReads == 2)
+                    Assert.That(first.RawTags, Is.Null, "A failed read must leave existing tags alone when relinking");
+                else
+                    Assert.That(first.RawTags.AllTags["TITLE"], Is.EqualTo(new[] { "Kapitel 001 BOSCH Schwarzes Echo" }));
                 Assert.That(importer.Decisions, Has.All.Matches<ImportDecision<LocalBook>>(decision =>
                     decision.Item.Book?.Id == book.Id &&
                     decision.Item.Edition?.Id == edition.Id &&

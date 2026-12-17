@@ -386,7 +386,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 else fileRows.ReplaceMany((List<BookFile>)args[0], (List<BookFile>)args[1]);
                 return null;
             }
-            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) => method.Name == nameof(IAuthorService.GetAuthors) ? new List<Author> { author } : author);
+            var authorService = InterfaceProxy.Proxy<IAuthorService>((method, args) =>
+                method.Name is nameof(IAuthorService.GetAuthors) or nameof(IAuthorService.GetAllAuthors) ? new List<Author> { author } : author);
             var editionService = new EditionService(editionRows, events, logger);
             var bookService = new BookService(bookRows, editionService, events, authorService, media, null,
                 new SeriesBookLinkRepository(db, events), null, logger);

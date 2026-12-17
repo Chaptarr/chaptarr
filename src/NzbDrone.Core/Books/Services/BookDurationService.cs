@@ -107,8 +107,8 @@ namespace NzbDrone.Core.Books.Services
                 if (!durationSeconds.HasValue)
                 {
                     // Backfill only genuinely missing legacy rows. Normal import/scan paths persist DurationSeconds.
-                    var mediaInfo = file.MediaInfo ?? new MediaInfoModel();
-                    mediaInfo = _mediaInfoExtractor.ExtractMediaInfo(file.Path) ?? mediaInfo;
+                    var mediaInfo = _mediaInfoExtractor.ExtractMediaInfo(file.Path) ?? file.MediaInfo ?? new MediaInfoModel();
+                    mediaInfo.TagRead = file.MediaInfo?.TagRead;
                     file.MediaInfo = mediaInfo;
 
                     if (mediaInfo.Duration > TimeSpan.Zero)

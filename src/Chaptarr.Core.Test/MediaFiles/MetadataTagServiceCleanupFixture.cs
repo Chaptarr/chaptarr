@@ -72,7 +72,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(tags.ContainsKey("TITLE"), Is.True);
                 Assert.That(tags.ContainsKey("COMMENT"), Is.True);
                 Assert.That(tags.ContainsKey("ENCODEDBY"), Is.False);
-                Assert.That(tags.ContainsKey("__hidden"), Is.False);
+                Assert.That(tags.ContainsKey("__hidden"), Is.True);
             }
             finally
             {

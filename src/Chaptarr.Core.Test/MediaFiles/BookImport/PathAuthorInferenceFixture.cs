@@ -158,7 +158,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Assert.That(match?.BookId, Is.EqualTo(101));
                 Assert.That(match?.EditionId, Is.EqualTo(201));
                 Assert.That(harness.Fts.AuthorScopes, Is.EqualTo(new int?[] { null }));
-                Assert.That(harness.CatalogLoads, Is.Zero);
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
             });
         }
 
@@ -183,29 +183,30 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                     Assert.That(match.EditionId, Is.EqualTo(201));
                 }
                 Assert.That(harness.Fts.RankCalls, Is.EqualTo(rankCalls));
-                Assert.That(harness.CatalogLoads, Is.Zero);
-                Assert.That(harness.AuthorReads, Is.EqualTo(1));
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
+                Assert.That(harness.AuthorReads, Is.Zero);
             });
         }
 
-        [Test]
-        public void possible_staged_pseudonym_span_must_use_the_cached_person_and_actual_edition_title()
+        [TestCase("Alex Reed", true)]
+        [TestCase("Pat Stone", false)]
+        public void author_next_to_edition_title_must_match_the_cached_persona(string credit, bool matches)
         {
             var author = NewAuthor(11, "Alex Reed");
             author.Pseudonyms = new List<string> { "Pat Stone" };
             var harness = new Harness(new[] { author }, editionTitle: "Silent Stream");
             var file = harness.File("Unrelated Folder", "Unrelated Story");
-            file.AllTags["album"] = new List<string> { "Pat Stone Silent Stream" };
+            file.AllTags["album"] = new List<string> { credit + " Silent Stream" };
 
             var match = harness.Service.HolyGrailMatchFile(file, BookMediaType.Ebook, restrictToAuthorId: null, disablePathFallback: true);
 
             Assert.Multiple(() =>
             {
-                Assert.That(match?.AuthorId, Is.EqualTo(11));
-                Assert.That(match?.EditionId, Is.EqualTo(201));
-                Assert.That(harness.Fts.RankCalls, Is.EqualTo(1));
-                Assert.That(harness.CatalogLoads, Is.Zero);
-                Assert.That(harness.AuthorReads, Is.EqualTo(1));
+                Assert.That(match?.AuthorId, Is.EqualTo(matches ? 11 : (int?)null));
+                Assert.That(match?.EditionId, Is.EqualTo(matches ? 201 : (int?)null));
+                Assert.That(harness.Fts.RankCalls, Is.EqualTo(matches ? 1 : 0));
+                Assert.That(harness.CatalogLoads, Is.EqualTo(1));
+                Assert.That(harness.AuthorReads, Is.Zero);
             });
         }
 
@@ -352,6 +353,13 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 {
                     new BookFtsMatch { BookId = Candidate.BookId, AuthorId = Candidate.AuthorId, AuthorName = Candidate.AuthorName, BookTitle = Candidate.BookTitle }
                 };
+            }
+
+            public List<BookFtsMatch> RecallBooksForAuthors(IReadOnlyCollection<int> candidateAuthorIds, IEnumerable<string> tokens,
+                BookMediaType mediaType, Action<EditionFtsTraceEvent> trace = null, int limit = 20)
+            {
+                return RecallBooks(null, tokens, mediaType, trace, limit)
+                    .Where(book => candidateAuthorIds.Contains(book.AuthorId)).ToList();
             }
 
             public List<EditionFtsMatch> RankEditions(IReadOnlyCollection<BookFtsMatch> recalledBooks,

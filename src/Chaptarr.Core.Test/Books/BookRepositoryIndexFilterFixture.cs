@@ -284,6 +284,91 @@ namespace Chaptarr.Core.Test.Books
             });
         }
 
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
+        public void wanted_and_missing_search_share_the_release_gate_for_pinned_and_automatic_editions(DatabaseType databaseType)
+        {
+            const int authorId = 99;
+            var past = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var future = new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var expected = new[] { 105, 108, 109, 110, 111, 101, 106, 113 };
+            var expectedWanted = new[] { 110, 109, 111, 105, 108, 101, 106, 113 };
+
+            WithRepository(databaseType, repository =>
+            {
+                var page = new PagingSpec<Book>
+                {
+                    Page = 1, PageSize = 4, SortKey = "releaseDate", SortDirection = SortDirection.Ascending
+                };
+                page.FilterExpressions.Add(book => book.AuthorId == authorId);
+                var first = repository.BooksWithoutFiles(page);
+                var firstTotal = first.TotalRecords;
+                var firstIds = first.Records.Select(book => book.Id).ToArray();
+                page.Page = 2;
+                var second = repository.BooksWithoutFiles(page);
+
+                var targets = repository.GetMissingBookSearchTargets(null, authorId);
+                var wanted = repository.GetBookIds(true, wanted: true, ordered: true, sortKey: "releaseDate", sortDirection: "ASC");
+                var wantedPage = repository.GetBooksPaged(0, 50, "releaseDate", "ASC", true, null, null, null, wanted: true);
+                var jump = repository.GetBookBuckets("title", "ASC", true, null, null, null, wanted: true);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(firstTotal, Is.EqualTo(expected.Length), "Missing first page total");
+                    Assert.That(firstIds, Is.EqualTo(expected.Take(4)), "Missing first page IDs");
+                    Assert.That(second.TotalRecords, Is.EqualTo(expected.Length), "Missing second page total");
+                    Assert.That(second.Records.Select(book => book.Id), Is.EqualTo(expected.Skip(4)), "Missing second page IDs");
+                    Assert.That(targets.Select(target => target.BookId), Is.EquivalentTo(expected), "Missing Search IDs");
+                    Assert.That(wanted.Where(id => id >= 101), Is.EqualTo(expectedWanted), "Books Wanted ordered IDs");
+                    Assert.That(wantedPage.Records.Select(book => book.Id), Is.EqualTo(wanted), "Books Wanted page agrees with IDs");
+                    Assert.That(wantedPage.TotalCount, Is.EqualTo(wanted.Count), "Books Wanted page total agrees with IDs");
+                    Assert.That(jump.TotalCount, Is.EqualTo(wanted.Count), "Books Wanted bucket total agrees with IDs");
+                });
+            }, seed: connection =>
+            {
+                const int audio = (int)BookMediaType.Audiobook;
+                const int ebook = (int)BookMediaType.Ebook;
+                const int audioEdition = EditionReadingFormat.Audiobook;
+                const int ebookEdition = EditionReadingFormat.Ebook;
+                const int printEdition = EditionReadingFormat.Print;
+                connection.Execute(@"
+                    INSERT INTO ""Authors"" (""Id"", ""AudiobookMonitored"", ""AudiobookMonitorNewItems"", ""EbookMonitored"", ""EbookMonitorNewItems"", ""AudiobookQualityProfileId"", ""EbookQualityProfileId"")
+                    VALUES (@authorId, TRUE, 1, TRUE, 1, 601, 501);
+                    INSERT INTO ""Books"" (""Id"", ""AuthorId"", ""Title"", ""CleanTitle"", ""MediaType"", ""AudiobookMonitored"", ""EbookMonitored"", ""ReleaseDate"", ""AnyEditionOk"")
+                    VALUES
+                        (101, @authorId, 'Alternate audio released', 'alternate audio released', @audio, TRUE, FALSE, @future, TRUE),
+                        (102, @authorId, 'Future audio pin', 'future audio pin', @audio, TRUE, FALSE, @past, FALSE),
+                        (103, @authorId, 'Earlier ebook only', 'earlier ebook only', @audio, TRUE, FALSE, @past, TRUE),
+                        (104, @authorId, 'All audio forthcoming', 'all audio forthcoming', @audio, TRUE, FALSE, @past, TRUE),
+                        (105, @authorId, 'Released audio pin', 'released audio pin', @audio, TRUE, FALSE, @future, FALSE),
+                        (106, @authorId, 'Alternate ebook released', 'alternate ebook released', @ebook, FALSE, TRUE, @future, TRUE),
+                        (107, @authorId, 'Earlier print only', 'earlier print only', @ebook, FALSE, TRUE, @past, TRUE),
+                        (108, @authorId, 'Undated audio pin', 'undated audio pin', @audio, TRUE, FALSE, @past, FALSE),
+                        (109, @authorId, 'Audio with selected print', 'audio with selected print', @audio, TRUE, FALSE, @future, TRUE),
+                        (110, @authorId, 'Audio with selected ebook', 'audio with selected ebook', @audio, TRUE, FALSE, @future, TRUE),
+                        (111, @authorId, 'Ebook with selected print', 'ebook with selected print', @ebook, FALSE, TRUE, @future, TRUE),
+                        (112, @authorId, 'Future manually selected narrator', 'future manually selected narrator', @audio, TRUE, FALSE, @past, TRUE),
+                        (113, @authorId, 'Future automatic narrator', 'future automatic narrator', @audio, TRUE, FALSE, @past, TRUE);
+                    INSERT INTO ""Editions"" (""Id"", ""BookId"", ""Monitored"", ""ReadingFormatId"", ""ReleaseDate"")
+                    VALUES
+                        (1010, 101, TRUE, @audioEdition, @future), (1011, 101, FALSE, @audioEdition, @past),
+                        (1020, 102, TRUE, @audioEdition, @future), (1021, 102, FALSE, @audioEdition, @past),
+                        (1030, 103, TRUE, @audioEdition, @future), (1031, 103, FALSE, @ebookEdition, @past),
+                        (1040, 104, TRUE, @audioEdition, @future), (1041, 104, FALSE, @audioEdition, @future),
+                        (1050, 105, TRUE, @audioEdition, @past),
+                        (1060, 106, TRUE, @ebookEdition, @future), (1061, 106, FALSE, @ebookEdition, @past),
+                        (1070, 107, TRUE, @ebookEdition, @future), (1071, 107, FALSE, @printEdition, @past),
+                        (1080, 108, TRUE, @audioEdition, NULL),
+                        (1090, 109, TRUE, @printEdition, @past),
+                        (1100, 110, TRUE, @ebookEdition, @past),
+                        (1110, 111, TRUE, @printEdition, @past),
+                        (1120, 112, TRUE, @audioEdition, @future), (1121, 112, FALSE, @audioEdition, @past),
+                        (1130, 113, TRUE, @audioEdition, @future), (1131, 113, FALSE, @audioEdition, @past);
+                    UPDATE ""Editions"" SET ""ManualAdd"" = TRUE WHERE ""Id"" IN (1120, 1121, 1131);",
+                    new { authorId, audio, ebook, audioEdition, ebookEdition, printEdition, past, future });
+            });
+        }
+
         [Test]
         public void wanted_filter_should_apply_missing_filter_and_release_date_cutoff()
         {
@@ -621,6 +706,29 @@ namespace Chaptarr.Core.Test.Books
 
         [TestCase(DatabaseType.SQLite)]
         [TestCase(DatabaseType.PostgreSQL)]
+        public void cutoff_orders_by_selected_edition_release_date(DatabaseType databaseType)
+        {
+            WithRepository(databaseType, repository =>
+            {
+                var qualities = new List<QualitiesBelowCutoff> { new(501, ProfileType.Ebook, new[] { 1, 2 }) };
+                var page = repository.BooksWhereCutoffUnmet(new PagingSpec<Book>
+                {
+                    Page = 1, PageSize = 5, SortKey = "releaseDate", SortDirection = SortDirection.Ascending
+                }, qualities);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(page.TotalRecords, Is.EqualTo(2), "Cutoff Unmet total");
+                    Assert.That(page.Records.Select(book => book.Id), Is.EqualTo(new[] { 4, 3 }), "Cutoff Unmet displayed date order");
+                });
+            }, seed: connection => connection.Execute(@"
+                UPDATE ""Books"" SET ""ReleaseDate"" = CASE WHEN ""Id"" = 3 THEN @past ELSE @future END WHERE ""Id"" IN (3, 4);
+                UPDATE ""Editions"" SET ""ReleaseDate"" = CASE WHEN ""Id"" = 40 THEN @past ELSE @future END WHERE ""Id"" IN (30, 40);",
+                new { past = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), future = new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc) }));
+        }
+
+        [TestCase(DatabaseType.SQLite)]
+        [TestCase(DatabaseType.PostgreSQL)]
         public void cutoff_sort_on_child_table_falls_back_to_book_id(DatabaseType databaseType)
         {
             WithRepository(databaseType, repository =>
@@ -909,6 +1017,7 @@ namespace Chaptarr.Core.Test.Books
                     ""Id"" INTEGER PRIMARY KEY,
                     ""BookId"" INTEGER NOT NULL,
                     ""Monitored"" {booleanType} NOT NULL,
+                    ""ManualAdd"" {booleanType} NOT NULL DEFAULT FALSE,
                     ""ReleaseDate"" {dateTimeType} NULL,
                     ""Ratings"" TEXT NULL,
                     ""ReadingFormatId"" INTEGER NULL,

@@ -280,7 +280,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             TagCanonicalizer.AddCanonicalKeys(tags);
             Assert.That(tags["SERIES"], Is.EqualTo(new[] { "Divine Apostasy" }));
             Assert.That(tags["SERIES-PART"], Is.EqualTo(new[] { "12 - story Bones" }));
-            Assert.That(tags["MP4:----"], Is.EqualTo(new[] { "Other title" }));
+            Assert.That(tags["MP4:----:custom:PART"], Is.EqualTo(new[] { "Other title" }));
             var validator = new ContainmentValidator(new TagNormalizer(), _logs.GetLogger("SeriesMatching"));
             Assert.That(validator.GetEditionTitleEvidence("Bones", tags), Is.Empty);
             Assert.That(validator.GetEditionTitleEvidence("Divine Apostasy", tags), Is.Empty);

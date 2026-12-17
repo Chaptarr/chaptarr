@@ -21,7 +21,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
             var type = typeof(FileMatchingService).Assembly.GetType(typeName);
-            var method = type.GetMethod(methodName, flags);
+            var method = type.GetMethod(methodName, flags, null, new[] { typeof(string) }, null);
             foreach (var letter in new[] { "𠀀", "𠀁" })
             {
                 var input = $"🌶️ Astorias{letter}Smut";

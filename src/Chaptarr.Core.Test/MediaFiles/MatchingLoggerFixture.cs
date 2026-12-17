@@ -83,6 +83,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 {
                     { "TITLE", new List<string> { "Dune" } },
                     { "COMMENT", new List<string> { "legacy plot summary" } },
+                    { "calibre:user_metadata:#private", new List<string> { "Personal notes" } },
                     { "pathcomponents", new List<string> { "audiobooks", "Frank Herbert" } },
                     { "filename", new List<string> { "Dune.m4b" } }
                 };
@@ -109,6 +110,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Assert.That(recent[0].FileName, Is.EqualTo("Frank Herbert/Dune.m4b"));
                 Assert.That(recent[0].ExtractedTags.ContainsKey("TITLE"), Is.True);
                 Assert.That(recent[0].ExtractedTags.ContainsKey("COMMENT"), Is.True);
+                Assert.That(recent[0].ExtractedTags.ContainsKey("calibre:user_metadata:#private"), Is.False);
                 Assert.That(recent[0].ExtractedTags.ContainsKey("pathcomponents"), Is.False);
                 Assert.That(recent[0].ExtractedTags.ContainsKey("filename"), Is.False);
                 Assert.That(recent[0].MatchResult.AuthorMatched, Is.EqualTo("Frank Herbert"));

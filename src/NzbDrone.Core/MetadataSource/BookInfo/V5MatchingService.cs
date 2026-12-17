@@ -321,9 +321,7 @@ namespace NzbDrone.Core.MetadataSource.BookInfo
                 foreach (var rawValue in kv.Value ?? new List<string>())
                 {
                     var value = SanitizeV5Text(rawValue, V5MaxTagValueChars);
-                    if (string.IsNullOrWhiteSpace(value) ||
-                        string.Equals(value, "[Binary Data]", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(value, "[Unknown Frame]", StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrWhiteSpace(value) || TagExclusionPolicy.IsLegacyId3Placeholder(kv.Key, rawValue))
                     {
                         continue;
                     }

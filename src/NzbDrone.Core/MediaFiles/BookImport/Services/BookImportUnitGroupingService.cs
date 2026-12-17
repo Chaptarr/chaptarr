@@ -349,6 +349,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                 var identityKey = pair.Key.Trim().ToLowerInvariant();
                 foreach (var value in pair.Value)
                 {
+                    if (TagExclusionPolicy.IsLegacyId3Placeholder(pair.Key, value)) continue;
                     var identityValue = NormalizeIdentityValue(value);
                     if (string.IsNullOrWhiteSpace(identityValue) ||
                         IsLikelyTrackOrChapterIdentityValue(identityValue) ||

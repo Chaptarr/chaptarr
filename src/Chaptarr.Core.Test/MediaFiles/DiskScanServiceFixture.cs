@@ -249,6 +249,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             public int ReadAllTagsAndDurationCalls { get; private set; }
 
             public Dictionary<string, List<string>> ReadAllTags(IFileInfo file) => Tags;
+            public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadFreshTagsAndDuration(IFileInfo file) => throw new NotImplementedException();
             public (Dictionary<string, List<string>> Tags, int? DurationSeconds) ReadAllTagsAndDuration(IFileInfo file)
             {
                 ReadAllTagsAndDurationCalls++;

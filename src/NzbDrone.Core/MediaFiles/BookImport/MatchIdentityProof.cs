@@ -9,6 +9,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
     {
         Author,
         Title,
+        Isbn,
         ProviderIdentifier
     }
 
@@ -87,7 +88,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
         {
             return proof != null &&
                    (proof.Has(MatchIdentityRole.ProviderIdentifier) ||
-                    (proof.Has(MatchIdentityRole.Author) && proof.Has(MatchIdentityRole.Title)));
+                    ((proof.Has(MatchIdentityRole.Author) || proof.Has(MatchIdentityRole.Isbn)) && proof.Has(MatchIdentityRole.Title)));
         }
 
         public static MatchIdentityProof CommonProof(IEnumerable<MatchIdentityProof> proofs, bool requireSameObservedValue = true)

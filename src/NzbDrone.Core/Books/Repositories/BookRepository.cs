@@ -586,36 +586,59 @@ namespace NzbDrone.Core.Books
         private static string DisplayReleaseDate(string editionDate) =>
             $@"COALESCE({editionDate}, ""Books"".""ReleaseDate"")";
 
-        private string BookPageTitleSortExpression(string sortKey, string editionTitle)
+        // Check the selected edition in either mode. Only an automatic book can use another edition.
+        // For the monitored edition, EditionPinPolicy.IsProtected treats ManualAdd or !AnyEditionOk as a pin.
+        private static string ReleasedForWanted() => $@"(
+            EXISTS (
+                SELECT 1 FROM ""Editions"" selected
+                WHERE selected.""BookId"" = ""Books"".""Id"" AND selected.""Monitored"" = TRUE
+                  AND {DisplayReleaseDate(@"selected.""ReleaseDate""")} <= @releaseCutoff)
+            OR (""Books"".""AnyEditionOk"" = TRUE
+                AND NOT EXISTS (
+                    SELECT 1 FROM ""Editions"" pin
+                    WHERE pin.""BookId"" = ""Books"".""Id""
+                      AND pin.""Monitored"" = TRUE AND pin.""ManualAdd"" = TRUE)
+                AND EXISTS (
+                    SELECT 1 FROM ""Editions"" candidate
+                    WHERE candidate.""BookId"" = ""Books"".""Id""
+                      AND candidate.""ReadingFormatId"" = CASE ""Books"".""MediaType""
+                          WHEN {(int)BookMediaType.Audiobook} THEN {EditionReadingFormat.NativeFor(BookMediaType.Audiobook)}
+                          WHEN {(int)BookMediaType.Ebook} THEN {EditionReadingFormat.NativeFor(BookMediaType.Ebook)}
+                      END
+                      AND {DisplayReleaseDate(@"candidate.""ReleaseDate""")} <= @releaseCutoff)))";
+
+        private string BookPageSortExpression(string sortKey, string editionTitle, string editionDate)
         {
             var key = TableMapping.Mapper.GetSortKey(sortKey);
             if (!TableMapping.Mapper.IsValidSortKey(sortKey) || key.Table is not (null or "Books")) return null;
-            return key.Column == nameof(Book.Title) ? EffectiveFilingKey(editionTitle) : null;
+            return key.Column switch
+            {
+                nameof(Book.Title) => EffectiveFilingKey(editionTitle),
+                nameof(Book.ReleaseDate) => DisplayReleaseDate(editionDate),
+                _ => null
+            };
         }
 
-        //x.Id == null is converted to SQL, so warning incorrect
-#pragma warning disable CS0472
+        // Keep the selected edition for sorting. The file anti-join avoids estimating almost no rows for the page.
         private SqlBuilder BooksWithoutFilesBuilder(DateTime currentTime) => Builder()
             .Join<Book, Author>((l, r) => l.AuthorId == r.Id)
             .Join<Book, Edition>((b, e) => b.Id == e.BookId)
-            .LeftJoin<Edition, BookFile>((t, f) => t.Id == f.EditionId)
-            .Where<BookFile>(f => f.Id == null)
             .Where<Edition>(e => e.Monitored == true)
-            .Where<Book>(a => a.ReleaseDate <= currentTime);
-#pragma warning restore CS0472
+            .Where(@"NOT EXISTS (SELECT 1 FROM ""BookFiles"" f WHERE f.""EditionId"" = ""Editions"".""Id"")")
+            .Where(ReleasedForWanted(), new { releaseCutoff = currentTime });
 
         // A semi-join answers "does this book have a monitored edition without files" without
         // materialising and sorting one row per edition just to count distinct books.
         private SqlBuilder BooksWithoutFilesCountBuilder(DateTime currentTime) => Builder()
             .Join<Book, Author>((l, r) => l.AuthorId == r.Id)
             .Where("EXISTS (SELECT 1 FROM \"Editions\" \"CountEditions\" WHERE \"CountEditions\".\"BookId\" = \"Books\".\"Id\" AND \"CountEditions\".\"Monitored\" = true AND NOT EXISTS (SELECT 1 FROM \"BookFiles\" \"CountFiles\" WHERE \"CountFiles\".\"EditionId\" = \"CountEditions\".\"Id\"))")
-            .Where<Book>(a => a.ReleaseDate <= currentTime);
+            .Where(ReleasedForWanted(), new { releaseCutoff = currentTime });
 
         public PagingSpec<Book> BooksWithoutFiles(PagingSpec<Book> pagingSpec)
         {
             var currentTime = DateTime.UtcNow;
 
-            var sort = BookPageTitleSortExpression(pagingSpec.SortKey, @"""Editions"".""SortTitle""");
+            var sort = BookPageSortExpression(pagingSpec.SortKey, @"""Editions"".""SortTitle""", @"""Editions"".""ReleaseDate""");
             pagingSpec.Records = GetPagedRecords(BooksWithoutFilesBuilder(currentTime), pagingSpec, QueryBooksWithAuthor, sort, tieBreakById: true);
             pagingSpec.TotalRecords = GetPagedRecordCount(BooksWithoutFilesCountBuilder(currentTime).SelectCount(), pagingSpec);
 
@@ -624,7 +647,7 @@ namespace NzbDrone.Core.Books
 
         public List<BookSearchTarget> GetMissingBookSearchTargets(BookMediaType? mediaType, int? authorId)
         {
-            var builder = BooksWithoutFilesBuilder(DateTime.UtcNow)
+            var builder = BooksWithoutFilesCountBuilder(DateTime.UtcNow)
                 .Where<Book>(AuthorExtensions.GetBookMonitoringFilter(mediaType, monitored: true));
 
             if (authorId.HasValue)
@@ -727,7 +750,7 @@ namespace NzbDrone.Core.Books
 
             pagingSpec.Records = GetPagedRecords(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff)
                 .GroupBy<Book>(book => book.Id).GroupBy<Author>(author => author.Id), pagingSpec, PagedQuery,
-                    BookPageTitleSortExpression(pagingSpec.SortKey, @"MAX(""Editions"".""SortTitle"")"), tieBreakById: true);
+                    BookPageSortExpression(pagingSpec.SortKey, @"MAX(""Editions"".""SortTitle"")", @"MAX(""Editions"".""ReleaseDate"")"), tieBreakById: true);
             pagingSpec.TotalRecords = GetPagedRecordCount(BooksWhereCutoffUnmetBuilder(qualitiesBelowCutoff)
                 .SelectCountDistinct<Book>(book => book.Id), pagingSpec);
 
@@ -1071,7 +1094,7 @@ namespace NzbDrone.Core.Books
 
             if (wanted == true)
             {
-                builder.Where($@"""{tableName}"".""ReleaseDate"" <= @wantedCutoff", new { wantedCutoff = DateTime.UtcNow });
+                builder.Where(ReleasedForWanted(), new { releaseCutoff = DateTime.UtcNow });
             }
 
             if (library == true)

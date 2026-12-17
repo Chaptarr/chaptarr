@@ -37,6 +37,11 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
 
             protected override object Invoke(MethodInfo targetMethod, object[] args)
             {
+                if (targetMethod?.Name == nameof(IAuthorService.GetAllAuthors))
+                {
+                    return new List<Author> { Author };
+                }
+
                 if (targetMethod?.Name == nameof(IAuthorService.GetAuthor))
                 {
                     return Author;

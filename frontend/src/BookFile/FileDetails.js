@@ -45,10 +45,7 @@ function getTagEntries(tags) {
     })
     .filter(([key, values]) => typeof key === 'string' && key.length > 0 && values.length > 0);
 
-  const colonFree = entries.filter(([key]) => !key.includes(':'));
-  const displayEntries = colonFree.length > 0 ? colonFree : entries;
-
-  return displayEntries.sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  return entries.sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 }
 
 function FileDetails(props) {
@@ -79,6 +76,7 @@ function FileDetails(props) {
                 return (
                   <DescriptionListItem
                     key={key}
+                    titleClassName={styles.tagName}
                     title={key}
                     data={values.join(', ')}
                   />

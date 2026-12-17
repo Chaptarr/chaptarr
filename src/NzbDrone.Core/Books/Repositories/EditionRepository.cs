@@ -41,7 +41,7 @@ namespace NzbDrone.Core.Books
         List<Edition> FindAllByAsin(string asin);
         List<Edition> FindAllByAsin(string asin, BookMediaType? mediaType);
         Edition FindByIsbn(string isbn);
-        List<Edition> FindAllByIsbn(string isbn);
+        List<Edition> FindAllByIsbn(string isbn, BookMediaType? mediaType = null);
         int CountMissingMatchingTitles();
         List<Edition> GetMissingMatchingTitles(int afterId, int limit);
     }
@@ -543,7 +543,7 @@ namespace NzbDrone.Core.Books
                     }
 
                     var inClause = _database.DatabaseType == DatabaseType.PostgreSQL ? $"= ANY(@{column})" : $"IN @{column}";
-                    terms.Add(provider == "az" ? BuildAsinColumnClause(column, inClause) : $"\"{_table}\".\"{column}\" {inClause}");
+                    terms.Add(provider == "az" ? BuildIdentifierClause(column, inClause, foldCase: true) : $"\"{_table}\".\"{column}\" {inClause}");
                 }
 
                 if (terms.Count > 0)
@@ -639,7 +639,7 @@ namespace NzbDrone.Core.Books
                 .LeftJoin<Book, Author>((b, a) => b.AuthorId == a.Id)
                 .OrderBy($"\"{tableName}\".\"Id\"");
 
-            builder.Where($"({BuildAsinColumnClause("Asin", "= @asin")} OR {BuildAsinColumnClause("AudibleASIN", "= @asin")})",
+            builder.Where($"({BuildIdentifierClause("Asin", "= @asin", foldCase: true)} OR {BuildIdentifierClause("AudibleASIN", "= @asin", foldCase: true)})",
                 new { asin = normalizedAsin });
 
             if (mediaType.HasValue)
@@ -661,10 +661,10 @@ namespace NzbDrone.Core.Books
             return (results.Concat(_database.QueryJoined<Edition, Book, Author>(aliasBuilder, MapEditionBookAuthor)).DistinctBy(edition => edition.Id).OrderBy(edition => edition.Id).ToList());
         }
 
-        private string BuildAsinColumnClause(string column, string comparison)
+        private string BuildIdentifierClause(string column, string comparison, bool foldCase = false)
         {
             var reference = $"\"{_table}\".\"{column}\"";
-            var expression = _database.DatabaseType == DatabaseType.PostgreSQL ? $"UPPER({reference})" : reference;
+            var expression = foldCase && _database.DatabaseType == DatabaseType.PostgreSQL ? $"UPPER({reference})" : reference;
             // Both providers require the partial-index predicates to make their existing indexes eligible.
             return $"({reference} IS NOT NULL AND LENGTH({reference}) > 0 AND {expression} {comparison})";
         }
@@ -685,39 +685,25 @@ namespace NzbDrone.Core.Books
             return ChooseOldest(FindAllByIsbn(isbn), nameof(Edition.Isbn13), isbn, expectedPlural: true);
         }
 
-        public List<Edition> FindAllByIsbn(string isbn)
+        public List<Edition> FindAllByIsbn(string isbn, BookMediaType? mediaType = null)
         {
-            if (string.IsNullOrWhiteSpace(isbn))
-            {
-                return new List<Edition>();
-            }
+            if (string.IsNullOrWhiteSpace(isbn)) return new List<Edition>();
 
-            var tableName = TableMapping.Mapper.TableNameMapping(typeof(Edition)) ?? "Editions";
             var builder = new SqlBuilder(_database.DatabaseType)
                 .LeftJoin<Edition, Book>((e, b) => e.BookId == b.Id)
-                .LeftJoin<Book, Author>((b, a) => b.AuthorId == a.Id)
-                .Where<Edition>(e => e.Isbn13 == isbn)
-                .OrderBy($"\"{tableName}\".\"Id\"");
+                .LeftJoin<Book, Author>((b, a) => b.AuthorId == a.Id);
+            builder.Where($"({BuildIdentifierClause("Isbn13", "= @isbn")} OR {BuildIdentifierClause("Isbn10", "= @isbn")})",
+                new { isbn });
+            if (mediaType.HasValue) builder.Where<Book>(book => book.MediaType == mediaType.Value);
 
             var editions = _database.QueryJoined<Edition, Book, Author>(builder, MapEditionBookAuthor)
                 .OrderBy(e => e.Id)
                 .ToList();
+            // Unscoped API lookups historically prefer the ISBN-13 column.
+            if (!mediaType.HasValue && editions.Any(e => e.Isbn13 == isbn))
+                editions.RemoveAll(e => e.Isbn13 != isbn);
 
-            if (editions.Any())
-            {
-                return editions;
-            }
-
-            builder = new SqlBuilder(_database.DatabaseType)
-                .LeftJoin<Edition, Book>((e, b) => e.BookId == b.Id)
-                .LeftJoin<Book, Author>((b, a) => b.AuthorId == a.Id)
-                .Where<Edition>(e => e.Isbn10 == isbn)
-                .OrderBy($"\"{tableName}\".\"Id\"");
-
-            return _database.QueryJoined<Edition, Book, Author>(builder, MapEditionBookAuthor)
-                .OrderBy(e => e.Id)
-                .ToList();
-
+            return editions;
         }
     }
 }

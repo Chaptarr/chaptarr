@@ -86,7 +86,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var projected = new List<EditionFtsMatch>();
                 var publicFts = Proxy<IEditionFtsRepository>((method, args) =>
                 {
-                    if (method.Name == nameof(IEditionFtsRepository.RecallBooks)) recallCalls++;
+                    if ((method.Name == nameof(IEditionFtsRepository.RecallBooks) || method.Name == nameof(IEditionFtsRepository.RecallBooksForAuthors))) recallCalls++;
                     var value = method.Invoke(nativeFts, args);
                     if (method.Name == nameof(IEditionFtsRepository.RankEditions)) { rankCalls++; projected.AddRange((List<EditionFtsMatch>)value); }
                     return value;

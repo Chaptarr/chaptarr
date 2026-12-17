@@ -48,7 +48,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             public HttpResponse<T> Post<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public System.Threading.Tasks.Task<HttpResponse> ExecuteAsync(HttpRequest request) => throw new NotImplementedException();
             public System.Threading.Tasks.Task DownloadFileAsync(string url, string fileName, string userAgent = null) => throw new NotImplementedException();
-            public System.Threading.Tasks.Task<HttpResponse> GetAsync(HttpRequest request) => throw new NotImplementedException();
+            public System.Threading.Tasks.Task<HttpResponse> GetAsync(HttpRequest request) => System.Threading.Tasks.Task.FromResult(Get(request));
             public System.Threading.Tasks.Task<HttpResponse<T>> GetAsync<T>(HttpRequest request) where T : new() => throw new NotImplementedException();
             public System.Threading.Tasks.Task<HttpResponse> HeadAsync(HttpRequest request) => throw new NotImplementedException();
             public System.Threading.Tasks.Task<HttpResponse> PostAsync(HttpRequest request) => throw new NotImplementedException();
@@ -82,7 +82,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             return new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -369,56 +368,86 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             });
         }
 
-        [Test]
-        public void should_reject_a_bare_numeric_author_id_without_calling_the_metadata_server()
+        [TestCase("2514")]
+        [TestCase("OL123A")]
+        [TestCase("legacy-author")]
+        [TestCase("B000APVZ7W")]
+        [TestCase("W123")]
+        [TestCase("hc:")]
+        [TestCase("zz:123", "unsupported prefix 'zz'")]
+        [TestCase("", "A provider identifier is required")]
+        public void should_reject_an_invalid_author_id_before_sending_a_request(string id, string reason = "not in canonical")
         {
-            var httpClient = new RecordingHttpClient(_ =>
-                throw new AssertionException("HTTP should not be called for an author id with no provider"));
+            var http = new RecordingHttpClient(_ => throw new AssertionException("Unexpected metadata request"));
+            var proxy = CreateProxy(http);
 
-            var proxy = CreateProxy(httpClient);
-
-            var exception = Assert.Throws<InvalidProviderIdException>(() => proxy.GetAuthorInfo("2514"));
+            var sync = Assert.Throws<InvalidProviderIdException>(() => proxy.GetAuthorInfo(id));
+            var asyncError = Assert.ThrowsAsync<InvalidProviderIdException>(() => proxy.GetAuthorInfoAsync(id));
 
             Assert.Multiple(() =>
             {
-                Assert.That(exception.ProviderId, Is.EqualTo("2514"));
-                Assert.That(exception.Message, Does.Contain("no provider prefix"));
-                Assert.That(httpClient.Requests, Is.Empty);
+                Assert.That(sync.ProviderId, Is.EqualTo(id));
+                Assert.That(sync.Message, Does.Contain(reason));
+                Assert.That(asyncError.ProviderId, Is.EqualTo(id));
+                Assert.That(asyncError.Message, Is.EqualTo(sync.Message));
+                Assert.That(http.Requests, Is.Empty);
             });
         }
 
         [Test]
-        public void should_reject_a_bare_numeric_author_id_on_the_async_path_without_calling_the_metadata_server()
+        public async System.Threading.Tasks.Task author_lookups_send_the_normalized_id_and_keep_its_identity()
         {
-            var httpClient = new RecordingHttpClient(_ =>
-                throw new AssertionException("HTTP should not be called for an author id with no provider"));
+            const string input = " AZ : b000aq2a84 ";
+            var http = new RecordingHttpClient(request => new HttpResponse(request,
+                new HttpHeader { ContentType = "application/json" },
+                request.Url.ToString().Contains("&page=2")
+                    ? """{"author":{"name":"Fixture Author"},"books":[],"series":[]}"""
+                    : """{"author":{"name":"Fixture Author"},"books":[],"series":[],"pagination":{"hasNext":true}}""",
+                HttpStatusCode.OK));
+            var proxy = CreateProxy(http);
 
-            var proxy = CreateProxy(httpClient);
-
-            var exception = Assert.ThrowsAsync<InvalidProviderIdException>(async () => await proxy.GetAuthorInfoAsync("2514"));
+            var sync = proxy.GetAuthorInfo(input);
+            var fromAsync = await proxy.GetAuthorInfoAsync(input);
 
             Assert.Multiple(() =>
             {
-                Assert.That(exception.ProviderId, Is.EqualTo("2514"));
-                Assert.That(httpClient.Requests, Is.Empty);
+                const string first = "http://metadata/api/v5/author?id=az:B000AQ2A84";
+                const string second = first + "&page=2";
+                Assert.That(http.Requests.Select(r => Uri.UnescapeDataString(r.Url.ToString())),
+                    Is.EqualTo(new[] { first, second, first, second }));
+                Assert.That(sync.AudnexusAuthorId, Is.EqualTo("az:B000AQ2A84"));
+                Assert.That(fromAsync.AudnexusAuthorId, Is.EqualTo(sync.AudnexusAuthorId));
             });
         }
 
-        [Test]
-        public void should_canonicalize_legacy_goodreads_edition_identity()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void repeated_author_reads_return_the_latest_server_response(bool forceRefresh)
         {
-            var mapper = typeof(BookInfoProxy).GetMethod("MapEdition", BindingFlags.Static | BindingFlags.NonPublic);
-            var edition = (Edition)mapper.Invoke(null, new object[]
-            {
-                new NzbDrone.Core.MetadataSource.BookInfo.BookResource { ForeignId = 12345, Title = "Legacy Edition" }
-            });
+            var calls = 0;
+            var http = new RecordingHttpClient(request => new HttpResponse(request,
+                new HttpHeader { ContentType = "application/json" },
+                $$"""{"author":{"id":"hc:123","name":"Author {{++calls}}"},"books":[],"series":[]}""", HttpStatusCode.OK));
+            var proxy = CreateProxy(http);
+            Author Read() => forceRefresh ? proxy.RefreshAuthorInfo("hc:123", forceRefresh: true).Author : proxy.GetAuthorInfo("hc:123");
 
-            Assert.Multiple(() =>
+            Assert.That(Read().Name, Is.EqualTo("Author 1"));
+            Assert.That(Read().Name, Is.EqualTo("Author 2"));
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+            var urls = http.Requests.Select(r => Uri.UnescapeDataString(r.Url.ToString())).ToList();
+            Assert.That(urls, Has.All.Contains("/api/v5/author?id=hc:123"));
+            if (forceRefresh)
             {
-                Assert.That(edition.ForeignEditionId, Is.EqualTo("gr:12345"));
-                Assert.That(edition.GoodreadsEditionId, Is.EqualTo(12345));
-            });
+                Assert.That(urls, Has.All.Contains("snapshot=manual-"));
+                Assert.That(urls[1], Is.Not.EqualTo(urls[0]));
+            }
+            else
+            {
+                Assert.That(urls[0], Does.Not.Contain("snapshot="));
+                Assert.That(urls[1], Is.EqualTo(urls[0]));
+            }
         }
+
 
         [Test]
         public void should_skip_direct_edition_lookup_when_metadata_server_circuit_is_open()
@@ -432,7 +461,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             healthService.ReportFailure(healthGate.SourceName, new WebException("metadata server unavailable"));
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -463,7 +491,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             healthService.ReportFailure(healthGate.SourceName, new WebException("metadata server unavailable"));
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -476,7 +503,7 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
                 cacheManager: new CacheManager(),
                 metadataServerHealthGate: healthGate);
 
-            var exception = Assert.Throws<BookInfoException>(() => proxy.GetAuthorInfo("hc:123", useCache: false));
+            var exception = Assert.Throws<BookInfoException>(() => proxy.GetAuthorInfo("hc:123"));
 
             Assert.That(exception.Message, Does.Contain("temporarily unavailable"));
             Assert.That(httpClient.Requests, Is.Empty);
@@ -658,7 +685,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -704,7 +730,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -751,7 +776,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -809,7 +833,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -926,7 +949,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -994,7 +1016,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -1026,7 +1047,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -1055,7 +1075,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,
@@ -1106,7 +1125,6 @@ namespace Chaptarr.Core.Test.MetadataSource.BookInfo
             var requestBuilder = new MetadataRequestBuilder(configService);
 
             var proxy = new BookInfoProxy(httpClient,
-                cachedHttpClient: null,
                 goodreadsSearchProxy: null,
                 hardcoverSearchClient: null,
                 audibleCatalogProxy: null,

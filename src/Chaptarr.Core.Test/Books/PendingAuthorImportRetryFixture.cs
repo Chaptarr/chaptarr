@@ -146,7 +146,7 @@ namespace Chaptarr.Core.Test.Books
                 }));
                 var queue = Proxy<IManageCommandQueue>((method, args) => new CommandModel());
                 IProvideAuthorInfo authorInfo = source == 1 ? metadata : Proxy<IProvideAuthorInfo>((method, args) =>
-                    metadata.GetAuthorInfo((string)args[0], (bool)args[1]));
+                    metadata.GetAuthorInfo((string)args[0]));
                 IAuthorLibraryService library = source == 2
                     ? Proxy<IAuthorLibraryService>((method, args) => Task.FromResult(new Author { Id = 42 }))
                     : new AuthorLibraryService(authors, authorInfo, null, null, null, null, null,
