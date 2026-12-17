@@ -15,7 +15,7 @@ namespace Chaptarr.Core.Test.Indexers
 
             var filtered = SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook);
 
-            Assert.That(filtered, Is.EqualTo(new List<int> { 3000, 3010, 3030, 3040, 3050, 7000 }));
+            Assert.That(filtered, Is.EqualTo(new List<int> { 3000, 3010, 3030, 3040, 3050, 7000, 8010 }));
         }
 
         [Test]
@@ -25,60 +25,42 @@ namespace Chaptarr.Core.Test.Indexers
 
             var filtered = SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Ebook);
 
-            Assert.That(filtered, Is.EqualTo(new List<int> { 7000, 7010, 7020, 7030, 7040 }));
+            Assert.That(filtered, Is.EqualTo(new List<int> { 7000, 7010, 7020, 7030, 7040, 8010 }));
         }
 
         [Test]
-        public void should_keep_custom_audiobook_categories_for_audiobook_searches()
+        public void should_keep_custom_categories_for_both_media_types()
         {
-            // Prowlarr exposes indexer-specific categories as 100000 + id (#407).
-            var categories = new[] { 3030, 103030, 103130, 107020 };
-
-            var filtered = SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook);
-
-            Assert.That(filtered, Is.EqualTo(new List<int> { 3030, 103030, 103130 }));
-        }
-
-        [Test]
-        public void should_keep_custom_ebook_categories_for_ebook_searches()
-        {
-            var categories = new[] { 7020, 103030, 107020, 107120 };
-
-            var filtered = SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Ebook);
-
-            Assert.That(filtered, Is.EqualTo(new List<int> { 7020, 107020, 107120 }));
-        }
-
-        [Test]
-        public void should_keep_unclassifiable_custom_categories_for_both_media_types()
-        {
-            var categories = new[] { 3030, 7020, 100001, 125000 };
+            // Prowlarr exposes indexer-specific categories as 100000 + id (#407). Jackett's per-tracker
+            // ids don't follow that pattern: Knaben's "EBooks" is 9101000, which % 100000 looks like Console.
+            var categories = new[] { 3030, 7020, 103030, 107020, 100001, 9101000, 9105000 };
 
             Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook),
-                Is.EqualTo(new List<int> { 3030, 100001, 125000 }));
+                Is.EqualTo(new List<int> { 3030, 103030, 107020, 100001, 9101000, 9105000 }));
             Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Ebook),
-                Is.EqualTo(new List<int> { 7020, 100001, 125000 }));
+                Is.EqualTo(new List<int> { 7020, 103030, 107020, 100001, 9101000, 9105000 }));
         }
 
         [Test]
-        public void should_drop_custom_categories_that_mirror_non_book_categories()
+        public void should_keep_other_categories_for_both_media_types()
         {
-            // 105000 mirrors TV (5000) and 102000 mirrors Movies (2000).
-            var categories = new[] { 3030, 102000, 105000 };
+            var categories = new[] { 3030, 7020, 8000, 8010 };
+
+            Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook),
+                Is.EqualTo(new List<int> { 3030, 8000, 8010 }));
+            Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Ebook),
+                Is.EqualTo(new List<int> { 7020, 8000, 8010 }));
+        }
+
+        [Test]
+        public void should_still_drop_standard_categories_of_the_other_format_and_non_book_media()
+        {
+            var categories = new[] { 2000, 3030, 5000, 7020 };
 
             Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook),
                 Is.EqualTo(new List<int> { 3030 }));
-        }
-
-        [Test]
-        public void should_not_add_categories_that_were_not_configured()
-        {
-            var categories = new[] { 103130 };
-
-            Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Audiobook),
-                Is.EqualTo(new List<int> { 103130 }));
             Assert.That(SearchMediaTypeHelper.FilterCategoriesForMediaType(categories, BookMediaType.Ebook),
-                Is.Empty);
+                Is.EqualTo(new List<int> { 7020 }));
         }
 
         [Test]

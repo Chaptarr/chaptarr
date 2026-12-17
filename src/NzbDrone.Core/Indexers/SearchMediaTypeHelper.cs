@@ -46,18 +46,14 @@ namespace NzbDrone.Core.Indexers
 
         private static bool CategoryMatchesMediaType(int category, BookMediaType mediaType)
         {
-            if (category >= CustomCategoryOffset)
+            // Custom indexer categories (Prowlarr's 100000 + id, or Jackett's per-tracker ids such as
+            // 9101000) carry no reliable media type: their numbers don't map onto the standard ranges.
+            // The standard "Other" categories (8000-8999) don't either. Keep the user's selection for
+            // both formats; the release's own categories and file type still decide its format, and
+            // the quality profile and SupportedReleaseFileTypeSpecification reject a mismatch.
+            if (category >= CustomCategoryOffset || (category >= 8000 && category < 9000))
             {
-                // Custom indexer categories (Prowlarr exposes them as 100000 + id). When the id falls in
-                // a standard Newznab range, classify it like that category (e.g. 103130 -> 3130).
-                // Otherwise the media type is unknown, so keep the user's selection for both.
-                var standardCategory = category % CustomCategoryOffset;
-                if (standardCategory < 1000 || standardCategory >= 9000)
-                {
-                    return true;
-                }
-
-                category = standardCategory;
+                return true;
             }
 
             return mediaType switch
