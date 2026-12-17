@@ -100,6 +100,9 @@ async function open(browser, width = 1280, surface = 'authors', scenario = {}) {
     if (pathname === '/Content/Images/chaptarr-logo.svg') {
       return route.fulfill({ path: path.join(root, 'frontend/src/Content/Images/chaptarr-logo.svg'), contentType: 'image/svg+xml' });
     }
+    if (pathname === '/Content/Images/kofi-button.png') {
+      return route.fulfill({ path: path.join(root, 'frontend/src/Content/Images/kofi-button.png'), contentType: 'image/png' });
+    }
     if (pathname === '/style.css') {
       return route.fulfill({ path: path.join(output, 'Content', cssName), contentType: 'text/css' });
     }
@@ -237,6 +240,179 @@ async function checkUpdateLabels(browser) {
   await page.close();
 }
 
+async function waitForDonations(page) {
+  await page.waitForFunction(() => {
+    const wrapper = document.querySelector('[class*="PageTransitionWrapper-wrapper"]');
+    const section = document.querySelector('#donations')?.getBoundingClientRect();
+    const header = document.querySelector('[class*="PageHeader-header"]');
+    return wrapper && getComputedStyle(wrapper).opacity === '1' &&
+      section && section.top >= header.getBoundingClientRect().bottom && section.bottom <= innerHeight + 1;
+  });
+}
+
+// Hold the disk list until navigation has scrolled, then check the final layout.
+async function checkDonateFromWanted(page) {
+  await page.evaluate(() => window.goToFixturePath('/wanted/authors'));
+  await populated(page);
+  await page.locator('#donations').waitFor({ state: 'detached' });
+  const disks = Array.from({ length: 12 }, (_, index) => ({
+    path: `/disk-${index}`, freeSpace: 100, totalSpace: 200
+  }));
+  await page.route('**/api/v1/diskspace*', async(route) => {
+    await waitForDonations(page);
+    await route.fulfill({ json: disks });
+  }, { times: 1 });
+  await page.getByRole('link', { name: strings.Donate, exact: true }).click();
+  await page.getByText(disks[disks.length - 1].path, { exact: true }).waitFor();
+  await waitForDonations(page);
+}
+
+async function checkDonations(page, width) {
+  const section = page.locator('#donations');
+  const links = section.locator('a');
+  await links.first().waitFor();
+  if (width === 1280) {
+    assert.ok((await links.first().boundingBox()).y > 600);
+    const heart = page.getByRole('link', { name: strings.Donate, exact: true });
+    assert.equal(await heart.getAttribute('title'), strings.Donate);
+    await heart.click();
+    await waitForDonations(page);
+  }
+  assert.deepEqual(await links.evaluateAll((nodes) => nodes.map((link) => link.href)),
+    ['https://github.com/sponsors/Chaptarr', 'https://ko-fi.com/chaptarr']);
+  assert.deepEqual(await links.evaluateAll((nodes) => nodes.map((link) => link.title)),
+    [strings.DonationsGitHubSponsorsTitle, strings.DonationsKofiTitle]);
+  assert.equal(await links.first().textContent(), 'Sponsor', 'GitHub Sponsor label');
+  const kofiImage = links.last().locator('img');
+  assert.equal(await kofiImage.getAttribute('alt'), strings.DonationsKofiLabel, 'The Ko-fi image uses the translated label as its alt text');
+  await kofiImage.evaluate((node) => node.decode());
+  await section.getByText(strings.DonationsIntro, { exact: true }).waitFor();
+
+  for (const theme of ['light', 'dark']) {
+    const layout = await section.evaluate((container, name) => {
+      window.setFixtureTheme(name);
+      const probe = document.body.appendChild(document.createElement('span'));
+      const color = (value) => {
+        probe.style.color = value;
+        return getComputedStyle(probe).color;
+      };
+      const dark = name === 'dark';
+      const expected = {
+        text: color('var(--textColor)'),
+        border: color('var(--borderColor)'),
+        sponsor: {
+          background: color(dark ? '#212830' : '#f6f8fa'),
+          border: color(dark ? '#3d444d' : '#d1d9e0'),
+          text: color(dark ? '#f0f6fc' : '#25292e'),
+          heart: color(dark ? '#db61a2' : '#bf3989')
+        },
+        sponsorHover: color(dark ? '#262c36' : '#eff2f5'),
+        sponsorActive: color(dark ? '#2a313c' : '#e6eaef')
+      };
+      probe.remove();
+
+      // A centered paragraph can have the correct box but the wrong text position.
+      const textLeft = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects()[0].left;
+      };
+      const intro = container.querySelector('p');
+      const bounds = container.getBoundingClientRect();
+      const sponsor = container.querySelector('a');
+      const style = getComputedStyle(sponsor);
+      const sponsorHeart = sponsor.querySelector('svg[aria-hidden="true"]');
+      const icon = sponsorHeart.getBoundingClientRect();
+      const label = sponsorHeart.nextElementSibling.getBoundingClientRect();
+      const image = container.querySelector('img');
+      const buttons = Array.from(container.querySelectorAll('a'), (link) => {
+        const box = link.getBoundingClientRect();
+        return {
+          left: box.left, top: box.top, height: box.height,
+          fits: box.width < bounds.width && box.left >= bounds.left && box.right <= bounds.right && link.scrollWidth <= link.clientWidth
+        };
+      });
+      return {
+        expected, buttons, bottom: bounds.bottom,
+        sponsor: {
+          background: style.backgroundColor, border: style.borderTopColor,
+          text: style.color, heart: getComputedStyle(sponsorHeart.querySelector('path')).fill
+        },
+        inline: icon.width > 0 && icon.right <= label.left && icon.top < label.bottom && icon.bottom > label.top,
+        // The Sponsor button uses 12px side padding, an 8px gap and a 16px square heart.
+        sponsorSize: { paddingLeft: style.paddingLeft, paddingRight: style.paddingRight, gap: style.columnGap, heart: [icon.width, icon.height] },
+        localImage: image.naturalWidth > 0 && new URL(image.src).origin === location.origin,
+        imageHeight: image.getBoundingClientRect().height,
+        text: getComputedStyle(intro).color,
+        left: container.closest('fieldset').querySelector('legend').getBoundingClientRect().left,
+        starts: [textLeft(intro), buttons[0].left],
+        overflow: document.documentElement.scrollWidth > innerWidth || container.scrollWidth > container.clientWidth
+      };
+    }, theme);
+
+    assert.equal(layout.text, layout.expected.text);
+    assert.ok(layout.starts.every((left) => Math.abs(left - layout.left) < 1), 'Donations must align with the heading');
+    assert.equal(layout.overflow, false);
+    assert.ok(Math.abs(layout.bottom - Math.max(...layout.buttons.map((button) => button.top + button.height))) < 1,
+      'The Donate section must end at the buttons');
+    assert.deepEqual(layout.sponsor, layout.expected.sponsor, `${theme} ${width}px GitHub Sponsor colors`);
+    assert.ok(layout.inline, 'Sponsor heart and label must fit together');
+    assert.deepEqual(layout.sponsorSize, { paddingLeft: '12px', paddingRight: '12px', gap: '8px', heart: [16, 16] },
+      `${theme} ${width}px GitHub Sponsor sizes`);
+    assert.ok(layout.localImage, 'Ko-fi must use a bundled image');
+    assert.equal(layout.imageHeight, 36);
+    for (const button of layout.buttons) {
+      assert.equal(button.height, 36);
+      assert.ok(button.fits, `Donation link must fit at ${width}px`);
+    }
+    if (width === 1280) {
+      assert.equal(layout.buttons[0].top, layout.buttons[1].top);
+    }
+    // Phones have no header heart.
+    if (width === 375) {
+      await section.scrollIntoViewIfNeeded();
+      await waitForDonations(page);
+    }
+    await page.screenshot({ path: path.join(artifacts, `donations-${width}-${theme}.png`) });
+    await links.first().hover();
+    assert.equal(await links.first().evaluate((node) => getComputedStyle(node).backgroundColor),
+      layout.expected.sponsorHover, `${theme} ${width}px hovered Sponsor`);
+    // Press without following the link.
+    await links.first().evaluate((node) => node.addEventListener('click', (event) => event.preventDefault(), { once: true }));
+    await page.mouse.down();
+    assert.equal(await links.first().evaluate((node) => getComputedStyle(node).backgroundColor),
+      layout.expected.sponsorActive, `${theme} ${width}px pressed Sponsor`);
+    await page.mouse.up();
+    await page.mouse.move(0, 0);
+  }
+}
+
+// This fixture mounts the real header, router and scroll container.
+async function checkDonateRoutes(browser, width) {
+  const { page, errors } = await open(browser, width);
+  const origin = new URL(page.url()).origin;
+  page.on('request', (request) => {
+    if (new URL(request.url()).origin !== origin) {
+      errors.push(`Off-origin donation request: ${request.url()}`);
+    }
+  });
+  await page.setViewportSize({ width, height: 600 });
+  await page.route('**/api/v1/{health,diskspace}*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/v1/system/status*', (route) => route.fulfill({ json: {
+    version: '0.9.1000', databaseType: 'sqlite', databaseVersion: '3.54.0', migrationVersion: 95,
+    appData: '/config', startupPath: '/app/bin', mode: 'console', startTime: '2026-01-01T00:00:00Z'
+  } }));
+  await page.evaluate(() => window.goToFixturePath('/system/status'));
+  await page.getByText('0.9.1000', { exact: true }).waitFor();
+  await checkDonations(page, width);
+
+  if (width === 1280) {
+    await checkDonateFromWanted(page);
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async() => {
   let browser = null;
   const checks = [];
@@ -246,6 +422,9 @@ async function checkUpdateLabels(browser) {
     browser = await chromium.launch();
     await checkUpdateLabels(browser);
     checks.push('System > Updates shows the develop label and omits the main label');
+    await checkDonateRoutes(browser, 1280);
+    await checkDonateRoutes(browser, 375);
+    checks.push('Donate scrolls from Status and Wanted with late disk data, themed links fit desktop and mobile');
     const waitingRows = [
       { id: 1300, authorName: 'Future retry', nextAttemptAt: '2050-01-01T12:34:00Z', overallStatus: 'Retrying' },
       { id: 1301, authorName: 'Past retry', nextAttemptAt: '2000-01-01T12:34:00Z', overallStatus: 'Retrying' },
