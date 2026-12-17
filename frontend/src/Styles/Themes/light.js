@@ -212,6 +212,7 @@ module.exports = {
   calendarTodayBackgroundColor: '#c5c5c5',
   calendarBackgroundColor: '#e4eaec',
   calendarBorderColor: '#cecece',
+  calendarTextDimAlternate: '#242424',
 
   //
   // Table

@@ -29,6 +29,30 @@ for (const rule of config.module.rules) {
   }
 }
 
+async function assertCalendarThemeSwitch(page) {
+  await page.evaluate(() => window.renderCalendarEventFixture());
+  const author = page.getByRole('link', { name: 'Calendar Author' });
+  const colors = async(theme) => {
+    // Wait for ApplyTheme's effect independently of the calendar variables under test.
+    await page.waitForFunction((value) => document.documentElement.style.getPropertyValue('--linkColor') === value, theme.linkColor);
+    return author.evaluate((link) => ({
+      name: getComputedStyle(link.parentElement).color,
+      link: getComputedStyle(link).color
+    }));
+  };
+  assert.equal((await colors(darkTheme)).name, 'rgb(255, 255, 255)');
+  await page.evaluate(() => window.setCalendarTheme('light'));
+  const light = await colors(lightTheme);
+  // The link colors the name. Its container colors the ellipsis when the name is truncated.
+  assert.equal(light.name, 'rgb(36, 36, 36)', 'Calendar author container after switching from dark to light');
+  const linkColor = await page.evaluate((value) => {
+    const probe = document.createElement('span');
+    probe.style.color = value;
+    return probe.style.color;
+  }, lightTheme.linkColor);
+  assert.equal(light.link, linkColor, 'The author link keeps the normal light theme link color');
+}
+
 async function assertSearchWarnings(page, theme, width) {
   assert.deepEqual(await page.evaluate(() => window.searchConfirmationRules()), {
     threshold: 5, five: false, six: true, unsupportedMedia: false
@@ -852,18 +876,26 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
           }
         }
 
+        if (!pagingOnly && cases === 0) {
+          await assertCalendarThemeSwitch(page);
+        }
         assert.deepEqual(errors, [], `${theme} ${width}px: browser errors`);
         cases++;
         await context.close();
       }
     }
+    const jumpSummary = widths.includes(1440) ?
+      ' The A-Z bar stayed visible during refresh. Queued jumps used the latest positions and were discarded on letter removal, failed refresh or sort change.' :
+      '';
     if (pagingOnly) {
-      console.log(`PASS: ${cases} book paging cases, Table/Overview/Posters, error retry, selection, search and footer`);
+      console.log(`PASS: ${cases} book paging cases covering Table, Overview, Posters, retry, selection, search and footers.${jumpSummary}`);
       return;
     }
-    console.log(process.env.CHAPTARR_COLUMNS_ONLY ?
-      `PASS: ${cases} book-column and dialog-toggle cases (320/390/1440px, dark/light)` :
-      `PASS: ${cases} toolbar cases, including book columns, dialog toggles, Library filtering and persistence, per-book status colors, undated BookRow and sort status, sticky legend layout, sidebar widths, and header icons`);
+    const coverage = process.env.CHAPTARR_COLUMNS_ONLY ?
+      'book columns and dialog toggles' :
+      'book columns, dialog toggles, Library filtering and persistence, book status colors, undated rows, sort status, sticky legend layout and header icons';
+    const summary = process.env.CHAPTARR_TOOLBAR_WIDTHS ? `widths of ${widths.join(', ')}px` : coverage;
+    console.log(`PASS: ${cases} toolbar cases covering ${summary} and the calendar switch from dark to light.${jumpSummary}`);
   } finally {
     if (process.env.CHAPTARR_LAYOUT_ARTIFACTS) {
       for (const context of browser.contexts()) {
