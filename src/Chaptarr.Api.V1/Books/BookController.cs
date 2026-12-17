@@ -1543,7 +1543,15 @@ namespace Chaptarr.Api.V1.Books
                 return;
             }
 
-            var ownIds = NzbDrone.Core.Books.AuthorIdentity.GetProviderIdentityTokenList(resolvedLocalAuthor);
+            // Only the author's canonical ids: a stored remote token can canonically identify another author.
+            var ownIds = NzbDrone.Core.Books.AuthorIdentity.GetProviderIdentityTokenList(new NzbDrone.Core.Books.Author
+            {
+                HardcoverAuthorId = resolvedLocalAuthor.HardcoverAuthorId,
+                GoodreadsAuthorId = resolvedLocalAuthor.GoodreadsAuthorId,
+                OpenLibraryAuthorId = resolvedLocalAuthor.OpenLibraryAuthorId,
+                GoogleBooksAuthorId = resolvedLocalAuthor.GoogleBooksAuthorId,
+                AudnexusAuthorId = resolvedLocalAuthor.AudnexusAuthorId
+            });
             var supplied = ReadarrFacadeProviderIdTranslator.NormalizeBareProviderId(author.ForeignAuthorId, facadeContext);
             if (!string.IsNullOrWhiteSpace(supplied) && ownIds.Contains(supplied, StringComparer.OrdinalIgnoreCase))
             {

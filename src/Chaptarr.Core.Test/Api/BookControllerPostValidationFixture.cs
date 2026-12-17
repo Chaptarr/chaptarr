@@ -223,6 +223,12 @@ namespace Chaptarr.Core.Test.Api
             BookController.CarryResolvedLocalAuthorIdentity(aliasForGb, localWithGb, null);
             Assert.That(aliasForGb.ForeignAuthorId, Does.StartWith("az:"));
 
+            // A stored remote token is not the author's own canonical id, so it is replaced.
+            var withRemote = new Author { Id = 381, Name = "Local", HardcoverAuthorId = "hc:999", RemoteProviderIds = new HashSet<string> { "hc:123" } };
+            var remoteAlias = new AuthorResource { Id = 381, ForeignAuthorId = "hc:123" };
+            BookController.CarryResolvedLocalAuthorIdentity(remoteAlias, withRemote, null);
+            Assert.That(remoteAlias.ForeignAuthorId, Is.EqualTo("hc:999"));
+
             var unresolved = new AuthorResource { Id = 0, ForeignAuthorId = "hc:123" };
             BookController.CarryResolvedLocalAuthorIdentity(unresolved, null, null);
             Assert.That(unresolved.ForeignAuthorId, Is.EqualTo("hc:123"));
