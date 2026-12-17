@@ -48,6 +48,22 @@ namespace Chaptarr.Core.Test.Indexers
             Assert.That(result.IsValid, Is.True, string.Join("; ", result.Errors));
             Assert.That(result.HasWarnings, Is.True);
             Assert.That(result.Warnings.Single().ErrorMessage, Does.Contain("no results in the configured categories"));
+
+            // A warning-only test must not be recorded as an indexer failure (which would start backoff).
+            Assert.That(IndexerFactory.PassedTest(indexer.Test()), Is.True);
+        }
+
+        [Test]
+        public void a_test_with_an_error_is_still_a_failure()
+        {
+            var result = new FluentValidation.Results.ValidationResult(new[]
+            {
+                new NzbDroneValidationFailure(string.Empty, "warning") { IsWarning = true },
+                new FluentValidation.Results.ValidationFailure(string.Empty, "error")
+            });
+
+            Assert.That(IndexerFactory.PassedTest(result), Is.False);
+            Assert.That(IndexerFactory.PassedTest(null), Is.True);
         }
     }
 }
