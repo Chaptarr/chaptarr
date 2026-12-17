@@ -85,9 +85,30 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
 
                 var workRoot = Path.Combine(finalDestinationFolder, ".chaptarr-conversions", ConversionWorkPath.SafeName(key));
-                var tagOptions = ConversionTagProposalBuilder.BuildOptions(items, book, author, first.Edition, _containmentValidator, _configService?.AudiobookConversionTagMode);
+                // Same duration-mismatch guard as the download path: when the files and the matched
+                // edition disagree on length, keep the source tags and skip the edition's chapters.
                 var sourceDuration = GetAudiobookConversionSourceDuration(inputFiles);
-                TryApplyMatchedEditionChapters(tagOptions, first.Edition, sourceDuration, book);
+                var tagOptions = ConversionTagProposalBuilder.BuildOptions(
+                    items,
+                    book,
+                    author,
+                    first.Edition,
+                    _containmentValidator,
+                    _configService?.AudiobookConversionTagMode,
+                    _configService?.AudiobookConversionPreserveTagsOnDurationMismatch == true,
+                    sourceDuration,
+                    _logger);
+                if (tagOptions.PreservedForDurationMismatch)
+                {
+                    _logger.Warn("Preserving source tags on M4B library conversion for {0}: source audio runs {1}, matched edition lists {2}.",
+                        first.Edition.Title, MediaDuration.FormatDuration(sourceDuration),
+                        MediaDuration.FormatDuration(TimeSpan.FromSeconds(first.Edition.DurationSeconds.Value)));
+                }
+                else
+                {
+                    TryApplyMatchedEditionChapters(tagOptions, first.Edition, sourceDuration, book);
+                }
+
                 TryApplySourceSidecarCover(tagOptions, inputFiles, book, first.Edition);
                 ApplyConversionCoverFallback(tagOptions, book, first.Edition);
                 ConversionTagProposalBuilder.RefreshManifestJson(tagOptions, items);
