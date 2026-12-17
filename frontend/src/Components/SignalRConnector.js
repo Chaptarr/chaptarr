@@ -11,6 +11,7 @@ import { deleteAuthorBooks } from 'Store/Actions/bookActions';
 import { fetchCommands, finishCommand, pauseCommand, resumeCommand, showCommandProgress, updateCommand } from 'Store/Actions/commandActions';
 import { fetchQueue, fetchQueueDetails } from 'Store/Actions/queueActions';
 import { receiveAuthorSearchResults } from 'Store/Actions/releaseActions';
+import { clearDeletedAuthor } from 'Store/Actions/searchActions';
 import { fetchQualityDefinitions, fetchRootFolders } from 'Store/Actions/settingsActions';
 import { fetchHealth } from 'Store/Actions/systemActions';
 import { fetchTagDetails, fetchTags } from 'Store/Actions/tagActions';
@@ -71,6 +72,7 @@ const mapDispatchToProps = {
   dispatchUpdateItem: updateItem,
   dispatchRemoveItem: removeItem,
   dispatchDeleteAuthorBooks: deleteAuthorBooks,
+  dispatchClearDeletedAuthor: clearDeletedAuthor,
   dispatchFetchAuthor: fetchAuthor,
   dispatchFetchHealth: fetchHealth,
   dispatchFetchQualityDefinitions: fetchQualityDefinitions,
@@ -412,6 +414,7 @@ class SignalRConnector extends Component {
 
       this.props.dispatchRemoveItem({ section, id: body.resource.id });
       this.props.dispatchDeleteAuthorBooks({ authorId: body.resource.id });
+      this.props.dispatchClearDeletedAuthor({ authorId: body.resource.id });
       repopulatePage('authorUpdated', body.resource.id);
     }
   };
@@ -1023,6 +1026,7 @@ SignalRConnector.propTypes = {
   dispatchUpdateItem: PropTypes.func.isRequired,
   dispatchRemoveItem: PropTypes.func.isRequired,
   dispatchDeleteAuthorBooks: PropTypes.func.isRequired,
+  dispatchClearDeletedAuthor: PropTypes.func.isRequired,
   dispatchFetchAuthor: PropTypes.func.isRequired,
   dispatchFetchHealth: PropTypes.func.isRequired,
   dispatchFetchQualityDefinitions: PropTypes.func.isRequired,

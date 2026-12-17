@@ -104,6 +104,7 @@ export const RESET_ADD_STATE = 'search/resetAddState';
 export const SET_AUTHOR_ADD_DEFAULT = 'search/setAuthorAddDefault';
 export const SET_BOOK_ADD_DEFAULT = 'search/setBookAddDefault';
 export const UPDATE_SERIES_ENRICHMENT = 'search/UPDATE_SERIES_ENRICHMENT';
+export const CLEAR_DELETED_AUTHOR = 'search/clearDeletedAuthor';
 
 //
 // Action Creators
@@ -116,6 +117,7 @@ export const resetAddState = createAction(RESET_ADD_STATE);
 export const setAuthorAddDefault = createAction(SET_AUTHOR_ADD_DEFAULT);
 export const setBookAddDefault = createAction(SET_BOOK_ADD_DEFAULT);
 export const updateSeriesEnrichment = createAction(UPDATE_SERIES_ENRICHMENT);
+export const clearDeletedAuthor = createAction(CLEAR_DELETED_AUTHOR);
 
 function getAjaxErrorMessage(xhr) {
   if (!xhr) {
@@ -508,8 +510,10 @@ export const actionHandlers = handleThunks({
         });
 
         fetchReq.fail(() => {
-          // Even if fetch fails, mark as added with minimal state
+          // Even if fetch fails, mark as added with minimal state. The POST already returned the
+          // author, so store it: the result card's link opens /author/:id, which needs it loaded.
           dispatch(batchActions([
+            ...(data && data.id > 0 ? [updateItem({ section: 'authors', ...data })] : []),
             ...markAddedAuthorResult(getState, foreignAuthorId, authorId),
             showMessage({
               id: `author-add-${Date.now()}`,
@@ -870,6 +874,30 @@ export const reducers = createHandleActions({
       ...newState.bookDefaults,
       ...payload
     };
+
+    return updateSectionState(state, section, newState);
+  },
+
+  [CLEAR_DELETED_AUTHOR]: function(state, { payload }) {
+    // A deleted author is no longer in the library: drop its id from the search results so the
+    // card offers Add again instead of a link to an author that no longer exists.
+    const { authorId } = payload;
+    const newState = getSectionState(state, section);
+    let changed = false;
+    const items = (newState.items || []).map((item) => {
+      if (item.author && item.author.id === authorId) {
+        changed = true;
+        return { ...item, author: { ...item.author, id: 0 } };
+      }
+
+      return item;
+    });
+
+    if (!changed) {
+      return state;
+    }
+
+    newState.items = items;
 
     return updateSectionState(state, section, newState);
   },
