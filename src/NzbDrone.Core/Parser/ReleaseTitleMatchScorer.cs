@@ -105,6 +105,19 @@ namespace NzbDrone.Core.Parser
                 return books;
             }
 
+            // Drops prepared books that will not be looked up again. Entries are keyed by reference, so a book
+            // loaded again later is prepared again from its own state.
+            internal void Forget(IEnumerable<Book> books)
+            {
+                foreach (var book in books ?? Enumerable.Empty<Book>())
+                {
+                    if (book != null)
+                    {
+                        _books.Remove(book);
+                    }
+                }
+            }
+
             internal BookTitleMatchContext GetContext(Book book) => PrepareBook(book).Context;
 
             internal IReadOnlyList<ContradictoryVariant> GetVariants(Book book) => PrepareBook(book).Variants;
