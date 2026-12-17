@@ -270,7 +270,7 @@ class BookIndex extends Component {
 
     // Count all filtered books, including pages outside the current viewport.
     if (!useClientSideBooks) {
-      if (!bookBuckets || bookBuckets.status !== 'succeeded' || !bookBuckets.order?.length) {
+      if (bookBuckets?.status === 'failed' || !bookBuckets?.order?.length) {
         this.setState({ jumpBarItems: { order: [] } });
         return;
       }

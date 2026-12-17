@@ -69,13 +69,14 @@ function withInfiniteBooks(WrappedComponent) {
     }
 
     componentDidMount() {
-      registerPagePopulator(this._refreshAfterChanges, [...bookLibraryRefreshReasons, 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync']);
+      registerPagePopulator(this.scheduleRefresh, [...bookLibraryRefreshReasons, 'bookFileUpdated', 'bookFileDeleted', 'bookFileSync']);
       this.startQuery();
     }
 
     componentDidUpdate(prevProps) {
       const {
         queryKey,
+        buckets,
         jumpToCharacter,
         queryVersion,
         changeVersion
@@ -84,20 +85,32 @@ function withInfiniteBooks(WrappedComponent) {
       if (prevProps.queryKey !== queryKey) {
         this._refreshAfterChanges.cancel();
         this._renderedRange = null;
+        this._pendingJump = null;
         this.props.dispatchAbortAllRequests({ queryKey: prevProps.queryKey });
         this.props.dispatchClearQueries({ clearEntities: true });
         this.startQuery();
-      } else if (changeVersion !== prevProps.changeVersion || (prevProps.queryVersion != null && queryVersion !== prevProps.queryVersion)) {
-        this._refreshAfterChanges();
+        return;
+      }
+
+      if (changeVersion !== prevProps.changeVersion || (prevProps.queryVersion != null && queryVersion !== prevProps.queryVersion)) {
+        this.scheduleRefresh();
       }
 
       if (jumpToCharacter != null && jumpToCharacter !== prevProps.jumpToCharacter) {
-        this.jumpToCharacter(jumpToCharacter);
+        this._pendingJump = { letter: jumpToCharacter, staleRequestId: this._staleRequestId };
+      }
+
+      if (buckets?.status === 'failed') {
+        this._pendingJump = null;
+      } else if (this._pendingJump && buckets?.status === 'succeeded' && buckets.requestId !== this._pendingJump.staleRequestId) {
+        const { letter } = this._pendingJump;
+        this._pendingJump = null;
+        this.jumpToCharacter(letter);
       }
     }
 
     componentWillUnmount() {
-      unregisterPagePopulator(this._refreshAfterChanges);
+      unregisterPagePopulator(this.scheduleRefresh);
       this._refreshAfterChanges.cancel();
       this.props.dispatchAbortAllRequests();
       this.props.dispatchClearQueries({ clearEntities: true });
@@ -121,6 +134,12 @@ function withInfiniteBooks(WrappedComponent) {
         stopIndex: pageSize - 1
       });
     }
+
+    scheduleRefresh = () => {
+      // Positions are stale as soon as a change arrives, even before the debounced request starts.
+      this._staleRequestId = this.props.buckets?.requestId;
+      this._refreshAfterChanges();
+    };
 
     refreshRenderedRange = () => {
       const {
