@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
 const { chromium } = require('playwright');
+const createRouteCapture = require('./capture-browser-route.cjs');
 const createWebpackConfig = require('./webpack.config');
 
 const root = path.resolve(__dirname, '../..');
@@ -27,7 +28,7 @@ async function verify(browser, theme, width) {
   const errors = [];
   const requests = [];
   let mode = 'hold';
-  const held = [];
+  const previews = createRouteCapture('book file deletion preview');
   const result = (ids, calibre = false) => ({ hasCalibreFiles: calibre, files: ids.map((id) => ({ id,
     path: `/library/Dune ${id}.epub`, isPermanentDelete: !calibre || mode === 'calibrePermanent',
     associatedPaths: [`/audio/Dune ${id}.epub`, '/library/cover.jpg']
@@ -45,7 +46,7 @@ async function verify(browser, theme, width) {
       const ids = req.postDataJSON().bookFileIds ?? req.postDataJSON().bookIds;
       requests.push(ids);
       if (mode === 'hold') {
-        held.push({ route, ids });
+        previews.capture({ route, ids });
         return;
       }
       return mode === 'fail' ? route.fulfill({ status: 500, json: { message: 'test failure' } }) : route.fulfill({ json: result(ids, mode.startsWith('calibre')) });
@@ -68,11 +69,12 @@ async function verify(browser, theme, width) {
     await page.evaluate(([t]) => window.renderDeletion([1, 1], t), [theme]);
     await page.waitForFunction(() => document.querySelector('[class*="LoadingIndicator"]'));
     const button = page.getByRole('button', { name: strings.Delete, exact: true });
+    const cancel = page.getByRole('button', { name: strings.Cancel, exact: true });
     assert.equal(await button.isDisabled(), true);
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => window.calls.confirm), 0);
+    const first = await previews.next();
     assert.deepEqual(requests, [[1]]);
-    const first = held.shift();
     await first.route.fulfill({ json: result(first.ids) });
     await page.getByText('/audio/Dune 1.epub', { exact: true }).waitFor();
     assert.equal(await page.getByText('/library/cover.jpg', { exact: true }).count(), 1);
@@ -81,7 +83,7 @@ async function verify(browser, theme, width) {
       fs.mkdirSync(artifacts, { recursive: true });
       await page.screenshot({ path: path.join(artifacts, `delete-${theme}-${width}.png`) });
     }
-    await page.getByRole('button', { name: strings.Cancel, exact: true }).click();
+    await cancel.click();
     assert.equal(await page.evaluate(() => window.calls.confirm), 0);
     mode = 'fail';
     await page.evaluate((t) => window.renderDeletion([2], t), theme);
@@ -89,25 +91,28 @@ async function verify(browser, theme, width) {
     assert.equal(await button.isDisabled(), true);
     await page.keyboard.press('Enter');
     assert.equal(await page.evaluate(() => window.calls.confirm), 0);
-    await page.getByRole('button', { name: strings.Cancel, exact: true }).click();
+    await cancel.click();
     mode = 'calibre';
     await page.evaluate((t) => window.renderDeletion([1, 2], t), theme);
     await page.getByText(strings.DeleteBookFilesCalibreRecyclingWarning, { exact: true }).waitFor();
     assert.equal(await page.getByText('/library/cover.jpg', { exact: true }).count(), 1);
     await button.click();
     assert.equal(await page.evaluate(() => window.calls.confirm), 1);
-    await page.getByRole('button', { name: strings.Cancel, exact: true }).click();
+    await cancel.click();
     mode = 'calibrePermanent';
     await page.evaluate((t) => window.renderDeletion([1, 2], t), theme);
     await page.getByText(strings.DeleteBookFilesCalibrePermanentWarning, { exact: true }).waitFor();
-    await page.getByRole('button', { name: strings.Cancel, exact: true }).click();
+    await cancel.click();
     mode = 'hold';
     await page.evaluate((t) => window.renderDeletion([3], t), theme);
     await page.waitForFunction(() => document.querySelector('[class*="LoadingIndicator"]'));
-    await page.getByRole('button', { name: strings.Cancel, exact: true }).click();
-    const late = held.shift();
-    await late.route.fulfill({ json: result(late.ids) }).catch(() => {});
-    assert.equal(await page.getByText('/library/Dune 3.epub', { exact: true }).count(), 0);
+    const cancelled = await previews.next();
+    // Cancel unmounts the preview and aborts its pending request.
+    await Promise.all([
+      page.waitForEvent('requestfailed', (request) => request === cancelled.route.request()),
+      cancel.click()
+    ]);
+    await cancel.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => window.calls.confirm), 1);
     for (const bulk of [false, true]) {
       mode = 'hold';
@@ -115,7 +120,7 @@ async function verify(browser, theme, width) {
       await page.locator('input[name="deleteFiles"]').locator('..').click();
       await page.waitForFunction(() => document.querySelector('[class*="LoadingIndicator"]'));
       assert.equal(await button.isDisabled(), true);
-      const pending = held.shift();
+      const pending = await previews.next();
       assert.deepEqual(pending.ids, bulk ? [7, 8] : [7]);
       await pending.route.fulfill({ json: result(pending.ids) });
       await page.getByText('/library/cover.jpg', { exact: true }).waitFor();
@@ -124,7 +129,7 @@ async function verify(browser, theme, width) {
         await page.locator('input[name="applyToBothFormats"]').locator('..').click();
         assert.equal(await button.isDisabled(), true);
         await page.waitForFunction(() => document.querySelector('[class*="LoadingIndicator"]'));
-        const expanded = held.shift();
+        const expanded = await previews.next();
         assert.deepEqual(expanded.ids, [7, 8]);
         await expanded.route.fulfill({ json: result(expanded.ids) });
         await page.getByText('/library/Dune 8.epub', { exact: true }).waitFor();
@@ -144,7 +149,7 @@ async function verify(browser, theme, width) {
       await page.waitForFunction(() => document.querySelector('[class*="LoadingIndicator"]'));
       assert.equal(await button.isDisabled(), true);
       assert.deepEqual(await page.evaluate(() => window.unmappedDeleted), []);
-      const pending = held.shift();
+      const pending = await previews.next();
       assert.deepEqual(pending.ids, [51]);
       await pending.route.fulfill({ json: result(pending.ids) });
       await page.getByText('/audio/Dune 51.epub', { exact: true }).waitFor();
@@ -160,7 +165,7 @@ async function verify(browser, theme, width) {
     await page.evaluate((data) => window.renderImportedHistory(data), { ...importedData, message: undefined });
     assert.equal(await page.getByText(strings.Message, { exact: true }).count(), 0, 'An import with no message gains no empty detail row');
     assert.deepEqual(errors, []);
-    console.log(`${theme} ${width}: single/bulk inventory, dedupe, permanent/Calibre, pending/error disable, Cancel/late reply passed`);
+    console.log(`${theme} ${width}: single/bulk inventory, dedupe, permanent/Calibre, pending/error disable, Cancel/abort passed`);
   } finally {
     await page.close();
   }

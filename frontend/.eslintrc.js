@@ -341,6 +341,16 @@ module.exports = {
   },
   overrides: [
     {
+      files: ['**/build/*.cjs'],
+      excludedFiles: ['**/build/capture-browser-route.cjs'],
+      rules: {
+        'no-restricted-syntax': ['error', {
+          selector: 'CallExpression[callee.property.name="shift"]',
+          message: 'Await held routes with capture-browser-route.cjs. The browser can show loading state before the route handler runs.'
+        }]
+      }
+    },
+    {
       files: [
         '*.js'
       ],
