@@ -87,7 +87,9 @@ async function routeFixture(page, strings, cssPath) {
   };
   const profiles = (pathname, media) => {
     const items = catalogs[pathname.endsWith('/qualityprofile') ? 'quality' : 'metadata'];
-    return !media ? items : items.filter((p) => p.profileType === 0 || p.profileType === media || p.profileType === (media === 'ebook' ? 2 : 1));
+    return media ?
+      items.filter((p) => p.profileType === 0 || p.profileType === media || p.profileType === (media === 'ebook' ? 2 : 1)) :
+      items;
   };
   const savedRoots = [
     { id: 1, name: 'Books', path: '/data/audiobooks', folderType: 'audiobook' },

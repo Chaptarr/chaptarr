@@ -51,7 +51,7 @@ jobs:
       timeout-minutes: 10
       run: yarn playwright install --with-deps chromium
 
-    # Directory-based lint does not discover the .cjs checks or helpers.
+    # Lint the browser checks, shared helpers and fixtures together.
     - name: Lint browser checks
       timeout-minutes: 5
       if: ${{ !cancelled() && steps.browser_deps.outcome == 'success' }}
