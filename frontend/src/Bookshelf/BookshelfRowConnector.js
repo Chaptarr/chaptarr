@@ -34,13 +34,15 @@ function createMapStateToProps() {
     (state) => state.bookshelf.bookLoadGeneration,
     (state, props) => state.bookshelf.loadedBookKeys[rowKey(props)] === true,
     (state, props) => state.bookshelf.errorsByBookKey[rowKey(props)],
-    (author, books, bookLoadGeneration, isBooksLoaded, loadError) => {
+    (state, props) => state.bookshelf.savingBookIdsByKey[rowKey(props)],
+    (author, books, bookLoadGeneration, isBooksLoaded, loadError, savingBookIds) => {
       return {
         ...author,
         authorId: author.id,
         authorName: author.authorName,
         status: author.status,
         books,
+        savingBookIds,
         bookLoadGeneration,
         isBooksLoaded,
         loadError

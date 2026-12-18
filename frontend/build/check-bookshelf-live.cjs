@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const webpack = require('webpack');
+const createRouteCapture = require('./capture-browser-route.cjs');
 const createWebpackConfig = require('./webpack.config');
 const darkTheme = require('../src/Styles/Themes/dark');
 
@@ -248,6 +249,9 @@ async function main() {
 
     const monitorOn = page.getByTitle('Monitored - Click to stop monitoring', { exact: true });
     const monitorOff = page.getByTitle('Not monitored - Click to monitor', { exact: true });
+    const monitorFor = (item) => title(item.title).locator('..').getByRole('button');
+    const saves = createRouteCapture('Bookshelf monitor PUT');
+    const holdTwoSaves = () => page.route('**/api/v1/book/monitor', saves.capture, { times: 2 });
     const monitorCounts = countRequests;
     const monitorReads = bookRowRequests.length;
     assert.equal(await monitorOn.count(), 2);
@@ -272,7 +276,7 @@ async function main() {
     for (const item of books) {
       await receive({ action: 'updated', resource: item });
     }
-    await monitorOn.nth(1).waitFor();
+    await monitorOn.and(page.locator(':enabled')).nth(1).waitFor();
     assert.equal(countRequests, monitorCounts, 'a missed PUT response still gets its saved state from the row update');
     assert.deepEqual(bookRowRequests.slice(monitorReads), []);
 
@@ -282,11 +286,35 @@ async function main() {
     await monitorOff.waitFor();
     assert.deepEqual(bookRowRequests.slice(scopedReads), [[2]], 'a normal author update still refreshes its monitoring state');
 
+    // Hold the save before the server changes the book. The new title proves the row GET finished first.
+    await holdTwoSaves();
+    await monitorOn.click();
+    const stopMonitoring = await saves.next();
+    assert.equal(stopMonitoring.request().method(), 'PUT');
+    assert.ok(await monitorOn.isDisabled());
     const genericSync = { ...replacement, title: 'Shelf same-count collection sync' };
     books = [genericSync, books.find((item) => item.id === second.id)];
     await receive({ action: 'sync' });
     await title(genericSync.title).waitFor();
     await title(replacement.title).waitFor({ state: 'detached' });
+    assert.ok(await monitorOn.isDisabled(), 'a row reload must not release an outstanding monitor save');
+    assert.ok(await monitorOn.locator('svg[data-icon="spinner"]').isVisible());
+    assert.ok(await monitorOff.isEnabled(), 'other books remain usable');
+    await stopMonitoring.fallback();
+    await monitorOff.nth(1).waitFor();
+
+    const reloadedMonitor = monitorFor(genericSync);
+    await reloadedMonitor.click();
+    const startMonitoring = await saves.next();
+    failNextBatch = true;
+    await authorUpdated(1);
+    await page.getByRole('button', { name: strings.Retry, exact: true }).click();
+    await title(genericSync.title).waitFor();
+    assert.ok(await reloadedMonitor.isDisabled(), 'Retry must not release an outstanding monitor save');
+    await startMonitoring.fallback();
+    await monitorOn.waitFor();
+    assert.ok(await monitorOn.isEnabled());
+    assert.equal(await monitorOn.locator('svg[data-icon="spinner"]').count(), 0);
 
     holdNextBatch = true;
     await authorUpdated(1);
@@ -302,7 +330,7 @@ async function main() {
     holdNextBatch = true;
     await authorUpdated(1);
     await waitForBatch();
-    await title(genericSync.title).locator('..').getByTitle('Not monitored - Click to monitor').click();
+    await reloadedMonitor.and(monitorOff).click();
     await monitorOn.click();
     await monitorOff.nth(1).waitFor();
     assert.deepEqual(monitorRequests.slice(-2).map((request) => request.monitored), [true, false]);
@@ -379,10 +407,31 @@ async function main() {
     assert.equal(await title(second.title).count() + await title(newBook.title).count(), 0);
     await waitForCount(2, 0);
     assert.equal(countRequests, beforeLargeBurst + 1);
+
+    // Saving another book in the same row must not release the first book's control.
+    const otherMonitor = monitorFor(sourceReplacement);
+    await holdTwoSaves();
+    await reloadedMonitor.and(monitorOn).click();
+    const firstSave = await saves.next();
+    await otherMonitor.and(monitorOn).click();
+    const otherSave = await saves.next();
+    assert.deepEqual([firstSave, otherSave].map((route) => route.request().postDataJSON().bookIds), [[genericSync.id], [sourceReplacement.id]]);
+    assert.ok(await reloadedMonitor.isDisabled());
+    assert.ok(await otherMonitor.isDisabled());
+
+    await otherSave.fallback();
+    await otherMonitor.and(monitorOff).waitFor();
+    assert.ok(await otherMonitor.isEnabled());
+    assert.ok(await reloadedMonitor.isDisabled(), 'finishing one save must keep the other book in the same row disabled');
+    assert.ok(await reloadedMonitor.locator('svg[data-icon="spinner"]').isVisible());
+    await firstSave.fallback();
+    await reloadedMonitor.and(monitorOff).waitFor();
+    assert.ok(await reloadedMonitor.isEnabled());
+    assert.equal(await reloadedMonitor.locator('svg[data-icon="spinner"]').count(), 0);
     assert.deepEqual(errors, []);
     console.log('Bookshelf live checks passed for activity during initial load, mixed batches, adding the first book, deleting the last, selection, scoped deletes, format isolation, moves, retries and same-count refreshes. ' +
       'Editing a book did not re-sort authors. Rows stayed visible during reload and a monitor click survived the older response. Two quick monitor clicks caused no row reads. ' +
-      'Deleting a moved book hid both copies. A burst of deletions removed books on both sides of the pending ID limit.');
+      'Deleting a moved book hid both copies. A burst of deletions removed books on both sides of the pending ID limit. Two saves in one row finished independently in reverse order.');
   } finally {
     await browser?.close();
     fs.rmSync(output, { recursive: true, force: true });

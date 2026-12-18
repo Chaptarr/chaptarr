@@ -24,6 +24,7 @@ class BookshelfRow extends Component {
       titleSlug,
       authorName,
       books,
+      savingBookIds,
       isBooksLoaded,
       loadError,
       onRetry,
@@ -82,6 +83,7 @@ class BookshelfRow extends Component {
                 <BookshelfBook
                   key={book.id}
                   {...book}
+                  isSaving={savingBookIds?.has(book.id) ?? false}
                   onBookMonitoredPress={onBookMonitoredPress}
                 />
               );
@@ -99,6 +101,7 @@ BookshelfRow.propTypes = {
   titleSlug: PropTypes.string.isRequired,
   authorName: PropTypes.string.isRequired,
   books: PropTypes.arrayOf(PropTypes.object).isRequired,
+  savingBookIds: PropTypes.instanceOf(Set),
   isBooksLoaded: PropTypes.bool.isRequired,
   loadError: PropTypes.object,
   onRetry: PropTypes.func.isRequired,

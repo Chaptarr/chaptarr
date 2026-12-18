@@ -54,6 +54,7 @@ export const defaultState = {
   errorsByBookKey: {},
   booksByKey: {},
   pendingBookUpdates: {},
+  savingBookIdsByKey: {},
   sortKey: 'sortName',
   sortDirection: sortDirections.ASCENDING,
   secondarySortKey: 'sortName',
@@ -503,25 +504,44 @@ export const actionHandlers = handleThunks({
 export const reducers = createHandleActions({
 
   [UPDATE_ITEM]: function(state, { payload }) {
-    const { section: bookSection, updateOnly, ...changes } = payload;
+    const { section: bookSection, updateOnly, id, isSaving, ...changes } = payload;
     const [baseSection, rowKey] = bookSection.split('.');
-    let key = rowKey;
-    if (baseSection === 'books') {
-      if (changes.mediaType && changes.mediaType !== state.selectedMediaType) {
-        return state;
-      }
-      key = getBookRowKey(state, changes);
-    } else if (baseSection !== section) {
+    if (baseSection !== section && baseSection !== 'books') {
       return state;
     }
 
+    // Only the shelf PUT owns the spinner. A reload can replace or evict the row before it settles.
+    if (baseSection === section && isSaving != null) {
+      const savingBookIdsByKey = { ...state.savingBookIdsByKey };
+      const ids = new Set(savingBookIdsByKey[rowKey]);
+      if (isSaving) {
+        ids.add(id);
+      } else {
+        ids.delete(id);
+      }
+      if (ids.size) {
+        savingBookIdsByKey[rowKey] = ids;
+      } else {
+        delete savingBookIdsByKey[rowKey];
+      }
+      state = { ...state, savingBookIdsByKey };
+    }
+
+    if (isSaving != null && !Object.keys(changes).length) {
+      return state;
+    }
+    if (baseSection === 'books' && changes.mediaType && changes.mediaType !== state.selectedMediaType) {
+      return state;
+    }
+
+    const key = baseSection === 'books' ? getBookRowKey(state, payload) : rowKey;
     const pending = state.pendingBookUpdates[key];
     const pendingBookUpdates = pending ? {
       ...state.pendingBookUpdates,
-      [key]: { ...pending, [changes.id]: { ...pending[changes.id], ...changes } }
+      [key]: { ...pending, [id]: { ...pending[id], ...changes } }
     } : state.pendingBookUpdates;
     const books = state.booksByKey[key];
-    const index = books?.findIndex((book) => book.id === changes.id) ?? -1;
+    const index = books?.findIndex((book) => book.id === id) ?? -1;
     if (index < 0) {
       return pending ? { ...state, pendingBookUpdates } : state;
     }
