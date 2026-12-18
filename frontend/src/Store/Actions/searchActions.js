@@ -519,7 +519,10 @@ export const actionHandlers = handleThunks({
           // author, so store it: the result card's link opens /author/:id, which needs it loaded.
           const deleted = wasDeleted();
           dispatch(batchActions([
-            ...(!deleted && data && data.id > 0 ? [updateItem({ section: 'authors', ...data })] : []),
+            // Only fill a gap: a realtime update may already have stored a newer copy of this author.
+            ...(!deleted && data && data.id > 0 && !(getState().authors.items || []).some((a) => a.id === data.id) ?
+              [updateItem({ section: 'authors', ...data })] :
+              []),
             ...(deleted ? [] : markAddedAuthorResult(getState, foreignAuthorId, authorId)),
             showMessage({
               id: `author-add-${Date.now()}`,
