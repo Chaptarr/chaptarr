@@ -14,6 +14,7 @@ interface CssExports {
   'searchIconContainer': string;
   'searchInput': string;
   'searchResults': string;
+  'searchStatus': string;
 }
 export const cssExports: CssExports;
 export default cssExports;

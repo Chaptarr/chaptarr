@@ -23,6 +23,7 @@ class SelectInput extends Component {
       className,
       disabledClassName,
       'aria-label': ariaLabel,
+      'aria-describedby': ariaDescribedBy,
       name,
       value,
       values,
@@ -43,6 +44,7 @@ class SelectInput extends Component {
         )}
         disabled={isDisabled}
         aria-label={ariaLabel}
+        aria-describedby={ariaDescribedBy}
         name={name}
         value={value}
         autoFocus={autoFocus}
@@ -79,6 +81,7 @@ SelectInput.propTypes = {
   className: PropTypes.string,
   disabledClassName: PropTypes.string,
   'aria-label': PropTypes.string,
+  'aria-describedby': PropTypes.string,
   name: PropTypes.string.isRequired,
   value: PropTypes.oneOfType([PropTypes.string, PropTypes.number, PropTypes.func]).isRequired,
   values: PropTypes.arrayOf(PropTypes.object).isRequired,

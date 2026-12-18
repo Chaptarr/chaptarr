@@ -3,6 +3,7 @@ import React, { Component } from 'react';
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import { showMessage } from 'Store/Actions/appActions';
+import { fetchAuthor } from 'Store/Actions/authorActions';
 import { setAuthorAddDefault } from 'Store/Actions/searchActions';
 import {
   fetchRootFolders,
@@ -16,7 +17,27 @@ import selectSettings from 'Store/Selectors/selectSettings';
 import { normalizeMonitorNewItemsOption } from 'Utilities/Author/monitorNewItemsOptions';
 import { normalizeMonitorOption } from 'Utilities/Author/monitorOptions';
 import createAjaxRequest from 'Utilities/createAjaxRequest';
+import translate from 'Utilities/String/translate';
 import AddNewSeriesModalContent from './AddNewSeriesModalContent';
+
+function getSeriesConfirmation(name, results) {
+  const hasAdded = results.some((result) => result.addedAuthors?.length || result.monitoredBooks?.length);
+  const hasQueued = results.some((result) => result.pendingAuthorImportIds?.length);
+
+  if (hasAdded) {
+    const message = translate('SearchItemAdded', { name });
+
+    return {
+      message: hasQueued ? `${message}. ${translate('SearchSeriesImportPartlyQueued')}` : message,
+      type: 'success'
+    };
+  }
+
+  return {
+    message: hasQueued ? translate('SearchItemQueued', { name }) : translate('SearchSeriesNoItemsAdded', { name }),
+    type: hasQueued ? 'success' : 'warning'
+  };
+}
 
 function createMapStateToProps() {
   return createSelector(
@@ -147,6 +168,7 @@ function mapDispatchToProps(dispatch, props) {
     fetchRootFolders: () => dispatch(fetchRootFolders()),
     setUISettingsValue: (payload) => dispatch(setUISettingsValue(payload)),
     saveUISettings: () => dispatch(saveUISettings()),
+    refreshAuthors: () => dispatch(fetchAuthor({})),
     dispatchShowMessage: (payload) => dispatch(showMessage(payload))
   };
 }
@@ -434,29 +456,22 @@ class AddNewSeriesModalContentConnector extends Component {
       return createAjaxRequest(ajaxOptions).request;
     };
 
-    const handleSuccess = (data, mediaTypeLabel) => {
-      const authorsCount = data.addedAuthors?.length || 0;
-      const booksCount = data.monitoredBooks?.length || 0;
-      const pendingCount = data.pendingAuthorImportIds?.length || 0;
-      const labelSuffix = mediaTypeLabel ? ` (${mediaTypeLabel})` : '';
-      const queueSuffix = pendingCount > 0 ? `, queued ${pendingCount} author(s) for import` : '';
-      const message = `Added series "${this.props.title}"${labelSuffix} — ${authorsCount} author(s) added${queueSuffix}, monitoring ${booksCount} book(s)`;
-
+    const handleSuccess = (...results) => {
+      const confirmation = getSeriesConfirmation(this.props.title, results);
       this.setState({ isAddingSeries: false, addError: null });
 
       this.props.dispatchShowMessage({
         id: `series-added-${Date.now()}`,
         name: 'SeriesAdded',
-        message,
-        type: 'success',
+        ...confirmation,
         hideAfter: 8
       });
 
       this.props.onModalClose();
 
-      // Refresh the UI so newly added authors/books appear immediately.
-      if (authorsCount > 0) {
-        window.location.href = '/';
+      // Refresh the library without navigating away from the announcement.
+      if (results.some((result) => result.addedAuthors?.length)) {
+        this.props.refreshAuthors();
       }
     };
 
@@ -470,6 +485,11 @@ class AddNewSeriesModalContentConnector extends Component {
         type: 'error',
         hideAfter: 12
       });
+    };
+
+    const handleEbookFailure = (audiobookResult, error) => {
+      const { message } = getSeriesConfirmation(this.props.title, [audiobookResult]);
+      handleFailure(translate('SearchSeriesEbooksFailedAfterAudiobooks', { confirmation: message, error }));
     };
 
     const validateResultOrThrow = (data) => {
@@ -503,53 +523,15 @@ class AddNewSeriesModalContentConnector extends Component {
           try {
             validateResultOrThrow(data2);
           } catch (e) {
-            const partialError = e.message || 'Failed to add series';
-            const authorsCount = data1?.addedAuthors?.length || 0;
-            const booksCount = data1?.monitoredBooks?.length || 0;
-            const pendingCount = data1?.pendingAuthorImportIds?.length || 0;
-            const queueSuffix = pendingCount > 0 ? `, queued ${pendingCount} author(s) for import` : '';
-            const message = `Added series "${this.props.title}" (Audiobooks) — ${authorsCount} author(s) added${queueSuffix}, monitoring ${booksCount} book(s). Failed to add eBooks: ${partialError}`;
-            handleFailure(message);
+            handleEbookFailure(data1, e.message || 'Failed to add series');
             return;
           }
 
-          const audiobookAuthors = data1?.addedAuthors?.length || 0;
-          const audiobookBooks = data1?.monitoredBooks?.length || 0;
-          const ebookAuthors = data2?.addedAuthors?.length || 0;
-          const ebookBooks = data2?.monitoredBooks?.length || 0;
-          const pendingIds = new Set([
-            ...(data1?.pendingAuthorImportIds || []),
-            ...(data2?.pendingAuthorImportIds || [])
-          ]);
-          const pendingCount = pendingIds.size;
-          const queueSuffix = pendingCount > 0 ? `; queued ${pendingCount} author(s) for import` : '';
-          const message = `Added series "${this.props.title}" — Audiobooks: ${audiobookAuthors} author(s), ${audiobookBooks} book(s); eBooks: ${ebookAuthors} author(s), ${ebookBooks} book(s)${queueSuffix}`;
-
-          this.setState({ isAddingSeries: false, addError: null });
-
-          this.props.dispatchShowMessage({
-            id: `series-added-both-${Date.now()}`,
-            name: 'SeriesAdded',
-            message,
-            type: 'success',
-            hideAfter: 10
-          });
-
-          this.props.onModalClose();
-
-          if (audiobookAuthors + ebookAuthors > 0) {
-            window.location.href = '/';
-          }
+          handleSuccess(data1, data2);
         });
 
         second.fail((xhr2) => {
-          const partialError = this.getApiErrorMessage(xhr2);
-          const authorsCount = data1?.addedAuthors?.length || 0;
-          const booksCount = data1?.monitoredBooks?.length || 0;
-          const pendingCount = data1?.pendingAuthorImportIds?.length || 0;
-          const queueSuffix = pendingCount > 0 ? `, queued ${pendingCount} author(s) for import` : '';
-          const message = `Added series "${this.props.title}" (Audiobooks) — ${authorsCount} author(s) added${queueSuffix}, monitoring ${booksCount} book(s). Failed to add eBooks: ${partialError}`;
-          handleFailure(message);
+          handleEbookFailure(data1, this.getApiErrorMessage(xhr2));
         });
       });
 
@@ -571,8 +553,7 @@ class AddNewSeriesModalContentConnector extends Component {
         return;
       }
 
-      const label = selectedMediaType === 'audiobook' ? 'Audiobooks' : (selectedMediaType === 'ebook' ? 'eBooks' : null);
-      handleSuccess(data, label);
+      handleSuccess(data);
     });
 
     request.fail((xhr) => {
@@ -602,7 +583,8 @@ class AddNewSeriesModalContentConnector extends Component {
 }
 
 AddNewSeriesModalContentConnector.propTypes = {
-  setAuthorAddDefault: PropTypes.func.isRequired
+  setAuthorAddDefault: PropTypes.func.isRequired,
+  refreshAuthors: PropTypes.func.isRequired
 };
 
 const connectedComponent = connect(createMapStateToProps, mapDispatchToProps)(AddNewSeriesModalContentConnector);

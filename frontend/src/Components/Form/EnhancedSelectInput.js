@@ -57,22 +57,19 @@ function getSelectedOption(selectedIndex, values) {
   return values[selectedIndex];
 }
 
+function isSelectableOption(option) {
+  return !!option && !option.isDisabled && !option.isHidden;
+}
+
 function findIndex(startingIndex, direction, values) {
-  let indexToTest = startingIndex + direction;
-
-  while (indexToTest !== startingIndex) {
-    if (indexToTest < 0) {
-      indexToTest = values.length - 1;
-    } else if (indexToTest >= values.length) {
-      indexToTest = 0;
-    }
-
-    if (getSelectedOption(indexToTest, values).isDisabled) {
-      indexToTest = indexToTest + direction;
-    } else {
-      return indexToTest;
+  for (let offset = 1; offset <= values.length; offset++) {
+    const index = (startingIndex + offset * direction + values.length * 2) % values.length;
+    if (isSelectableOption(values[index])) {
+      return index;
     }
   }
+
+  return startingIndex;
 }
 
 function previousIndex(selectedIndex, values) {
@@ -137,7 +134,7 @@ class EnhancedSelectInput extends Component {
     };
   }
 
-  componentDidUpdate(prevProps) {
+  componentDidUpdate(prevProps, prevState) {
     if (this._scheduleUpdate) {
       this._scheduleUpdate();
     }
@@ -147,6 +144,19 @@ class EnhancedSelectInput extends Component {
         selectedIndex: getSelectedIndex(this.props)
       });
     }
+
+    if (this.props['aria-label'] && this.state.isOpen && !this.state.isMobile &&
+        (prevState.selectedIndex !== this.state.selectedIndex || !prevState.isOpen)) {
+      document.getElementById(this.getOptionId(this.state.selectedIndex))?.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  componentWillUnmount() {
+    this._removeListener();
+  }
+
+  getOptionId(index) {
+    return `${this._optionsId}-option-${index}`;
   }
 
   //
@@ -227,10 +237,7 @@ class EnhancedSelectInput extends Component {
         newState.isOpen = true;
       }
 
-      if (
-        selectedIndex == null || selectedIndex === -1 ||
-        getSelectedOption(selectedIndex, values).isDisabled
-      ) {
+      if (!isSelectableOption(getSelectedOption(selectedIndex, values))) {
         if (keyCode === keyCodes.UP_ARROW) {
           newState.selectedIndex = previousIndex(0, values);
         } else if (keyCode === keyCodes.DOWN_ARROW) {
@@ -252,15 +259,19 @@ class EnhancedSelectInput extends Component {
       newState.selectedIndex = nextIndex(selectedIndex, values);
     }
 
-    if (keyCode === keyCodes.ENTER) {
+    if (keyCode === keyCodes.ENTER || (this.props['aria-label'] && event.key === ' ')) {
       event.preventDefault();
       newState.isOpen = false;
-      this.onSelect(getKey(selectedIndex, values));
+      if (isSelectableOption(getSelectedOption(selectedIndex, values))) {
+        this.onSelect(getKey(selectedIndex, values));
+      }
     }
 
     if (keyCode === keyCodes.TAB) {
       newState.isOpen = false;
-      this.onSelect(getKey(selectedIndex, values));
+      if (!this.isNamedCombobox() && isSelectableOption(getSelectedOption(selectedIndex, values))) {
+        this.onSelect(getKey(selectedIndex, values));
+      }
     }
 
     if (keyCode === keyCodes.ESCAPE) {
@@ -286,7 +297,18 @@ class EnhancedSelectInput extends Component {
       this.props.onOpen();
     }
 
-    this.setState({ isOpen: !this.state.isOpen });
+    this.setState(({ isOpen, selectedIndex }) => ({
+      isOpen: !isOpen,
+      selectedIndex: !isOpen && this.isNamedCombobox() && !isSelectableOption(getSelectedOption(selectedIndex, this.props.values)) ?
+        this.props.values.findIndex(isSelectableOption) :
+        selectedIndex
+    }));
+  };
+
+  isNamedCombobox = () => {
+    const { 'aria-label': ariaLabel, value, isEditable } = this.props;
+
+    return !!ariaLabel && !Array.isArray(value) && !isEditable && !this.state.isMobile;
   };
 
   onSelect = (value) => {
@@ -330,6 +352,7 @@ class EnhancedSelectInput extends Component {
     const {
       className,
       disabledClassName,
+      'aria-label': ariaLabel,
       name,
       value,
       values,
@@ -354,8 +377,14 @@ class EnhancedSelectInput extends Component {
     } = this.state;
 
     const isMultiSelect = Array.isArray(value);
+    const isNamedCombobox = this.isNamedCombobox();
+    const dialog = isNamedCombobox && isOpen ?
+      document.getElementById(this._buttonId)?.closest('[role="dialog"]') : undefined;
     const selectedOption = getSelectedOption(selectedIndex, values);
-    const selectedOptionProps = selectedOption ? { ...selectedOption } : {};
+    const displayedOption = isNamedCombobox ?
+      getSelectedOption(getSelectedIndex(this.props), values) :
+      selectedOption;
+    const selectedOptionProps = displayedOption ? { ...displayedOption } : {};
     let selectedValue = value;
 
     if (!values.length) {
@@ -435,6 +464,11 @@ class EnhancedSelectInput extends Component {
                           isDisabled && disabledClassName
                         )}
                         isDisabled={isDisabled}
+                        aria-label={ariaLabel}
+                        role={isNamedCombobox ? 'combobox' : undefined}
+                        aria-expanded={isNamedCombobox ? isOpen : undefined}
+                        aria-controls={isNamedCombobox && isOpen ? this._optionsId : undefined}
+                        aria-activedescendant={isNamedCombobox && isOpen && isSelectableOption(selectedOption) ? this.getOptionId(selectedIndex) : undefined}
                         onBlur={this.onBlur}
                         onKeyDown={this.onKeyDown}
                         onPress={this.onPress}
@@ -480,7 +514,7 @@ class EnhancedSelectInput extends Component {
               </div>
             )}
           </Reference>
-          <Portal>
+          <Portal target={dialog || undefined}>
             <Popper
               placement="bottom-start"
               modifiers={{
@@ -502,6 +536,8 @@ class EnhancedSelectInput extends Component {
                   <div
                     ref={ref}
                     id={this._optionsId}
+                    role={isNamedCombobox && isOpen ? 'listbox' : undefined}
+                    aria-label={isNamedCombobox && isOpen ? ariaLabel : undefined}
                     className={styles.optionsContainer}
                     style={{
                       ...style,
@@ -532,6 +568,8 @@ class EnhancedSelectInput extends Component {
                                   isMultiSelect={isMultiSelect}
                                   {...valueOptions}
                                   {...v}
+                                  listboxOptionId={isNamedCombobox ? this.getOptionId(index) : undefined}
+                                  isActiveOption={isNamedCombobox ? selectedIndex === index : undefined}
                                   isMobile={false}
                                   onSelect={this.onSelect}
                                 >
@@ -636,6 +674,7 @@ EnhancedSelectInput.propTypes = {
   selectedValueComponent: PropTypes.oneOfType([PropTypes.string, PropTypes.func]).isRequired,
   optionComponent: PropTypes.elementType,
   onOpen: PropTypes.func,
+  'aria-label': PropTypes.string,
   onChange: PropTypes.func.isRequired
 };
 

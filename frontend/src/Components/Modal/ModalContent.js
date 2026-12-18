@@ -3,12 +3,14 @@ import React from 'react';
 import Icon from 'Components/Icon';
 import Link from 'Components/Link/Link';
 import { icons } from 'Helpers/Props';
+import translate from 'Utilities/String/translate';
 import styles from './ModalContent.css';
 
 function ModalContent(props) {
   const {
     className,
     children,
+    dialogTitle,
     showCloseButton,
     onModalClose,
     ...otherProps
@@ -17,12 +19,16 @@ function ModalContent(props) {
   return (
     <div
       className={className}
+      role={dialogTitle ? 'dialog' : undefined}
+      aria-modal={dialogTitle ? true : undefined}
+      aria-label={dialogTitle}
       {...otherProps}
     >
       {
         showCloseButton &&
           <Link
             className={styles.closeButton}
+            aria-label={translate('Close')}
             onPress={onModalClose}
           >
             <Icon
@@ -40,6 +46,7 @@ function ModalContent(props) {
 ModalContent.propTypes = {
   className: PropTypes.string,
   children: PropTypes.node,
+  dialogTitle: PropTypes.string,
   showCloseButton: PropTypes.bool.isRequired,
   onModalClose: PropTypes.func.isRequired
 };
