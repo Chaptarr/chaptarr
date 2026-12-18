@@ -419,6 +419,15 @@ async function checkDonations(page, width, header, menu) {
       layout.expected.sponsorActive, `${theme} ${width}px pressed Sponsor`);
     await page.mouse.up();
 
+    for (const [key, link] of [['Tab', links.last()], ['Shift+Tab', links.first()]]) {
+      await page.keyboard.press(key);
+      const ring = await link.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return [node.matches(':focus-visible'), style.outlineStyle, style.outlineWidth, style.outlineColor];
+      });
+      assert.deepEqual(ring, [true, 'solid', '2px', layout.expected.text], `${theme} ${width}px donation link focus after ${key}`);
+    }
+
     const headerColor = await header.evaluate((node) => getComputedStyle(node).color);
     const iconStyle = (node) => ({
       icon: getComputedStyle(node.querySelector('svg path')).fill,
