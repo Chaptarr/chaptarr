@@ -1,4 +1,4 @@
-/* Verify the approved Wanted table and existing pending-author operations in Chromium. */
+/* Check Wanted Authors, update branch labels, Donate navigation and the header Logout menu in Chromium. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -267,13 +267,38 @@ async function checkDonateFromWanted(page) {
   await waitForDonations(page);
 }
 
-async function checkDonations(page, width) {
+async function checkHeaderMenu(page, menu, authentication) {
+  await menu.click();
+  const portal = page.locator('#portal-root');
+  const shutdown = portal.getByRole('button', { name: strings.Shutdown, exact: true });
+  const logout = portal.getByRole('link', { name: strings.Logout, exact: true });
+  await shutdown.waitFor();
+  await shutdown.locator('..').screenshot({ path: path.join(artifacts, `header-menu-${authentication}.png`) });
+
+  const hasLogout = await logout.isVisible();
+  if (hasLogout) {
+    assert.equal(await logout.getAttribute('href'), '/logout');
+    const separatorBefore = (item) => {
+      const line = item.previousElementSibling;
+      return { height: line.offsetHeight, color: getComputedStyle(line).backgroundColor };
+    };
+    const restart = portal.getByRole('button', { name: strings.Restart, exact: true });
+    const separator = await restart.evaluate(separatorBefore);
+    assert.equal(separator.height, 1);
+    assert.deepEqual(await logout.evaluate(separatorBefore), separator, 'Logout must have the same divider as Restart');
+  } else {
+    assert.equal(await logout.count(), 0);
+    assert.ok(await shutdown.evaluate((item) => !item.nextElementSibling), 'No trailing divider without Logout');
+  }
+  await menu.click();
+  return hasLogout;
+}
+
+async function checkDonations(page, width, header, menu) {
   const section = page.locator('#donations');
   const links = section.locator('a');
   await links.first().waitFor();
-  const header = page.locator('[class*="PageHeader-header-"]');
   const heart = header.getByRole('link', { name: strings.Donate, exact: true });
-  const menu = header.getByRole('button', { name: 'Menu Button', exact: true });
   assert.equal(await heart.isVisible(), width === 1280);
   if (width === 1280) {
     assert.ok((await links.first().boundingBox()).y > 600);
@@ -414,7 +439,7 @@ async function checkDonations(page, width) {
 }
 
 // This fixture mounts the real header, router and scroll container.
-async function checkDonateRoutes(browser, width) {
+async function checkHeaderRoutes(browser, { authentication, width = 1280, donations }) {
   const { page, errors } = await open(browser, width);
   const origin = new URL(page.url()).origin;
   page.on('request', (request) => {
@@ -425,18 +450,24 @@ async function checkDonateRoutes(browser, width) {
   await page.setViewportSize({ width, height: 600 });
   await page.route('**/api/v1/{health,diskspace}*', (route) => route.fulfill({ json: [] }));
   await page.route('**/api/v1/system/status*', (route) => route.fulfill({ json: {
-    version: '0.9.1000', databaseType: 'sqlite', databaseVersion: '3.54.0', migrationVersion: 95,
+    authentication, version: '0.9.1000', databaseType: 'sqlite', databaseVersion: '3.54.0', migrationVersion: 95,
     appData: '/config', startupPath: '/app/bin', mode: 'console', startTime: '2026-01-01T00:00:00Z'
   } }));
   await page.evaluate(() => window.goToFixturePath('/system/status'));
   await page.getByText('0.9.1000', { exact: true }).waitFor();
-  await checkDonations(page, width);
+  const header = page.locator('[class*="PageHeader-header-"]');
+  const menu = header.getByRole('button', { name: 'Menu Button', exact: true });
+  const hasLogout = await checkHeaderMenu(page, menu, authentication);
 
-  if (width === 1280) {
-    await checkDonateFromWanted(page);
+  if (donations) {
+    await checkDonations(page, width, header, menu);
+    if (width === 1280) {
+      await checkDonateFromWanted(page);
+    }
   }
   assert.deepEqual(errors, []);
   await page.close();
+  return hasLogout;
 }
 
 (async() => {
@@ -448,8 +479,21 @@ async function checkDonateRoutes(browser, width) {
     browser = await chromium.launch();
     await checkUpdateLabels(browser);
     checks.push('System > Updates shows the develop label and omits the main label');
-    await checkDonateRoutes(browser, 1280);
-    await checkDonateRoutes(browser, 375);
+    const logoutModes = [];
+    for (const scenario of [
+      { authentication: 'forms', donations: true },
+      { authentication: 'oidc' },
+      { authentication: 'plex', width: 375 },
+      { authentication: 'basic', width: 375, donations: true },
+      { authentication: 'external' },
+      { authentication: 'none' }
+    ]) {
+      if (await checkHeaderRoutes(browser, scenario)) {
+        logoutModes.push(scenario.authentication);
+      }
+    }
+    assert.deepEqual(logoutModes, ['forms', 'oidc', 'plex'], 'Authentication modes with a visible Logout link and divider');
+    checks.push('Forms, OIDC and Plex show a divider and Logout. Basic, External and None end at Shutdown');
     checks.push('Donate scrolls from Status and Wanted on desktop, even when disk data arrives late. Links fit both widths and header icons change color on hover in both themes.');
     const waitingRows = [
       { id: 1300, authorName: 'Future retry', nextAttemptAt: '2050-01-01T12:34:00Z', overallStatus: 'Retrying' },
@@ -835,7 +879,7 @@ async function checkDonateRoutes(browser, width) {
       checks.push('both native persisted controller page20 envelopes replay exactly; actual cancelled/failed/succeeded snapshots remain truthful and hide raw failure reasons');
     }
     fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ checks, receipts, traces, status: 'passed', fixtures: 'Synthetic stored API-shape rows; native persisted controller exports are separate integration evidence' }, null, 2));
-    console.log(JSON.stringify({ suite: 'Wanted Authors existing-pattern browser controls', checks, status: 'passed', artifacts }, null, 2));
+    console.log(JSON.stringify({ suite: 'Wanted Authors, update branch labels, Donate navigation and the header Logout menu', checks, status: 'passed', artifacts }, null, 2));
   } catch (error) {
     const pages = browser ? browser.contexts().flatMap((context) => context.pages()) : [];
     const visible = await Promise.all(pages.map(async(page) => ({
