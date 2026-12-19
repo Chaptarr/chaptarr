@@ -265,7 +265,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 });
                 var books = Proxy<IBookService>((m, a) =>
                 {
-                    if (m.Name != nameof(IBookService.DeleteMany)) throw new NotImplementedException(m.Name);
+                    if (m.Name != nameof(IBookService.DeleteMany) && m.Name != nameof(IBookService.DeleteManyForAuthorDelete)) throw new NotImplementedException(m.Name);
                     foreach (var book in (List<Book>)a[0]) Books.Remove(book);
                     return null;
                 });
@@ -561,7 +561,8 @@ namespace Chaptarr.Core.Test.MediaFiles
                 await SingleController(s).DeleteAuthor(author.Id, deleteFiles, mediaType: scope == "both" ? null : scope, applyToBothFormats: scope == "both");
             }
 
-            var expectedCount = scope == "both" ? 2 : 1;
+            // A removed author is reported once by OnAuthorDelete; a surviving author keeps its per-book OnBookDelete.
+            var expectedCount = scope == "both" ? 0 : 1;
             Assert.Multiple(() =>
             {
                 Assert.That(s.BookNotifications, Has.Count.EqualTo(expectedCount));
@@ -602,7 +603,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             Assert.That(s.AuthorNotifications, Has.Count.EqualTo(1));
             Assert.That(s.AuthorNotifications.Single().Author.Tags, Does.Contain(42));
-            Assert.That(s.BookNotifications, Has.Count.EqualTo(1));
+            Assert.That(s.BookNotifications, Is.Empty);
             Assert.That(s.Authors, Is.Empty);
         }
 
@@ -625,6 +626,26 @@ namespace Chaptarr.Core.Test.MediaFiles
         }
 
         [Test]
+        public void mixed_scoped_delete_notifies_per_book_only_for_the_surviving_author()
+        {
+            using var s = new Sandbox(publishBookNotifications: true);
+            s.Root("audio");
+            s.Root("ebook");
+            var finalSide = s.Author("audio/Gone", "audio/Gone");
+            var survivor = s.Author("audio/Kept", "audio/Kept", "ebook/Kept");
+            s.Track(finalSide, "audio/Gone/Book.m4b");
+            s.Track(survivor, "audio/Kept/Book.m4b");
+            s.Track(survivor, "ebook/Kept/Book.epub");
+
+            s.Service.DeleteAuthors(new List<int> { finalSide.Id, survivor.Id }, true, mediaType: BookMediaType.Audiobook);
+
+            Assert.That(s.Authors, Does.Not.Contain(finalSide));
+            Assert.That(s.Authors, Does.Contain(survivor));
+            Assert.That(s.AuthorNotifications.Select(n => n.Author.Id), Is.EqualTo(new[] { finalSide.Id }));
+            Assert.That(s.BookNotifications.Select(n => n.Book.Author.Id), Is.EqualTo(new[] { survivor.Id }));
+        }
+
+        [Test]
         public void queued_scans_flush_when_final_author_teardown_fails()
         {
             using var s = new Sandbox(publishBookNotifications: true);
@@ -636,7 +657,7 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.Throws<IOException>(() => s.Service.DeleteAuthors(new List<int> { author.Id }, true, applyToBothFormats: true));
 
             Assert.That(File.Exists(file.Path), Is.False);
-            Assert.That(s.BookNotifications, Has.Count.EqualTo(1));
+            Assert.That(s.BookNotifications, Is.Empty);
             Assert.That(s.AuthorNotifications, Has.Count.EqualTo(1));
             Assert.That(s.Events.Published.OfType<DeleteCompletedEvent>().Count(), Is.EqualTo(1));
             Assert.That(s.PlexUpdates, Is.EqualTo(1));

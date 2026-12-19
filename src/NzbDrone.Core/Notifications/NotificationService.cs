@@ -349,6 +349,12 @@ namespace NzbDrone.Core.Notifications
                 return;
             }
 
+            // A book delete that is part of an author delete is covered by the single OnAuthorDelete notification.
+            if (message.PartOfAuthorDelete)
+            {
+                return;
+            }
+
             var deleteMessage = new BookDeleteMessage(message.Book, message.DeleteFiles || message.FilesAlreadyDeleted);
 
             foreach (var notification in _notificationFactory.OnBookDeleteEnabled())

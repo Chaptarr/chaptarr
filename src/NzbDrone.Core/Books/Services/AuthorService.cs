@@ -354,8 +354,21 @@ namespace NzbDrone.Core.Books
                     if (mediaType.HasValue)
                     {
                         ClearAuthorCache();
-                        bookService.DeleteMany(booksByAuthor.Values.SelectMany(books => books)
-                            .Where(book => book.MediaType == mediaType.Value).ToList(), filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
+                        // Only authors whose last side goes away get an OnAuthorDelete, so only their book deletes are
+                        // folded into it; a surviving author keeps the per-book OnBookDelete as the sole notification.
+                        bool IsFinalSide(Author author)
+                        {
+                            var otherRoot = mediaType == BookMediaType.Audiobook ? author.EbookRootFolderPath : author.AudiobookRootFolderPath;
+                            return !otherRoot.IsNotNullOrWhiteSpace() && !booksByAuthor[author.Id].Any(book => book.MediaType != mediaType.Value);
+                        }
+
+                        var finalSideAuthors = authors.Where(IsFinalSide).ToList();
+                        var finalSideBooks = finalSideAuthors.SelectMany(author => booksByAuthor[author.Id])
+                            .Where(book => book.MediaType == mediaType.Value).ToList();
+                        var survivingBooks = authors.Except(finalSideAuthors).SelectMany(author => booksByAuthor[author.Id])
+                            .Where(book => book.MediaType == mediaType.Value).ToList();
+                        bookService.DeleteManyForAuthorDelete(finalSideBooks, filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
+                        bookService.DeleteMany(survivingBooks, filesAlreadyDeleted: deleteFiles, deletedBookFiles: deletedBookFiles);
                         var removedAuthors = new List<Author>();
                         foreach (var author in authors)
                         {
