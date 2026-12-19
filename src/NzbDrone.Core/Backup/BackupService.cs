@@ -694,7 +694,11 @@ namespace NzbDrone.Core.Backup
             }
             else
             {
-                using var command = new NpgsqlCommand("SET application_name = 'chaptarr_backup_size'", (NpgsqlConnection)connection);
+                // Pooled connections are not reset when returned (No Reset On Close), so the label is
+                // scoped to a transaction and can't leak to whatever borrows this connection next.
+                var sizeConnection = (NpgsqlConnection)connection;
+                using var transaction = sizeConnection.BeginTransaction();
+                using var command = new NpgsqlCommand("SET LOCAL application_name = 'chaptarr_backup_size'", sizeConnection, transaction);
                 command.ExecuteNonQueryAsync(cancellationToken).GetAwaiter().GetResult();
                 // Table-size reads can wait for DDL locks, so preflight must honor the backup's cancellation too.
                 command.CommandText = @"SELECT COALESCE(SUM(pg_table_size(c.oid)), 0)::bigint
@@ -703,6 +707,7 @@ namespace NzbDrone.Core.Backup
                       AND ((n.nspname !~ '^pg_' AND n.nspname <> 'information_schema')
                            OR c.oid = 'pg_catalog.pg_largeobject'::regclass)";
                 estimate = (long)command.ExecuteScalarAsync(cancellationToken).GetAwaiter().GetResult();
+                transaction.Commit();
             }
             EnsureBackupSpace(backupTempFolder, estimate);
             _makeDatabaseBackup.BackupDatabase(database, backupTempFolder, cancellationToken);
