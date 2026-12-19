@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using FluentValidation.Results;
@@ -94,10 +95,17 @@ namespace Chaptarr.Core.Test.Download
                 throw new NotImplementedException();
             }
 
+            public int FailRemovals { get; set; }
+
             public void RemoveItem(DownloadClientItem item, bool deleteData)
             {
                 RemoveCalls++;
                 LastDeleteData = deleteData;
+                if (FailRemovals > 0)
+                {
+                    FailRemovals--;
+                    throw new System.Net.Http.HttpRequestException("client unreachable");
+                }
             }
 
             public DownloadClientInfo GetStatus()
@@ -370,6 +378,109 @@ namespace Chaptarr.Core.Test.Download
 
             Assert.That(downloadClient.PreserveAfterImportChecks, Is.EqualTo(0));
             Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+        }
+
+        private static TrackedDownload FailedSeedingDownload()
+        {
+            var tracked = TrackedDownload();
+            tracked.State = TrackedDownloadState.DownloadFailed;
+            tracked.PendingFailedRemoval = true;
+            tracked.DownloadItem.CanBeRemoved = false;
+            return tracked;
+        }
+
+        [Test]
+        public void should_remove_failed_seeding_download_once_client_allows_it()
+        {
+            var downloadClient = new StubDownloadClient();
+            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = false });
+            var tracked = FailedSeedingDownload();
+
+            subject.Handle(new DownloadFailedEvent { TrackedDownload = tracked });
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+            Assert.That(downloadClient.RemoveCalls, Is.Zero, "still seeding");
+            Assert.That(tracked.PendingFailedRemoval, Is.True);
+
+            tracked.DownloadItem.CanBeRemoved = true;
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+            Assert.That(tracked.DownloadItem.Removed, Is.True);
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void should_keep_removal_pending_until_the_client_removal_succeeds(bool removableAtFailure)
+        {
+            var downloadClient = new StubDownloadClient { FailRemovals = 1 };
+            var subject = BuildSubject(downloadClient, new StubDownloadImportModeResolver { Preserve = false });
+            var tracked = FailedSeedingDownload();
+            tracked.DownloadItem.CanBeRemoved = removableAtFailure;
+            var failed = new DownloadFailedEvent { TrackedDownload = tracked };
+
+            subject.Handle(failed);
+            tracked.DownloadItem.CanBeRemoved = true;
+            if (!removableAtFailure)
+            {
+                subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+            }
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1));
+            Assert.That(tracked.DownloadItem.Removed, Is.False);
+            Assert.That(tracked.PendingFailedRemoval, Is.True, "a client error must not drop the pending removal");
+
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(2));
+            Assert.That(tracked.DownloadItem.Removed, Is.True);
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, true)]
+        public void should_follow_current_settings_on_every_removal_attempt(bool removeFailed, bool preserve)
+        {
+            var downloadClient = new StubDownloadClient();
+            var definition = (DownloadClientDefinition)downloadClient.Definition;
+            definition.RemoveFailedDownloads = removeFailed;
+            var resolver = new StubDownloadImportModeResolver { Preserve = preserve };
+            var subject = BuildSubject(downloadClient, resolver);
+            var tracked = FailedSeedingDownload();
+            tracked.DownloadItem.CanBeRemoved = true;
+
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.Zero);
+            Assert.That(tracked.PendingFailedRemoval, Is.True, "same state as the persisted marker after a restart");
+
+            definition.RemoveFailedDownloads = true;
+            resolver.Preserve = false;
+            subject.Handle(new DownloadFailedRemovalRetryEvent(tracked));
+
+            Assert.That(downloadClient.RemoveCalls, Is.EqualTo(1), "re-enabling removal applies without a restart");
+            Assert.That(tracked.PendingFailedRemoval, Is.False);
+        }
+
+        [Test]
+        public void processing_retries_only_pending_failed_removals_the_client_allows()
+        {
+            var ready = FailedSeedingDownload();
+            ready.DownloadItem.CanBeRemoved = true;
+            var seeding = FailedSeedingDownload();
+            var notPending = FailedSeedingDownload();
+            notPending.PendingFailedRemoval = false;
+            notPending.DownloadItem.CanBeRemoved = true;
+            var published = new List<object>();
+            var processor = new DownloadProcessingService(Proxy<IConfigService>((method, args) => false), null, null,
+                Proxy<ITrackedDownloadService>((method, args) => new List<TrackedDownload> { ready, seeding, notPending }),
+                Proxy<IEventAggregator>((method, args) => { published.Add(args[0]); return null; }),
+                LogManager.GetLogger("DownloadEventHubPreservationFixture"));
+
+            processor.Execute(new ProcessMonitoredDownloadsCommand());
+
+            var retries = published.OfType<DownloadFailedRemovalRetryEvent>().Select(e => e.TrackedDownload).ToList();
+            Assert.That(retries, Is.EqualTo(new[] { ready }));
         }
     }
 }
