@@ -12,6 +12,8 @@
 }
 
 .qualityLabel {
+  composes: label from '~Components/Label.css';
+
   margin: 0;
   border-width: 0;
 }
