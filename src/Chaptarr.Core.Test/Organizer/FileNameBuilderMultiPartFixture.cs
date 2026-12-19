@@ -118,6 +118,78 @@ namespace Chaptarr.Core.Test.Organizer
             Assert.That(result, Is.EqualTo(Path.Combine(edition.Title, $"{edition.Title} 02")));
         }
 
+        [TestCase("{Book Title}{ - (PartNumber:smart)}", 3, 15, "The Valley of Horses - (03)")]
+        [TestCase("{Book Title}{ - ({PartNumber:smart})}", 3, 15, "The Valley of Horses - (03)")]
+        [TestCase("{Book Title}{ - ({PartNumber:00})}", 3, 15, "The Valley of Horses - (03)")]
+        [TestCase("{Book Title}{ ({PartNumber} of {PartCount})}", 3, 15, "The Valley of Horses (3 of 15)")]
+        [TestCase("{Book Title} {PartNumber:00}", 3, 15, "The Valley of Horses 03")]
+        [TestCase("{Book Title}{ - ({PartNumber:smart})}", 1, 1, "The Valley of Horses")]
+        public void should_render_part_number_nested_in_its_own_braces_inside_a_wrapper(string format, int part, int partCount, string expected)
+        {
+            var builder = new FileNameBuilder(
+                new StubNamingConfigService(),
+                new StubQualityDefinitionService(),
+                new CacheManager(),
+                new StubCustomFormatCalculationService(),
+                LogManager.GetCurrentClassLogger());
+
+            var author = new Author { Name = "Jean M. Auel" };
+            var book = new Book { Author = author };
+            var edition = new Edition { Title = "The Valley of Horses", Book = book };
+
+            var namingConfig = NamingConfig.Default;
+            namingConfig.RenameBooks = true;
+            namingConfig.StandardBookFormat = format;
+
+            var bookFile = new BookFile
+            {
+                Path = "/downloads/the_valley_of_horses_03.mp3",
+                Quality = new QualityModel(Quality.MP3),
+                Part = part,
+                PartCount = partCount
+            };
+
+            var result = builder.BuildBookFileName(author, edition, bookFile, namingConfig, customFormats: new List<CustomFormat>());
+
+            Assert.That(result, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void should_give_each_part_a_distinct_name_with_the_issue_347_pattern()
+        {
+            var builder = new FileNameBuilder(
+                new StubNamingConfigService(),
+                new StubQualityDefinitionService(),
+                new CacheManager(),
+                new StubCustomFormatCalculationService(),
+                LogManager.GetCurrentClassLogger());
+
+            var author = new Author { Name = "Jean M. Auel" };
+            var book = new Book { Author = author };
+            var edition = new Edition { Title = "The Valley of Horses", Book = book };
+
+            var namingConfig = NamingConfig.Default;
+            namingConfig.RenameBooks = true;
+            namingConfig.StandardBookFormat = "{Book Title}/{Author Name} - {Book Title}{ - Narrator}{ - ({PartNumber:smart})}";
+
+            var names = new HashSet<string>();
+            for (var part = 1; part <= 15; part++)
+            {
+                var bookFile = new BookFile
+                {
+                    Path = $"/downloads/{part:00}.mp3",
+                    Quality = new QualityModel(Quality.MP3),
+                    Part = part,
+                    PartCount = 15
+                };
+
+                names.Add(builder.BuildBookFileName(author, edition, bookFile, namingConfig, customFormats: new List<CustomFormat>()));
+            }
+
+            Assert.That(names, Has.Count.EqualTo(15));
+            Assert.That(names, Has.Member(Path.Combine("The Valley of Horses", "Jean M. Auel - The Valley of Horses - (07)")));
+        }
+
         [Test]
         public void should_not_pad_smart_part_numbers_for_single_digit_part_counts()
         {
