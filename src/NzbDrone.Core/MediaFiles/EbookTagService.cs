@@ -82,10 +82,19 @@ namespace NzbDrone.Core.MediaFiles
 
                 return tags;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (IsTagReadFailure(ex))
             {
                 throw new TagExtractionException(file.FullName, ex);
             }
+        }
+
+        /// <summary>
+        /// True when a tag reader failure means the file could not be read. Cancellation and
+        /// out-of-memory are not problems with the file, so they propagate unchanged.
+        /// </summary>
+        internal static bool IsTagReadFailure(Exception ex)
+        {
+            return ex is not OperationCanceledException and not OutOfMemoryException;
         }
 
         private void ReadPdf(string file, Dictionary<string, List<string>> tags)
