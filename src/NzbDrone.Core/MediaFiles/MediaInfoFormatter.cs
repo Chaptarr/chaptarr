@@ -14,6 +14,11 @@ namespace NzbDrone.Core.MediaFiles
 
         public static string FormatAudioBitrate(MediaInfoModel mediaInfo)
         {
+            if (mediaInfo.AudioBitrate == 0)
+            {
+                return string.Empty;
+            }
+
             return mediaInfo.AudioBitrate + " kbps";
         }
 
@@ -29,6 +34,11 @@ namespace NzbDrone.Core.MediaFiles
 
         public static string FormatAudioSampleRate(MediaInfoModel mediaInfo)
         {
+            if (mediaInfo.AudioSampleRate == 0)
+            {
+                return string.Empty;
+            }
+
             return $"{(double)mediaInfo.AudioSampleRate / 1000:0.#}kHz";
         }
 
