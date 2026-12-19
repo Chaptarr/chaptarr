@@ -240,6 +240,16 @@ namespace NzbDrone.Core.Books
                 yield return nameof(SortTitle);
             }
 
+            // CleanTitle is NOT NULL, but books built outside the metadata proxies (the import
+            // endpoint's "Pending Import" stub, API-created rows) can arrive without one.
+            // Derive it from Title the same way the proxies do instead of failing the write.
+            if ((fields == null || fields.Contains(nameof(CleanTitle)) || fields.Contains(nameof(Title))) &&
+                CleanTitle == null)
+            {
+                CleanTitle = StringSuperNormalizer.ComputeBookComparisonKey(Title);
+                yield return nameof(CleanTitle);
+            }
+
             if (fields == null || fields.Contains(nameof(SeriesName)) || fields.Contains(nameof(SearchSeriesName)))
             {
                 SearchSeriesName = StringSuperNormalizer.NormalizeForFts(SeriesName);
