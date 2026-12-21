@@ -83,14 +83,13 @@ class AddNewAuthorModalContent extends Component {
       (needsAudiobook && (!audiobookRoot || !audiobookProfile || audiobookProfile === 0 || audiobookProfile === 'none')) ||
       (needsEbook && (!ebookRoot || !ebookProfile || ebookProfile === 0 || ebookProfile === 'none'));
     const formatName = { audiobook: 'Audiobooks', ebook: 'Ebooks', both: 'AudiobooksAndEbooks' }[selectedMediaType];
+    const action = existingAuthor ?
+      translate('AddAsFormat', { format: translate(formatName) }) : translate('AddNewAuthor');
+    const dialogTitle = translate('AddItemDialogTitle', { action, name: authorName });
 
     return (
-      <ModalContent onModalClose={onModalClose}>
-        <ModalHeader>
-          {existingAuthor ? translate('AddAsFormat', {
-            format: translate(formatName)
-          }) : translate('AddNewAuthor')}
-        </ModalHeader>
+      <ModalContent onModalClose={onModalClose} dialogTitle={dialogTitle}>
+        <ModalHeader>{dialogTitle}</ModalHeader>
 
         <ModalBody>
           <div className={styles.container}>
@@ -158,6 +157,7 @@ class AddNewAuthorModalContent extends Component {
               containerClassName={styles.searchForMissingBooksContainer}
               className={styles.searchForMissingBooksInput}
               name="searchForMissingBooks"
+              aria-label={translate('StartSearchForMissingBooks')}
               value={this.state.searchForMissingBooks}
               onChange={this.onSearchForMissingBooksChange}
             />

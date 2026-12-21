@@ -128,6 +128,7 @@ class TextInput extends Component {
       readOnly,
       autoFocus,
       placeholder,
+      'aria-label': ariaLabel,
       name,
       value,
       hasError,
@@ -147,6 +148,7 @@ class TextInput extends Component {
         readOnly={readOnly}
         autoFocus={autoFocus}
         placeholder={placeholder}
+        aria-label={ariaLabel}
         className={classNames(
           className,
           readOnly && styles.readOnly,
@@ -179,6 +181,7 @@ TextInput.propTypes = {
   readOnly: PropTypes.bool,
   autoFocus: PropTypes.bool,
   placeholder: PropTypes.string,
+  'aria-label': PropTypes.string,
   name: PropTypes.string.isRequired,
   value: PropTypes.oneOfType([PropTypes.string, PropTypes.number, PropTypes.array]).isRequired,
   hasError: PropTypes.bool,

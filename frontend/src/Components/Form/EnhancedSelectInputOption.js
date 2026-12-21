@@ -35,6 +35,8 @@ class EnhancedSelectInputOption extends Component {
       className,
       id,
       depth,
+      listboxOptionId,
+      isActiveOption,
       isSelected,
       isDisabled,
       isHidden,
@@ -47,12 +49,17 @@ class EnhancedSelectInputOption extends Component {
       <Link
         className={classNames(
           className,
-          isSelected && !isMultiSelect && styles.isSelected,
+          (isActiveOption ?? isSelected) && !isMultiSelect && styles.isSelected,
           isDisabled && !isMultiSelect && styles.isDisabled,
           isHidden && styles.isHidden,
           isMobile && styles.isMobile
         )}
         component="div"
+        id={listboxOptionId}
+        role={listboxOptionId ? 'option' : undefined}
+        aria-selected={listboxOptionId ? isSelected : undefined}
+        aria-disabled={listboxOptionId && isDisabled ? true : undefined}
+        onMouseDown={listboxOptionId ? (event) => event.preventDefault() : undefined}
         isDisabled={isDisabled}
         onPress={this.onPress}
       >
@@ -92,6 +99,8 @@ class EnhancedSelectInputOption extends Component {
 EnhancedSelectInputOption.propTypes = {
   className: PropTypes.string.isRequired,
   id: PropTypes.oneOfType([PropTypes.string, PropTypes.number]).isRequired,
+  listboxOptionId: PropTypes.string,
+  isActiveOption: PropTypes.bool,
   depth: PropTypes.number.isRequired,
   isSelected: PropTypes.bool.isRequired,
   isDisabled: PropTypes.bool.isRequired,

@@ -1,5 +1,6 @@
 import PropTypes from 'prop-types';
 import React from 'react';
+import translate from 'Utilities/String/translate';
 import SegmentedToggle from './SegmentedToggle';
 import styles from './MediaTypeToggle.css';
 
@@ -10,6 +11,7 @@ function MediaTypeToggle(props) {
     hasAudiobookRootFolder = true,
     hasEbookRootFolder = true,
     includeBoth = false,
+    bothAccessibleLabel,
     className,
     children
   } = props;
@@ -26,19 +28,20 @@ function MediaTypeToggle(props) {
     {
       key: 'audiobook',
       label: 'Audiobooks',
-      icon: <span className={styles.icon}>🎧</span>,
+      icon: <span className={styles.icon} aria-hidden={true}>🎧</span>,
       isDisabled: audiobookDisabled
     },
     includeBoth ? {
       key: 'both',
       label: 'Both',
+      ariaLabel: bothAccessibleLabel,
       icon: null,
       isDisabled: bothDisabled
     } : null,
     {
       key: 'ebook',
       label: 'eBooks',
-      icon: <span className={styles.icon}>📖</span>,
+      icon: <span className={styles.icon} aria-hidden={true}>📖</span>,
       isDisabled: ebookDisabled
     }
   ].filter(Boolean);
@@ -46,6 +49,7 @@ function MediaTypeToggle(props) {
   return (
     <div className={`${styles.toggleContainer} ${className || ''}`}>
       <SegmentedToggle
+        ariaLabel={translate('AddItemMediaFormat')}
         value={effectiveMediaType}
         options={options}
         onChange={onMediaTypeChange}
@@ -61,6 +65,7 @@ MediaTypeToggle.propTypes = {
   hasAudiobookRootFolder: PropTypes.bool,
   hasEbookRootFolder: PropTypes.bool,
   includeBoth: PropTypes.bool,
+  bothAccessibleLabel: PropTypes.string,
   className: PropTypes.string,
   children: PropTypes.node
 };

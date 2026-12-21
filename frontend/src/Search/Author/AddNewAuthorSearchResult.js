@@ -9,6 +9,7 @@ import Link from 'Components/Link/Link';
 import { icons, kinds, sizes } from 'Helpers/Props';
 import dimensions from 'Styles/Variables/dimensions';
 import fonts from 'Styles/Variables/fonts';
+import getUniqueElementId from 'Utilities/getUniqueElementId';
 import stripHtml from 'Utilities/String/stripHtml';
 import translate from 'Utilities/String/translate';
 import AddNewAuthorModal from './AddNewAuthorModal';
@@ -38,6 +39,7 @@ class AddNewAuthorSearchResult extends Component {
 
   constructor(props, context) {
     super(props, context);
+    this.resultActionId = getUniqueElementId();
 
     this.state = {
       isNewAddAuthorModalOpen: false
@@ -71,7 +73,6 @@ class AddNewAuthorSearchResult extends Component {
   render() {
     const {
       foreignAuthorId,
-      titleSlug,
       authorId,
       authorName,
       year,
@@ -103,14 +104,13 @@ class AddNewAuthorSearchResult extends Component {
     // Search results often include multiple provider IDs; ForeignAuthorId may not reflect the
     // selected provider (it prefers Hardcover when available).
     const providerContext = (searchProvider || '').toLowerCase() || foreignProvider;
-    const preferredLinkNames = providerContext === 'gr' || providerContext === 'goodreads' ?
-      ['goodreads', 'hardcover', 'amazon', 'audible'] :
-      (providerContext === 'hc' || providerContext === 'hardcover' ?
-        ['hardcover', 'goodreads', 'amazon', 'audible'] :
-        (providerContext === 'az' || providerContext === 'audible' ?
-          // "az:" authors typically represent Audible/Amazon authors; the best external profile is Amazon.
-          ['amazon', 'audible', 'goodreads', 'hardcover'] :
-          ['goodreads', 'hardcover', 'amazon', 'audible']));
+    let preferredLinkNames = ['goodreads', 'hardcover', 'amazon', 'audible'];
+    if (providerContext === 'hc' || providerContext === 'hardcover') {
+      preferredLinkNames = ['hardcover', 'goodreads', 'amazon', 'audible'];
+    } else if (providerContext === 'az' || providerContext === 'audible') {
+      // "az:" authors typically represent Audible/Amazon authors.
+      preferredLinkNames = ['amazon', 'audible', 'goodreads', 'hardcover'];
+    }
     const preferredLink = preferredLinkNames
       .map((name) => links?.find((l) => (l?.name || '').toLowerCase() === name))
       .find(Boolean) || links?.[0];
@@ -119,6 +119,8 @@ class AddNewAuthorSearchResult extends Component {
       <div className={styles.searchResult}>
         <Link
           className={styles.underlay}
+          id={this.resultActionId}
+          aria-label={translate(isExistingAuthor ? 'ViewSearchAuthor' : 'AddSearchAuthor', { name: authorName })}
           {...linkProps}
         />
 
@@ -171,6 +173,7 @@ class AddNewAuthorSearchResult extends Component {
                   preferredLink ?
                     <Link
                       className={styles.mbLink}
+                      aria-label={translate('SearchResultProviderLink', { name: authorName, provider: preferredLink.name })}
                       to={preferredLink.url}
                       onPress={this.onMBLinkPress}
                     >
@@ -241,6 +244,7 @@ class AddNewAuthorSearchResult extends Component {
           overview={overview}
           folder={folder}
           images={images}
+          focusReturnId={this.resultActionId}
           onModalClose={this.onAddAuthorModalClose}
         />
       </div>
