@@ -382,6 +382,7 @@ namespace Chaptarr.Core.Test.Api
             public List<MonitoringConfig> Adds { get; } = new();
             public IRootFolderService Roots { get; }
             public IAuthorService AuthorService { get; }
+            public Exception MoveQueueError;
             public Action BeforePhotoDownloaded;
             public Func<Author, EnsureImageResult> PhotoResult;
             public List<object> Events { get; } = new();
@@ -436,6 +437,7 @@ namespace Chaptarr.Core.Test.Api
                 {
                     if (method.Name == nameof(IManageCommandQueue.PushMany))
                     {
+                        if (MoveQueueError != null) throw MoveQueueError;
                         var batch = ((IEnumerable<Command>)args[0]).ToList();
                         Commands.AddRange(batch);
                         return batch.Select(item => new CommandModel { Body = item }).ToList();

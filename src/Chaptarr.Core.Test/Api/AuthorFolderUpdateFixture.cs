@@ -52,8 +52,15 @@ namespace Chaptarr.Core.Test.Api
             CheckEditorRootSelection(postgres, media, true, false, scatteredOtherFormat: true);
         }
 
+        [Test]
+        public void editor_restores_the_folders_when_the_move_cannot_be_queued(
+            [Values(false, true)] bool postgres, [Values("audiobook", "ebook")] string media)
+        {
+            CheckEditorRootSelection(postgres, media, true, false, queueFails: true);
+        }
+
         private static void CheckEditorRootSelection(bool postgres, string media, bool moveFiles, bool sameRoot,
-            bool outsideOldRoot = false, bool omitRoot = false, bool scatteredOtherFormat = false)
+            bool outsideOldRoot = false, bool omitRoot = false, bool scatteredOtherFormat = false, bool queueFails = false)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -84,6 +91,7 @@ namespace Chaptarr.Core.Test.Api
                 var commands = Proxy<IManageCommandQueue>((m, a) =>
                 {
                     Assert.That(m.Name, Is.EqualTo(nameof(IManageCommandQueue.PushMany)), "Moves are queued as one batch");
+                    if (queueFails) throw new InvalidOperationException("queue failed");
                     moves.AddRange((List<NzbDrone.Core.Books.Commands.MoveAuthorCommand>)a[0]);
                     return null;
                 });
@@ -110,13 +118,25 @@ namespace Chaptarr.Core.Test.Api
                 var selectedRoot = sameRoot || omitRoot ? (media == "audiobook" ? audioRoot : ebookRoot) : newRoot;
                 var originalFolder = media == "audiobook" ? author.AudiobookPath : author.EbookPath;
                 var otherFolder = media == "audiobook" ? author.EbookPath : author.AudiobookPath;
-                controller.SaveAll(new AuthorEditorResource
+                var resource = new AuthorEditorResource
                 {
                     AuthorIds = new List<int> { author.Id },
                     AudiobookRootFolderPath = !omitRoot && media == "audiobook" ? selectedRoot : null,
                     EbookRootFolderPath = !omitRoot && media == "ebook" ? selectedRoot : null,
                     MoveFiles = moveFiles
-                });
+                };
+                if (queueFails)
+                {
+                    Assert.That(() => controller.SaveAll(resource), Throws.InvalidOperationException.With.Message.EqualTo("queue failed"));
+                    var restored = repository.Get(author.Id);
+                    Assert.That(restored.AudiobookPath, Is.EqualTo(author.AudiobookPath));
+                    Assert.That(restored.EbookPath, Is.EqualTo(author.EbookPath));
+                    Assert.That(restored.AudiobookRootFolderPath, Is.EqualTo(audioRoot));
+                    Assert.That(restored.EbookRootFolderPath, Is.EqualTo(ebookRoot));
+                    Assert.That(restored.Path, Is.EqualTo(author.Path));
+                    return;
+                }
+                controller.SaveAll(resource);
                 var stored = repository.Get(author.Id);
                 Assert.That(media == "audiobook" ? stored.AudiobookRootFolderPath : stored.EbookRootFolderPath, Is.EqualTo(selectedRoot));
                 Assert.That(media == "audiobook" ? stored.AudiobookPath : stored.EbookPath,
