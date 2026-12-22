@@ -48,7 +48,7 @@ class OrganizePreviewModalContentConnector extends Component {
     super(props, context);
 
     this.state = {
-      moveToCanonicalAuthorFolder: false
+      moveToCanonicalAuthorFolder: !props.bookI
     };
   }
 
@@ -66,7 +66,7 @@ class OrganizePreviewModalContentConnector extends Component {
       authorId,
       bookId,
       mediaType,
-      moveToCanonicalAuthorFolder: false
+      moveToCanonicalAuthorFolder: this.state.moveToCanonicalAuthorFolder
     });
 
     this.props.fetchNamingSettings();
