@@ -48,7 +48,7 @@ class OrganizePreviewModalContentConnector extends Component {
     super(props, context);
 
     this.state = {
-      moveToCanonicalAuthorFolder: false
+      moveToCanonicalAuthorFolder: !props.bookId
     };
   }
 
@@ -56,20 +56,39 @@ class OrganizePreviewModalContentConnector extends Component {
   // Lifecycle
 
   componentDidMount() {
+    this.fetchPreview(this.state.moveToCanonicalAuthorFolder);
+    this.props.fetchNamingSettings();
+  }
+
+  componentWillUnmount() {
+    this.abortPreview();
+  }
+
+  //
+  // Control
+
+  fetchPreview(moveToCanonicalAuthorFolder) {
     const {
       authorId,
       bookId,
       mediaType
     } = this.props;
 
-    this.props.fetchOrganizePreview({
+    // Cancel any older request so its response cannot replace a newer preview
+    this.abortPreview();
+
+    this.abortPreviewRequest = this.props.fetchOrganizePreview({
       authorId,
       bookId,
       mediaType,
-      moveToCanonicalAuthorFolder: false
+      moveToCanonicalAuthorFolder
     });
+  }
 
-    this.props.fetchNamingSettings();
+  abortPreview() {
+    if (this.abortPreviewRequest) {
+      this.abortPreviewRequest();
+    }
   }
 
   //
@@ -88,12 +107,7 @@ class OrganizePreviewModalContentConnector extends Component {
 
   onMoveToCanonicalAuthorFolderChange = ({ value }) => {
     this.setState({ moveToCanonicalAuthorFolder: value });
-    this.props.fetchOrganizePreview({
-      authorId: this.props.authorId,
-      bookId: this.props.bookId,
-      mediaType: this.props.mediaType,
-      moveToCanonicalAuthorFolder: value
-    });
+    this.fetchPreview(value);
   };
 
   //
