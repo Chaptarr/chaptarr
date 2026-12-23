@@ -188,6 +188,9 @@ namespace NzbDrone.Core.Download.TrackedDownloads
                 {
                     var state = GetStateFromHistory(downloadHistory.EventType);
                     trackedDownload.State = state;
+                    trackedDownload.PendingFailedRemoval = state == TrackedDownloadState.DownloadFailed &&
+                        downloadHistory.Data.TryGetValue(DownloadHistory.PendingFailedRemovalKey, out var pending) &&
+                        bool.TryParse(pending, out var isPending) && isPending;
 
                     if (downloadHistory.EventType == DownloadHistoryEventType.DownloadImportIncomplete)
                     {

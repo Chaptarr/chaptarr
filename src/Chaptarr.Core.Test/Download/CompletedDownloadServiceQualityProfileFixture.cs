@@ -181,7 +181,7 @@ namespace Chaptarr.Core.Test.Download
                     new PassthroughDownloadImportModeResolver(),
                     new TrackedDownloadAlreadyImported(LogManager.GetCurrentClassLogger()),
                     LogManager.GetCurrentClassLogger(),
-                    NoopDownloadClientFileSnapshotService.Instance);
+                    NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
             }
         }
 

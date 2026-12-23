@@ -252,6 +252,34 @@ class MediaManagement extends Component {
                             />
                           </FormGroup> : null
                       }
+
+                      <FormGroup size={sizes.MEDIUM}>
+                        <FormLabel>
+                          {translate('VerifyContentLanguageOnImport')}
+                        </FormLabel>
+
+                        <FormInputGroup
+                          type={inputTypes.CHECK}
+                          name="verifyContentLanguageOnImport"
+                          helpText={translate('VerifyContentLanguageOnImportHelpText')}
+                          onChange={onInputChange}
+                          {...settings.verifyContentLanguageOnImport}
+                        />
+                      </FormGroup>
+
+                      <FormGroup size={sizes.MEDIUM}>
+                        <FormLabel>
+                          {translate('FailDownloadOnContentMismatch')}
+                        </FormLabel>
+
+                        <FormInputGroup
+                          type={inputTypes.CHECK}
+                          name="failDownloadOnContentMismatch"
+                          helpText={translate('FailDownloadOnContentMismatchHelpText')}
+                          onChange={onInputChange}
+                          {...settings.failDownloadOnContentMismatch}
+                        />
+                      </FormGroup>
                     </FieldSet>
                 }
 

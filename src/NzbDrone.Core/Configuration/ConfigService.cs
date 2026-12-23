@@ -260,6 +260,20 @@ namespace NzbDrone.Core.Configuration
             set { SetValue("ImportExtraFiles", value); }
         }
 
+        public bool VerifyContentLanguageOnImport
+        {
+            get { return GetValueBoolean("VerifyContentLanguageOnImport", false); }
+
+            set { SetValue("VerifyContentLanguageOnImport", value); }
+        }
+
+        public bool FailDownloadOnContentMismatch
+        {
+            get { return GetValueBoolean("FailDownloadOnContentMismatch", false); }
+
+            set { SetValue("FailDownloadOnContentMismatch", value); }
+        }
+
         public string ExtraFileExtensions
         {
             get { return GetValue("ExtraFileExtensions", "jpg,png,cue,m3u,opf"); }
