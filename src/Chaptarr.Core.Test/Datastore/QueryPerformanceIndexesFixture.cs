@@ -252,6 +252,22 @@ namespace Chaptarr.Core.Test.Datastore
             Assert.That(plan, Has.Some.Contains("COVERING INDEX IX_Editions_Monitored_BookId"), string.Join(" | ", plan));
         }
 
+        [Test]
+        public void should_find_the_narrator_variants_of_a_series_without_reading_every_link()
+        {
+            var captured = new CapturedStatements();
+            var repository = new SeriesBookLinkRepository(new MainDatabase(CreateDatabase(captured)), new StubEventAggregator());
+
+            repository.GetClaimedBookIdsForSeriesIdentity(BookMediaType.Audiobook, "gr:1");
+            var plan = PlanFor(captured.Sql.Single(sql => sql.Contains("FROM \"SeriesBookLink\"")), ("@MediaType", 0), ("@GoodreadsSeriesId", "gr:1"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(plan, Has.Some.Contains("IX_Series_GoodreadsSeriesId"), string.Join(" | ", plan));
+                Assert.That(plan, Has.None.StartsWith("SCAN"), string.Join(" | ", plan));
+            });
+        }
+
         private SqliteConnection Open()
         {
             var connection = new SqliteConnection(_connectionString);
