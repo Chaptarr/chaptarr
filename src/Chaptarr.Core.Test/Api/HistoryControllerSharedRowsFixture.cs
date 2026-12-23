@@ -4,6 +4,7 @@ using System.Data;
 using System.Linq;
 using Chaptarr.Api.V1.History;
 using Chaptarr.Core.Test.Common;
+using Chaptarr.Http;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using NLog;
@@ -27,7 +28,7 @@ namespace Chaptarr.Core.Test.Api
     {
         [Test]
         public void rows_of_one_book_read_its_files_and_editions_once(
-            [Values(false, true)] bool postgres, [Values("since", "author", "book")] string route)
+            [Values(false, true)] bool postgres, [Values("paged", "since", "author", "book")] string route)
         {
             DualDatabaseFixture.Run(postgres, database =>
             {
@@ -91,6 +92,7 @@ namespace Chaptarr.Core.Test.Api
                 var controller = new HistoryController(new SeriesBookLinkService(new SeriesBookLinkRepository(database, events)),
                     Proxy<IHistoryService>((method, args) => method.Name switch
                     {
+                        nameof(IHistoryService.Paged) => historyRows.GetPaged((PagingSpec<EntityHistory>)args[0]),
                         nameof(IHistoryService.Since) => historyRows.Since((DateTime)args[0], null),
                         nameof(IHistoryService.GetByAuthor) => historyRows.GetByAuthor((int)args[0], null),
                         nameof(IHistoryService.GetByBook) => historyRows.GetByBook((int)args[0], null),
@@ -103,9 +105,12 @@ namespace Chaptarr.Core.Test.Api
                 };
 
                 sql.Clear();
-                var result = route == "since"
-                    ? controller.GetHistorySince(DateTime.UtcNow.AddDays(-1), includeAuthor: true, includeBook: true)
-                    : controller.GetAuthorHistory(author.Id, route == "book" ? books[0].Id : null, includeAuthor: true, includeBook: true);
+                var result = route switch
+                {
+                    "paged" => controller.GetHistory(new PagingRequestResource { Page = 1, PageSize = 20 }, true, true, null, null, null).Records,
+                    "since" => controller.GetHistorySince(DateTime.UtcNow.AddDays(-1), includeAuthor: true, includeBook: true),
+                    _ => controller.GetAuthorHistory(author.Id, route == "book" ? books[0].Id : null, includeAuthor: true, includeBook: true)
+                };
 
                 var returnedBooks = route == "book" ? 1 : 2;
                 Assert.Multiple(() =>
