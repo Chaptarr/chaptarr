@@ -171,6 +171,38 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             };
         }
 
+        [TestCase("Ascendance of a Bookworm: Part 5 Volume 12", true)]
+        [TestCase("Ascendance of a Bookworm (Light Novel), Part 5 Volume 12", true)]
+        [TestCase("Ascendance of a Bookworm: Part 4 Volume 12", false)]
+        [TestCase("Ascendance of a Bookworm: Part 5 Volume 1", false)]
+        [TestCase("Ascendance of a Bookworm (Manga): Part 5 Volume 12", false)]
+        [TestCase("Another Bookworm: Part 5 Volume 12", false)]
+        [TestCase("Ascendance of a Bookworm Vol. 5", false)]
+        [TestCase("Ascendance of a Bookworm: Part 1 Volume 1", false)]
+        public void ebook_arc_subtitle_requires_matching_series_part_and_volume(string title, bool expected)
+        {
+            const string observed = "Ascendance of a Bookworm: Part 5 Avatar of a Goddess Volume 12";
+            var candidate = Candidate(1, 1, title, 0);
+            candidate.ReadingFormatId = 1;
+            candidate.BookTitle = "女神の化身Ⅻ";
+            var book = Book(1, candidate.BookTitle);
+            book.MediaType = BookMediaType.Ebook;
+            book.Editions.First().Title = title;
+            var svc = CreateService(new[] { candidate }, new[] { book });
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = "/books/v12.epub",
+                AllTags = new Dictionary<string, List<string>>
+                {
+                    { "title", new List<string> { observed } },
+                    { "author", new List<string> { candidate.AuthorName } }
+                }
+            };
+
+            var match = svc.HolyGrailMatchFile(file, BookMediaType.Ebook, restrictToAuthorId: 41);
+            Assert.That(match != null, Is.EqualTo(expected));
+        }
+
         [Test]
         public void should_match_roman_numeral_alias_to_english_edition_and_preserve_proof_span()
         {

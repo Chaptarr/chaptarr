@@ -12653,6 +12653,50 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             return tags;
         }
 
+        private static readonly Regex MultipartEdition = new Regex(
+            @"^(?<series>.+?)(?: \(Light Novel\))?[:,]? Part (?<part>[0-9]+),? Volume (?<volume>[0-9]+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+        private static readonly Regex MultipartTag = new Regex(
+            @"^(?<series>.+?)[:,]? Part (?<part>[0-9]+) [\p{L}][\p{L}\p{M} '’\-]* Volume (?<volume>[0-9]+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+        private static EditionTitleEvidence GetMultipartEbookEvidence(string title, IDictionary<string, List<string>> tags)
+        {
+            if (string.IsNullOrEmpty(title) || tags == null || !title.Contains(" Part ", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var edition = MultipartEdition.Match(title);
+            if (!edition.Success)
+            {
+                return null;
+            }
+
+            foreach (var field in tags.Where(pair => string.Equals(pair.Key, "title", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var value in field.Value ?? new List<string>())
+                {
+                    if (string.IsNullOrWhiteSpace(value) || value.Length > ContainmentValidator.MaxTitleEvidenceValueLength)
+                    {
+                        continue;
+                    }
+
+                    var tag = MultipartTag.Match(value);
+                    if (tag.Success &&
+                        string.Equals(tag.Groups["series"].Value, edition.Groups["series"].Value, StringComparison.OrdinalIgnoreCase) &&
+                        tag.Groups["part"].Value == edition.Groups["part"].Value &&
+                        tag.Groups["volume"].Value == edition.Groups["volume"].Value)
+                    {
+                        return new EditionTitleEvidence(field.Key, value, value);
+                    }
+                }
+            }
+
+            return null;
+        }
+
         private IReadOnlyList<EditionTitleEvidence> GetCandidateEditionTitleEvidence(
             string title,
             string editionLanguage,
@@ -12666,6 +12710,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             if (ordinaryEvidence?.Count > 0)
             {
                 return ordinaryEvidence;
+            }
+
+            if (candidateBook?.MediaType == BookMediaType.Ebook && GetMultipartEbookEvidence(title, tags) is { } multipart)
+            {
+                return new[] { multipart };
             }
 
             if (candidateBook != null)
