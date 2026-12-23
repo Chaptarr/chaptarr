@@ -92,6 +92,7 @@ namespace Chaptarr.Api.V1.History
             return pagingSpec.ApplyToPage(spec =>
             {
                 var page = _historyService.Paged(spec, parsedMediaType);
+                ShareBooksAndAuthors(page.Records);
                 if (includeBook)
                     BookSeries.LoadLinks(page.Records.Select(item => item.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
                 return page;
@@ -102,6 +103,7 @@ namespace Chaptarr.Api.V1.History
         public List<HistoryResource> GetHistorySince(DateTime date, EntityHistoryEventType? eventType = null, bool includeAuthor = false, bool includeBook = false, [FromQuery] string mediaType = null)
         {
             var history = FilterByMediaType(_historyService.Since(date, eventType), mediaType).ToList();
+            ShareBooksAndAuthors(history);
             if (includeBook)
                 BookSeries.LoadLinks(history.Select(item => item.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
             return history.Select(h => MapToResource(h, includeAuthor, includeBook)).ToList();
@@ -115,6 +117,7 @@ namespace Chaptarr.Api.V1.History
             var history = FilterByMediaType(bookId.HasValue
                 ? _historyService.GetByBook(bookId.Value, eventType)
                 : _historyService.GetByAuthor(authorId, eventType), mediaType).ToList();
+            ShareBooksAndAuthors(history);
             if (includeBook)
                 BookSeries.LoadLinks(history.Select(item => item.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
             return history.Select(h =>
@@ -123,6 +126,28 @@ namespace Chaptarr.Api.V1.History
 
                 return MapToResource(h, includeAuthor, includeBook);
             }).ToList();
+        }
+
+        // Every joined row carries its own Book and Author, and lazy relations load once per object.
+        // Point rows for the same book or author at one object, so that its files, editions and
+        // profiles are read once instead of once per history row.
+        private static void ShareBooksAndAuthors(IEnumerable<EntityHistory> history)
+        {
+            var books = new Dictionary<int, Book>();
+            var authors = new Dictionary<int, NzbDrone.Core.Books.Author>();
+
+            foreach (var item in history)
+            {
+                if (item.Book != null && !books.TryAdd(item.Book.Id, item.Book))
+                {
+                    item.Book = books[item.Book.Id];
+                }
+
+                if (item.Author != null && !authors.TryAdd(item.Author.Id, item.Author))
+                {
+                    item.Author = authors[item.Author.Id];
+                }
+            }
         }
 
         private static IEnumerable<EntityHistory> FilterByMediaType(IEnumerable<EntityHistory> history, string mediaType)
