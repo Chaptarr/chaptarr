@@ -78,6 +78,7 @@ namespace NzbDrone.Core.Organizer
             {
                 Title = book.Title,
                 Book = book,
+                Asin = "B002V1OF70",
                 NarratorNames = isEbook ? new List<string>() : new List<string> { "James Marsters" }
             };
             var originalName = book.Title;

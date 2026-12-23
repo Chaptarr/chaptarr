@@ -64,6 +64,8 @@ const authorTokens = [
 ];
 
 const bookTokens = [
+  { token: '{ASIN}', example: 'B002V1OF70' },
+
   { token: '{Book Title}', example: 'The Book\'s Title!: Subtitle!' },
 
   { token: '{Book TitleThe}', example: 'Book\'s Title!, The: Subtitle!' },
