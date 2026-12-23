@@ -414,6 +414,10 @@ namespace NzbDrone.Core.Organizer
             tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(edition.Title);
             tokenHandlers["{Book TitleThe}"] = m => TitleThe(edition.Title);
 
+            // Audible ASIN first; fall back to the edition ASIN (e.g. ebooks). Empty when unknown.
+            var asin = edition.AudibleASIN.IsNotNullOrWhiteSpace() ? edition.AudibleASIN : edition.Asin;
+            tokenHandlers["{ASIN}"] = m => asin ?? string.Empty;
+
             var authorName = edition.Book?.Author?.Name ?? string.Empty;
             var (titleNoSub, subtitle) = edition.Title.SplitBookTitle(authorName);
 

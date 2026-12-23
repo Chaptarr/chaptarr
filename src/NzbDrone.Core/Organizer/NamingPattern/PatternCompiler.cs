@@ -39,6 +39,7 @@ namespace NzbDrone.Core.Organizer.NamingPattern
             { "BookSeries", "{Book Series}" },
             { "BookSeriesPosition", "{Book SeriesPosition}" },
             { "BookSeriesTitle", "{Book SeriesTitle}" },
+            { "Asin", "{ASIN}" },
 
             // Part tokens
             { "PartNumber", "{PartNumber}" },
