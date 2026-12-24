@@ -22,6 +22,10 @@ namespace NzbDrone.Core.Indexers
     {
         protected const int MaxNumResultsPerQuery = 1000;
 
+        // A proxy such as Jackett may wait up to 120 seconds for FlareSolverr before it answers,
+        // so the HTTP client's 100 second default would give up on a request that is still working.
+        private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(180);
+
         protected readonly IIndexerHttpClientFactory _httpClientFactory;
         protected IIndexerHttpClient _httpClient => _httpClientFactory.GetClient(((IndexerDefinition)Definition)?.ProxyId);
 
@@ -329,6 +333,8 @@ namespace NzbDrone.Core.Indexers
             request.HttpRequest.StoreResponseCookie = true;
             request.HttpRequest.StoreRequestCookie = true;
 
+            ApplyDefaultTimeout(request.HttpRequest);
+
             var response = await _httpClient.ExecuteAsync(request.HttpRequest);
 
             return new IndexerResponse(request, response);
@@ -352,9 +358,19 @@ namespace NzbDrone.Core.Indexers
             }
             catch { }
 
+            ApplyDefaultTimeout(request);
+
             var response = await _httpClient.ExecuteAsync(request);
 
             return response;
+        }
+
+        private static void ApplyDefaultTimeout(HttpRequest request)
+        {
+            if (request.RequestTimeout == TimeSpan.Zero)
+            {
+                request.RequestTimeout = DefaultRequestTimeout;
+            }
         }
 
         protected virtual async Task<ValidationFailure> TestConnection()
