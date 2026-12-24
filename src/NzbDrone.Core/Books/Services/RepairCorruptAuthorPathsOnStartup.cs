@@ -223,6 +223,11 @@ namespace NzbDrone.Core.Books.Services
                 }
             }
 
+            // Author folders can be moved to a new root before the old root is deleted. Follow the folder,
+            // otherwise the author keeps a root that no longer exists and adding a book is refused.
+            author.AudiobookRootFolderPath = ReplaceRemovedRoot(author.AudiobookRootFolderPath, author.AudiobookPath, FolderType.Audiobook, rootFolders);
+            author.EbookRootFolderPath = ReplaceRemovedRoot(author.EbookRootFolderPath, author.EbookPath, FolderType.Ebook, rootFolders);
+
             // Rebuild per-media-type paths when missing or unsafe.
             if (author.AudiobookRootFolderPath.IsNotNullOrWhiteSpace())
             {
@@ -267,6 +272,19 @@ namespace NzbDrone.Core.Books.Services
             }
 
             return true;
+        }
+
+        private string ReplaceRemovedRoot(string storedRoot, string authorPath, FolderType mediaType, List<RootFolder> rootFolders)
+        {
+            if (storedRoot.IsNullOrWhiteSpace() ||
+                IsUnsafePath(authorPath, rootFolders) ||
+                rootFolders.Any(root => root.Path.PathEquals(storedRoot)))
+            {
+                return storedRoot;
+            }
+
+            var currentRoot = _rootFolderService.GetBestRootFolder(authorPath, rootFolders);
+            return RootFolderDefaultResolver.IsCompatibleRootFolder(currentRoot, mediaType) ? currentRoot.Path : storedRoot;
         }
 
         private static bool IsUnsafePath(string path, List<RootFolder> rootFolders)
