@@ -69,6 +69,19 @@ namespace Chaptarr.Core.Test.Books
         }
 
         [Test]
+        public void should_follow_a_nested_root_when_its_parent_root_was_removed()
+        {
+            var nestedRoot = Path.Combine(OldRoot, "nested");
+            var author = EbookAuthor(nestedRoot);
+
+            var saved = Repair(author, new RootFolder { Path = nestedRoot, FolderType = FolderType.Ebook });
+
+            Assert.That(saved, Has.Count.EqualTo(1));
+            Assert.That(author.EbookRootFolderPath, Is.EqualTo(nestedRoot));
+            Assert.That(author.EbookPath, Is.EqualTo(Path.Combine(nestedRoot, "Brian Freeman")));
+        }
+
+        [Test]
         public void should_keep_a_root_that_is_still_configured()
         {
             var author = EbookAuthor(NewRoot);

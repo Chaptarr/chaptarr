@@ -178,7 +178,9 @@ namespace NzbDrone.Core.Books.Services
                 ? author.AudiobookRootFolderPath
                 : author.EbookRootFolderPath;
 
-            return IsUnsafePath(author.Path, rootFolders) ||
+            return IsRemovedRoot(author.AudiobookRootFolderPath, rootFolders) ||
+                   IsRemovedRoot(author.EbookRootFolderPath, rootFolders) ||
+                   IsUnsafePath(author.Path, rootFolders) ||
                    (hasAudiobookRoot && IsUnsafePath(author.AudiobookPath, rootFolders)) ||
                    (!hasAudiobookRoot && author.AudiobookPath.IsNotNullOrWhiteSpace()) ||
                    (hasEbookRoot && IsUnsafePath(author.EbookPath, rootFolders)) ||
@@ -276,15 +278,18 @@ namespace NzbDrone.Core.Books.Services
 
         private string ReplaceRemovedRoot(string storedRoot, string authorPath, FolderType mediaType, List<RootFolder> rootFolders)
         {
-            if (storedRoot.IsNullOrWhiteSpace() ||
-                IsUnsafePath(authorPath, rootFolders) ||
-                rootFolders.Any(root => root.Path.PathEquals(storedRoot)))
+            if (!IsRemovedRoot(storedRoot, rootFolders) || IsUnsafePath(authorPath, rootFolders))
             {
                 return storedRoot;
             }
 
             var currentRoot = _rootFolderService.GetBestRootFolder(authorPath, rootFolders);
             return RootFolderDefaultResolver.IsCompatibleRootFolder(currentRoot, mediaType) ? currentRoot.Path : storedRoot;
+        }
+
+        private static bool IsRemovedRoot(string storedRoot, List<RootFolder> rootFolders)
+        {
+            return storedRoot.IsNotNullOrWhiteSpace() && !rootFolders.Any(root => root.Path.PathEquals(storedRoot));
         }
 
         private static bool IsUnsafePath(string path, List<RootFolder> rootFolders)
