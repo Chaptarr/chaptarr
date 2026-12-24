@@ -63,6 +63,7 @@ namespace NzbDrone.Core.DecisionEngine.Specifications
         private bool IsAudiobookFormat(Quality quality)
         {
             return quality == Quality.M4B ||
+                   quality == Quality.M4A ||
                    quality == Quality.MP3 ||
                    quality == Quality.FLAC ||
                    quality == Quality.UnknownAudio;

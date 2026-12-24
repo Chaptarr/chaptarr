@@ -124,12 +124,13 @@ namespace Chaptarr.Core.Test.Profiles.Quality
 
             Assert.That(resource.Name, Is.EqualTo("New Audiobook Profile"));
             Assert.That(resource.ProfileType, Is.EqualTo(ProfileType.Audiobook));
-            Assert.That(resource.Cutoff, Is.EqualTo(CoreQuality.M4B.Id));
+            Assert.That(resource.Cutoff, Is.EqualTo(CoreQuality.M4A.Id));
             Assert.That(QualityIdsInPreferenceOrder(resource), Is.EqualTo(new[]
             {
                 CoreQuality.UnknownAudio.Id,
                 CoreQuality.FLAC.Id,
                 CoreQuality.MP3.Id,
+                CoreQuality.M4A.Id,
                 CoreQuality.M4B.Id
             }));
             Assert.That(AllowedQualityIds(resource), Is.EquivalentTo(new[]
@@ -137,6 +138,7 @@ namespace Chaptarr.Core.Test.Profiles.Quality
                 CoreQuality.UnknownAudio.Id,
                 CoreQuality.FLAC.Id,
                 CoreQuality.MP3.Id,
+                CoreQuality.M4A.Id,
                 CoreQuality.M4B.Id
             }));
             Assert.That(AllQualityIds(resource), Is.EquivalentTo(new[]
@@ -144,6 +146,7 @@ namespace Chaptarr.Core.Test.Profiles.Quality
                 CoreQuality.UnknownAudio.Id,
                 CoreQuality.FLAC.Id,
                 CoreQuality.MP3.Id,
+                CoreQuality.M4A.Id,
                 CoreQuality.M4B.Id
             }));
         }

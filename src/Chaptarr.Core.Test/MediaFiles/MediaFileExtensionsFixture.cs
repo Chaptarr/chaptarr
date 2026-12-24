@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
 
@@ -22,6 +23,21 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(MediaFileExtensions.AudioExtensions, Does.Contain(".opus"));
             Assert.That(MediaFileExtensions.AllExtensions, Does.Contain(".opus"));
             Assert.That(MediaFileExtensions.GetQualityForExtension(".opus"), Is.EqualTo(Quality.MP3));
+        }
+
+        [Test]
+        public void m4a_should_have_the_same_quality_when_grabbed_and_imported()
+        {
+            Assert.That(MediaFileExtensions.GetQualityForExtension(".m4a"), Is.EqualTo(Quality.M4A));
+            Assert.That(QualityParser.ParseQualityFromFileType("m4a", "The Martian", 0).Quality, Is.EqualTo(Quality.M4A));
+            Assert.That(QualityParser.ParseQuality("Andy Weir - The Martian [M4A]").Quality, Is.EqualTo(Quality.M4A));
+        }
+
+        [TestCase("m4b")]
+        [TestCase("aac")]
+        public void other_aac_releases_should_stay_m4b(string fileType)
+        {
+            Assert.That(QualityParser.ParseQualityFromFileType(fileType, "The Martian", 0).Quality, Is.EqualTo(Quality.M4B));
         }
 
         [Test]
