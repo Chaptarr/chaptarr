@@ -390,13 +390,15 @@ function AudioBookShelfLibraryMappings(props) {
           </div>
         </div>
 
-        <SpinnerButton
-          isSpinning={isFetchingLibraries}
-          isDisabled={!canLoadLibraries}
-          onPress={loadLibraries}
-        >
-          {translate('AbsMappingsLoadLibraries')}
-        </SpinnerButton>
+        <div className={styles.absMappingLoadButton}>
+          <SpinnerButton
+            isSpinning={isFetchingLibraries}
+            isDisabled={!canLoadLibraries}
+            onPress={loadLibraries}
+          >
+            {translate('AbsMappingsLoadLibraries')}
+          </SpinnerButton>
+        </div>
       </div>
 
       {
@@ -443,7 +445,10 @@ function AudioBookShelfLibraryMappings(props) {
                   {slotLabel}
                 </span>
 
-                <span className={styles.absMappingPath}>
+                <span
+                  className={styles.absMappingPath}
+                  title={slot.path}
+                >
                   {slot.path}
                 </span>
               </div>
@@ -452,7 +457,10 @@ function AudioBookShelfLibraryMappings(props) {
                 {'→'}
               </div>
 
-              <div className={styles.absMappingDestination}>
+              <div
+                className={styles.absMappingDestination}
+                title={selectedValue ? options.find((option) => option.key === selectedValue)?.value : undefined}
+              >
                 <FormInputGroup
                   type={inputTypes.SELECT}
                   name={slotKey}
