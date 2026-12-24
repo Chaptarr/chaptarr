@@ -29,6 +29,13 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
     [TestFixture]
     public class AuthorReadyCrossAuthorAcceptanceFixture
     {
+        [TearDown]
+        public void ClearCommandContext()
+        {
+            // The async tests restore the context on another thread, which leaves their command on this one.
+            ProgressMessageContext.CommandModel = null;
+        }
+
         private sealed class NullMatchingUploadLogger : IMatchingUploadLogger
         {
             public void LogMatchAttempt(string filePath, Dictionary<string, List<string>> extractedTags, MatchResult result, int? commandId = null, string correlationId = null) { }
