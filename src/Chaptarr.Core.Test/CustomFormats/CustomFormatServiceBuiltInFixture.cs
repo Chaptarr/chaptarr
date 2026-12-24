@@ -203,6 +203,7 @@ namespace Chaptarr.Core.Test.CustomFormats
                 Quality.UnknownAudio.Id,
                 Quality.FLAC.Id,
                 Quality.MP3.Id,
+                Quality.M4A.Id,
                 Quality.M4B.Id
             };
             var audioDefinitions = Quality.DefaultQualityDefinitions
@@ -213,7 +214,7 @@ namespace Chaptarr.Core.Test.CustomFormats
             {
                 Assert.That(profile.Items.TakeLast(expectedOrder.Length).Select(item => item.Quality.Id), Is.EqualTo(expectedOrder));
                 Assert.That(profile.Items.Where(item => item.Allowed).Select(item => item.Quality.Id), Is.EqualTo(expectedOrder));
-                Assert.That(profile.Cutoff, Is.EqualTo(Quality.M4B.Id));
+                Assert.That(profile.Cutoff, Is.EqualTo(Quality.M4A.Id));
                 Assert.That(audioDefinitions.OrderBy(item => item.Weight).Select(item => item.Quality.Id), Is.EqualTo(expectedOrder));
                 Assert.That(audioDefinitions.OrderBy(item => item.GroupWeight).Select(item => item.Quality.Id), Is.EqualTo(expectedOrder));
             });
