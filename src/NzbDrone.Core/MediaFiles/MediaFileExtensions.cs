@@ -39,7 +39,7 @@ namespace NzbDrone.Core.MediaFiles
                 { ".mp2", Quality.MP3 },
                 { ".mp3", Quality.MP3 },
                 { ".wma", Quality.MP3 },
-                { ".m4a", Quality.MP3 },
+                { ".m4a", Quality.M4A },
                 { ".m4p", Quality.MP3 },
                 { ".m4b", Quality.M4B },
                 { ".mp4", Quality.MP3 },
