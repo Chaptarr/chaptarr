@@ -107,6 +107,36 @@ namespace Chaptarr.Core.Test.DecisionEngine
             Assert.That(broadAudio.Rejections, Is.Empty);
         }
 
+        [TestCase(BookMediaType.Audiobook, 13, 39, 3030)]
+        [TestCase(BookMediaType.Ebook, 14, 60, 7020)]
+        public void native_mam_category_should_tie_with_the_standard_category(BookMediaType mediaType, int mainCategory, int genre, int newznabCategory)
+        {
+            var delayProfiles = Chaptarr.Core.Test.Parser.ParsingServiceTitleLookupFixture.Proxy<IDelayProfileService>((method, args) => new DelayProfile());
+            var comparer = new DownloadDecisionComparer(ConfigServiceTestProxy.Create(), delayProfiles, null, LogManager.GetCurrentClassLogger());
+            var author = new Author { Name = "Mitch Albom" };
+            var book = new Book { Author = author, Title = "The Five People You Meet in Heaven", MediaType = mediaType };
+            var quality = mediaType == BookMediaType.Audiobook ? Quality.MP3 : Quality.EPUB;
+
+            DownloadDecision CreateDecision(int? main, int category, int priority)
+            {
+                return new DownloadDecision(new RemoteBook
+                {
+                    Author = author,
+                    Books = new List<Book> { book },
+                    Release = new TorrentInfo { Title = "Release", Size = 0, MainCategory = main, Categories = new List<int> { category }, IndexerPriority = priority },
+                    ParsedBookInfo = new ParsedBookInfo { Quality = new QualityModel { Quality = quality } }
+                });
+            }
+
+            var mam = CreateDecision(mainCategory, genre, 10);
+            var torznab = CreateDecision(null, newznabCategory, 20);
+            var otherFormat = CreateDecision(mainCategory == 13 ? 14 : 13, genre, 1);
+
+            Assert.That(comparer.Compare(mam, torznab), Is.GreaterThan(0), "Indexer priority should decide between equivalent categories");
+            Assert.That(comparer.Compare(torznab, mam), Is.LessThan(0));
+            Assert.That(comparer.Compare(torznab, otherFormat), Is.GreaterThan(0), "The other format's parent category is not a match");
+        }
+
         [Test]
         public void grouped_qualities_should_tie_so_custom_format_score_can_decide()
         {
