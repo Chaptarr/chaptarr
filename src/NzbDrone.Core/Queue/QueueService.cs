@@ -34,6 +34,10 @@ namespace NzbDrone.Core.Queue
     {
         private readonly IEventAggregator _eventAggregator;
         private static List<Queue> _queue = new();
+
+        // Every writer builds the new list from the current one, so only one may run at a time.
+        private static readonly object QueueLock = new();
+
         private readonly IHistoryService _historyService;
         private readonly ICustomFormatCalculationService _formatCalculator;
         private readonly IConversionTrackingService _conversionTrackingService;
@@ -83,9 +87,12 @@ namespace NzbDrone.Core.Queue
 
         public void Remove(int id)
         {
-            _queue = _queue
-                .Where(q => q.Id != id)
-                .ToList();
+            lock (QueueLock)
+            {
+                _queue = _queue
+                    .Where(q => q.Id != id)
+                    .ToList();
+            }
         }
 
         private IEnumerable<Queue> MapQueue(TrackedDownload trackedDownload, IReadOnlyDictionary<string, List<EntityHistory>> grabbedHistoryByDownloadId)
@@ -690,20 +697,26 @@ namespace NzbDrone.Core.Queue
             {
                 Logger.Debug("[MEMORY] Queue refresh start ({0} tracked downloads): {1}", trackedCount, MemorySnapshot.CaptureDetailed());
             }
-            PruneInferredQualityCache(message.TrackedDownloads);
+            List<Queue> queue;
 
-            var trackedDownloads = (message.TrackedDownloads ?? new List<TrackedDownload>())
-                .Where(ShouldIncludeTrackedDownload)
-                .OrderBy(c => c.DownloadItem.RemainingTime)
-                .ToList();
-            var grabbedHistoryByDownloadId = BuildGrabHistoryByDownloadId(trackedDownloads);
+            lock (QueueLock)
+            {
+                PruneInferredQualityCache(message.TrackedDownloads);
 
-            var queue = trackedDownloads
-                .SelectMany(trackedDownload => MapQueue(trackedDownload, grabbedHistoryByDownloadId))
-                .ToList();
+                var trackedDownloads = (message.TrackedDownloads ?? new List<TrackedDownload>())
+                    .Where(ShouldIncludeTrackedDownload)
+                    .OrderBy(c => c.DownloadItem.RemainingTime)
+                    .ToList();
+                var grabbedHistoryByDownloadId = BuildGrabHistoryByDownloadId(trackedDownloads);
 
-            ApplyConversionStatuses(queue);
-            _queue = queue;
+                queue = trackedDownloads
+                    .SelectMany(trackedDownload => MapQueue(trackedDownload, grabbedHistoryByDownloadId))
+                    .ToList();
+
+                ApplyConversionStatuses(queue);
+                _queue = queue;
+            }
+
             if (Logger.IsDebugEnabled)
             {
                 Logger.Debug("[MEMORY] Queue refresh complete ({0} queue items): {1}", queue.Count, MemorySnapshot.CaptureDetailed());
@@ -722,21 +735,24 @@ namespace NzbDrone.Core.Queue
                 return;
             }
 
-            var queue = _queue
-                .Where(q => !string.Equals(q.DownloadId, downloadId, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            if (ShouldIncludeTrackedDownload(trackedDownload))
+            lock (QueueLock)
             {
-                var grabbedHistoryByDownloadId = BuildGrabHistoryByDownloadId(new[] { trackedDownload });
-                queue.AddRange(MapQueue(trackedDownload, grabbedHistoryByDownloadId));
-                queue = queue
-                    .OrderBy(c => c.Timeleft)
+                var queue = _queue
+                    .Where(q => !string.Equals(q.DownloadId, downloadId, StringComparison.OrdinalIgnoreCase))
                     .ToList();
-            }
 
-            ApplyConversionStatuses(queue);
-            _queue = queue;
+                if (ShouldIncludeTrackedDownload(trackedDownload))
+                {
+                    var grabbedHistoryByDownloadId = BuildGrabHistoryByDownloadId(new[] { trackedDownload });
+                    queue.AddRange(MapQueue(trackedDownload, grabbedHistoryByDownloadId));
+                    queue = queue
+                        .OrderBy(c => c.Timeleft)
+                        .ToList();
+                }
+
+                ApplyConversionStatuses(queue);
+                _queue = queue;
+            }
 
             _eventAggregator.PublishEvent(new QueueUpdatedEvent());
         }
