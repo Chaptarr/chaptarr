@@ -21,10 +21,16 @@ namespace Chaptarr.Core.Test.Books
 
         private static List<Author> Repair(Author author, params RootFolder[] roots)
         {
+            return Repair(author, author, roots);
+        }
+
+        private static List<Author> Repair(Author author, Author current, params RootFolder[] roots)
+        {
             var saved = new List<Author>();
             var authors = Proxy<IAuthorService>((method, args) => method.Name switch
             {
                 nameof(IAuthorService.GetAllAuthors) => new List<Author> { author },
+                nameof(IAuthorService.GetExistingAuthors) => current == null ? new List<Author>() : new List<Author> { current },
                 nameof(IAuthorService.UpdateAuthor) => Save((Author)args[0]),
                 _ => throw new NotImplementedException(method.Name)
             });
@@ -89,6 +95,30 @@ namespace Chaptarr.Core.Test.Books
             Repair(author, new RootFolder { Path = OldRoot, FolderType = FolderType.Ebook }, new RootFolder { Path = NewRoot, FolderType = FolderType.Ebook });
 
             Assert.That(author.EbookRootFolderPath, Is.EqualTo(OldRoot));
+        }
+
+        [Test]
+        public void should_keep_a_root_chosen_after_the_authors_were_read()
+        {
+            var chosenRoot = Path.Combine(Base, "chosen");
+            var current = EbookAuthor(chosenRoot);
+            current.EbookRootFolderPath = chosenRoot;
+
+            var saved = Repair(EbookAuthor(NewRoot),
+                current,
+                new RootFolder { Path = NewRoot, FolderType = FolderType.Ebook },
+                new RootFolder { Path = chosenRoot, FolderType = FolderType.Ebook });
+
+            Assert.That(saved, Is.Empty);
+            Assert.That(current.EbookRootFolderPath, Is.EqualTo(chosenRoot));
+        }
+
+        [Test]
+        public void should_skip_an_author_deleted_after_the_authors_were_read()
+        {
+            var saved = Repair(EbookAuthor(NewRoot), (Author)null, new RootFolder { Path = NewRoot, FolderType = FolderType.Ebook });
+
+            Assert.That(saved, Is.Empty);
         }
 
         [TestCase(true, FolderType.Audiobook)]

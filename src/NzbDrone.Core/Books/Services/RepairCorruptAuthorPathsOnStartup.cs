@@ -57,9 +57,18 @@ namespace NzbDrone.Core.Books.Services
 
             var repaired = 0;
 
-            foreach (var author in authors.Where(a => a != null))
+            foreach (var candidate in authors.Where(a => a != null))
             {
-                if (!NeedsRepair(author, rootFolders))
+                if (!NeedsRepair(candidate, rootFolders))
+                {
+                    continue;
+                }
+
+                // The app already accepts edits while this runs, and the repair saves the whole author.
+                // Read the author again, then the roots, so a root chosen since the first read is kept.
+                var author = _authorService.GetExistingAuthors(new[] { candidate.Id }).FirstOrDefault();
+                rootFolders = _rootFolderService.All();
+                if (author == null || rootFolders.Count == 0 || !NeedsRepair(author, rootFolders))
                 {
                     continue;
                 }
