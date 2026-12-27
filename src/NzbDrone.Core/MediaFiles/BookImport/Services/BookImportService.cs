@@ -111,6 +111,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
             var tags = file?.AllTags;
             var durationSeconds = file?.DurationSeconds;
 
+            // The Calibre id must be saved before a root folder can change library.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             try
             {
                 if (string.IsNullOrWhiteSpace(path))
@@ -389,6 +391,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
             List<Edition> allEditions,
             Edition defaultEdition)
         {
+            // The Calibre ids must be saved before a root folder can change library.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             var author = book.Author;
             var results = new List<BookImportFileResult>();
             var requestedFiles = files

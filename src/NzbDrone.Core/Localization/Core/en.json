@@ -411,6 +411,8 @@
   "CalibreOutputProfile": "Calibre output profile",
   "CalibrePassword": "Calibre Password",
   "CalibrePort": "Calibre Port",
+  "CalibreSetTagsOnAddOnly": "Set Calibre Tags Once",
+  "CalibreSetTagsOnAddOnlyHelpText": "Only write genres to Calibre's Tags when a book is first added. Later refreshes, upgrades and retags keep the tags set in Calibre (for example Calibre-Web per-user tags).",
   "CalibreSettings": "Calibre Settings",
   "CalibreUrlBase": "Calibre Url Base",
   "CalibreUsername": "Calibre Username",

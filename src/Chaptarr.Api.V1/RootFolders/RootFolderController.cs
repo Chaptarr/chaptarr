@@ -84,6 +84,11 @@ namespace Chaptarr.Api.V1.RootFolders
                 .When(x => x.IsCalibreLibrary)
                 .WithMessage("Calibre library is already configured as a root folder");
 
+            SharedValidator.RuleFor(c => c.FolderType)
+                .Equal((int)FolderType.Ebook)
+                .When(x => x.IsCalibreLibrary)
+                .WithMessage("A Calibre library can only be used as an ebook root folder");
+
             SharedValidator.RuleFor(c => c.Name)
                 .NotEmpty();
 

@@ -104,7 +104,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IMediaFileAttributeService>((m, a) => null),
                 Proxy<IEventAggregator>((m, a) => null),
                 Proxy<IConfigService>((m, a) => false),
-                LogManager.GetCurrentClassLogger());
+                LogManager.GetCurrentClassLogger(), null, null);
             return (mover, file, local, disk, deleted, transfers);
         }
     }

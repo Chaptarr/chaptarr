@@ -368,7 +368,7 @@ namespace NzbDrone.Core.MediaFiles
             var mediaClause = string.IsNullOrWhiteSpace(mediaType) ? string.Empty : @" AND ""MediaType"" = @mediaType";
             using var connection = _database.OpenConnection();
             return connection.Query<BookFile>(
-                @"SELECT ""Id"", ""Path"", ""Size"", ""Modified"", ""EditionId"", ""MediaType"",
+                @"SELECT ""Id"", ""Path"", ""Size"", ""Modified"", ""EditionId"", ""MediaType"", ""CalibreId"",
                          CASE WHEN substr(""MatchDetails"", 1, 13) = 'APPLY_FAILED:' THEN 'APPLY_FAILED:' ELSE NULL END AS ""MatchDetails""
                   FROM ""BookFiles""
                   WHERE " + scope.Predicate + mediaClause, scope.Parameters).ToList();

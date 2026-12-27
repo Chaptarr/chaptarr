@@ -532,6 +532,8 @@ namespace NzbDrone.Core.MediaFiles
         public List<BookFile> DeleteAuthorFiles(List<Author> authors, BookMediaType? mediaType = null, bool deleteOtherAuthorsFiles = false)
         {
             if (authors.Count == 0) return new List<BookFile>();
+            // The Calibre ids in the plan must still belong to the library when they are deleted.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             var plan = PrepareAuthorDeletion(authors, mediaType);
             if (plan.Preview.OtherAuthors.Count > 0 && !deleteOtherAuthorsFiles)
                 throw RefuseAuthorDeletion(plan.Folders.First(), "other authors have files here; preview the deletion and set deleteOtherAuthorsFiles=true to include them");

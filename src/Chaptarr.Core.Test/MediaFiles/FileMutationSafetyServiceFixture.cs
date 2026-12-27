@@ -67,7 +67,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Proxy<IBuildFileNames>((_, _) => name), Proxy<IBuildAuthorPaths>((_, _) => authorPath), null,
                 Proxy<IEbookColocationPlanner>((_, _) => new EbookColocationPlan()),
                 new DiskTransferService(_disk, _logger), _disk, null, watcher,
-                new MediaFileAttributeService(config, _disk, _logger), null, config, _logger);
+                new MediaFileAttributeService(config, _disk, _logger), null, config, _logger, null, null);
 
             mover.CopyBookFile(file, local);
             Assert.That(_disk.GetFileLinkCount(file.Path), Is.EqualTo(hardlinks ? 2 : 1), "Import must honor the hardlink setting even with tags, dates and permissions enabled.");

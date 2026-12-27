@@ -28,9 +28,6 @@ import getErrorMessage from 'Utilities/Object/getErrorMessage';
 import translate from 'Utilities/String/translate';
 import styles from './EditRootFolderModalContent.css';
 
-// Temporary toggle: hide Calibre controls in the GUI until Calibre support is restored.
-const SHOW_CALIBRE_UI = false;
-
 class EditRootFolderModalContent extends Component {
   constructor(props, context) {
     super(props, context);
@@ -183,6 +180,7 @@ class EditRootFolderModalContent extends Component {
       outputFormat,
       outputProfile,
       useSsl,
+      calibreSetTagsOnAddOnly,
       audiobookMonitored,
       audiobookMonitorExistingMode,
       audiobookMonitorNewItems,
@@ -209,6 +207,8 @@ class EditRootFolderModalContent extends Component {
     const hasEbookTab = allowBothMediaTabs || folderTypeValue === FolderType.Ebook;
     const supportsAudiobookDefaults = folderTypeValue === FolderType.Audiobook || folderTypeValue === FolderType.Mixed;
     const supportsEbookDefaults = folderTypeValue === FolderType.Ebook || folderTypeValue === FolderType.Mixed;
+    // Calibre's content server stores ebooks, so only ebook-only root folders can use it.
+    const supportsCalibre = folderTypeValue === FolderType.Ebook;
 
     const { selectedMediaType } = this.state;
 
@@ -688,7 +688,7 @@ class EditRootFolderModalContent extends Component {
                 </FieldSet>
 
                 {
-                  SHOW_CALIBRE_UI &&
+                  supportsCalibre &&
                     <FieldSet legend={translate('CalibreSettings')}>
                       <Alert>
                         {translate('CalibreNotCalibreWeb')}
@@ -712,7 +712,6 @@ class EditRootFolderModalContent extends Component {
 
                         <FormInputGroup
                           type={inputTypes.CHECK}
-                          isDisabled={Boolean(rootFolderId)}
                           name="isCalibreLibrary"
                           helpText={translate('IsCalibreLibraryHelpText')}
                           helpLink="https://manual.calibre-ebook.com/server.html"
@@ -807,6 +806,20 @@ class EditRootFolderModalContent extends Component {
                                 name="library"
                                 helpText={translate('LibraryHelpText')}
                                 {...library}
+                                onChange={onInputChange}
+                              />
+                            </FormGroup>
+
+                            <FormGroup>
+                              <FormLabel>
+                                {translate('CalibreSetTagsOnAddOnly')}
+                              </FormLabel>
+
+                              <FormInputGroup
+                                type={inputTypes.CHECK}
+                                name="calibreSetTagsOnAddOnly"
+                                helpText={translate('CalibreSetTagsOnAddOnlyHelpText')}
+                                {...(calibreSetTagsOnAddOnly || { value: false })}
                                 onChange={onInputChange}
                               />
                             </FormGroup>

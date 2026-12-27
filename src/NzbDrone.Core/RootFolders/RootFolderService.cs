@@ -11,6 +11,7 @@ using NzbDrone.Common.Disk;
 using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.MediaFiles;
@@ -43,6 +44,12 @@ namespace NzbDrone.Core.RootFolders
         private readonly IDiskProvider _diskProvider;
         private readonly IManageCommandQueue _commandQueueManager;
         private readonly Logger _logger;
+
+        // Saves run one at a time, so each compares its library with the one that is really stored.
+        private readonly object _updateLock = new object();
+
+        // How long a changed Calibre library waits for imports, scans, moves and deletions that are still running.
+        public TimeSpan LibraryChangeTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
         public RootFolderService(IRootFolderRepository rootFolderRepository,
                                  IIngestQueueRepository ingestQueueRepository,
@@ -166,7 +173,17 @@ namespace NzbDrone.Core.RootFolders
                 rootFolder.SetEbookSettings(WithCreationDefaults(rootFolder.GetEbookSettings()));
             }
 
-            _rootFolderRepository.Insert(rootFolder);
+            if (rootFolder.IsCalibreLibrary)
+            {
+                // Files kept from an earlier root folder at this path may carry another library's ids.
+                using var change = BeginLibraryChange();
+                _rootFolderRepository.ClearCalibreIds(rootFolder.Path);
+                _rootFolderRepository.Insert(rootFolder);
+            }
+            else
+            {
+                _rootFolderRepository.Insert(rootFolder);
+            }
 
             _logger.Info($"Successfully inserted root folder '{rootFolder.Path}' with type {rootFolder.FolderType}");
 
@@ -192,11 +209,45 @@ namespace NzbDrone.Core.RootFolders
         {
             VerifyRootFolder(rootFolder);
 
-            _rootFolderRepository.Update(rootFolder);
+            bool changesLibrary;
+            lock (_updateLock)
+            {
+                var previous = rootFolder.Id > 0 ? _rootFolderRepository.Get(rootFolder.Id) : null;
+                var wasCalibreLibrary = previous?.IsCalibreLibrary == true;
+
+                // A changed address may be another server, whose library can have the same name. Files can also
+                // carry ids from a Calibre root folder that was removed, so turning Calibre on clears them too.
+                changesLibrary = wasCalibreLibrary != rootFolder.IsCalibreLibrary || (wasCalibreLibrary &&
+                    CalibreLibraryIdentity.GetKey(previous.CalibreSettings) != CalibreLibraryIdentity.GetKey(rootFolder.CalibreSettings));
+
+                if (changesLibrary)
+                {
+                    using var change = BeginLibraryChange();
+                    _rootFolderRepository.UpdateAndClearCalibreIds(rootFolder);
+                }
+                else
+                {
+                    _rootFolderRepository.Update(rootFolder);
+                }
+            }
+
+            // Scans link existing files to their Calibre books. Queue it before the disk details, which can fail.
+            if (rootFolder.IsCalibreLibrary && changesLibrary)
+            {
+                _commandQueueManager.Push(new RescanFoldersCommand(new List<string> { rootFolder.Path }, FilterFilesType.None, null, true));
+            }
 
             GetDetails(rootFolder);
 
             return rootFolder;
+        }
+
+        // Imports, scans, moves and deletions must not find another library halfway.
+        private IDisposable BeginLibraryChange()
+        {
+            return CalibreLibraryLock.Shared.TryBeginLibraryChange(LibraryChangeTimeout) ??
+                throw new ValidationException(new[] { new ValidationFailure(nameof(RootFolder.CalibreSettings),
+                    "The Calibre library cannot be changed while books are being imported, scanned, moved or deleted. Try again when that has finished.") });
         }
 
         public void Remove(int id)
@@ -211,6 +262,8 @@ namespace NzbDrone.Core.RootFolders
                 _logger.Debug(ex, "Failed to load root folder {0} before removal", id);
             }
 
+            using var change = rootFolder?.IsCalibreLibrary == true ? BeginLibraryChange() : null;
+
             if (rootFolder != null && !string.IsNullOrWhiteSpace(rootFolder.Path))
             {
                 try
@@ -224,6 +277,12 @@ namespace NzbDrone.Core.RootFolders
             }
 
             _rootFolderRepository.Delete(id);
+
+            if (rootFolder?.IsCalibreLibrary == true)
+            {
+                // A parent root folder can keep these files. Without Calibre they are ordinary files again.
+                _rootFolderRepository.ClearCalibreIds(rootFolder.Path);
+            }
         }
 
         public RootFolder Get(int id)

@@ -23,6 +23,11 @@ namespace NzbDrone.Core.Books
         private readonly IBuildFileNames _fileNameBuilder;
         private readonly IRootFolderService _rootFolderService;
 
+        // A folder overlaps a library when it is the library, is inside it, or contains it.
+        public static bool OverlapsCalibreLibrary(IEnumerable<RootFolder> roots, string path) =>
+            roots.Any(root => root.IsCalibreLibrary &&
+                (root.Path.PathEquals(path) || root.Path.IsParentPath(path) || path.IsParentPath(root.Path)));
+
         public AuthorPathBuilder(IBuildFileNames fileNameBuilder, IRootFolderService rootFolderService)
         {
             _fileNameBuilder = fileNameBuilder;
@@ -76,6 +81,14 @@ namespace NzbDrone.Core.Books
                 if (moveFiles && change.Source.IsNotNullOrWhiteSpace() && change.Source.IsParentPath(path))
                 {
                     throw new ValidationException(new[] { new ValidationFailure(field, "An author folder cannot be moved inside itself.") });
+                }
+
+                // Calibre would keep pointing at files moved out of its library, and would not know files moved in.
+                if (moveFiles && change.Source.IsNotNullOrWhiteSpace() && !change.Source.PathEquals(path) &&
+                    (OverlapsCalibreLibrary(roots, path) || OverlapsCalibreLibrary(roots, change.Source)))
+                {
+                    throw new ValidationException(new[] { new ValidationFailure(field,
+                        "Files cannot be moved into or out of a Calibre library. Change the folder without moving files, and move the books with Calibre.") });
                 }
 
                 return (change.Media, change.Source, change.SourceRoot, Path: path, Root: root.Path);

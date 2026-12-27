@@ -163,6 +163,17 @@ namespace Chaptarr.Core.Test.MediaFiles
             Assert.That(row.Changes["Identifiers"].Item2, Does.Not.Contain(raw));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ebook_preview_offers_tag_changes_only_when_they_would_be_written(bool tagsOnce)
+        {
+            var file = Add(1); file.Edition.Book.Genres = new List<string> { "science-fiction" };
+            _roots[0].CalibreSettings.SetTagsOnAddOnly = tagsOnce;
+            var row = _ebooks.GetRetagPreviewsByBook(1).Single();
+            Assert.That(row.Changes.ContainsKey("Tags"), Is.EqualTo(!tagsOnce));
+            Assert.That(row.Changes.ContainsKey("Title"), Is.True, "Other changes must still be offered");
+        }
+
         private MetadataTagService Service(Action<BookFile> audioWrite = null, IEBookTagService ebooks = null, int restoredTotals = 0)
         {
             var audio = Proxy<IAudioTagService>((method, args) =>

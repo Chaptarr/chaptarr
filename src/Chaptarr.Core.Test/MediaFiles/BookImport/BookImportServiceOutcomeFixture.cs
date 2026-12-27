@@ -389,6 +389,43 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Chaptarr.Core.Test.MediaCover.AudioTagCoverLookupFixture.AssertSelectionCommandReachesDeferredWriter(context.CoverCommands[0], context.Book, old, expectReplaced: true);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void scanned_calibre_ids_wait_for_a_library_change(bool batch)
+        {
+            var context = CreateContext();
+            var path = @"C:\library\book\new.epub".AsOsAgnostic();
+            context.Disk.Files[path] = (100, DateTime.UtcNow);
+            var cache = context.CacheManager.GetCache<CalibreBook>(typeof(CalibreProxy));
+            cache.Set(path, new CalibreBook { Id = 12 });
+
+            var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+            Assert.That(change, Is.Not.Null);
+            using var started = new System.Threading.ManualResetEventSlim();
+            var import = System.Threading.Tasks.Task.Run(() =>
+            {
+                started.Set();
+                if (batch) context.Sut.ImportFilesAsync(new List<(string, int?, Dictionary<string, List<string>>, int?)> { (path, context.TargetEdition.Id, new(), null) }, context.Book.Id).Wait();
+                else context.Sut.ImportExistingFileAsync(path, context.Book.Id, context.TargetEdition.Id, null, new()).Wait();
+            });
+            bool finishedEarly;
+            try
+            {
+                started.Wait();
+                finishedEarly = import.Wait(500);
+                cache.Clear();
+            }
+            finally
+            {
+                change.Dispose();
+            }
+
+            import.Wait();
+
+            Assert.That(finishedEarly, Is.False, "The import must wait for the change");
+            Assert.That(context.MediaFiles.GetFileWithPath(path).CalibreId, Is.Zero, "The id came from the previous library");
+        }
+
         [Test]
         public void calibre_identity_survives_single_and_batch_track_in_place(
             [Values(false, true)] bool postgres,

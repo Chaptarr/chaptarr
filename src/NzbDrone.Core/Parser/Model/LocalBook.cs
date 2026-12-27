@@ -10,6 +10,9 @@ namespace NzbDrone.Core.Parser.Model
     {
         public string Path { get; set; }
         public int CalibreId { get; set; }
+
+        // CalibreLibraryLock.Version when CalibreId was read.
+        public int? CalibreLibraryVersion { get; set; }
         public int Part { get; set; }
         public int PartCount { get; set; }
         public long Size { get; set; }
@@ -51,6 +54,12 @@ namespace NzbDrone.Core.Parser.Model
         public bool DisableReleaseSwitching { get; set; }
         public IReadOnlyCollection<NzbDrone.Core.MediaFiles.BookImport.Manual.ManualImportReplacementFile> ConfirmedReplacementFiles { get; set; }
         public List<string> PendingReplicaPaths { get; set; }
+
+        // Set when this import added the file to a Calibre library, so a failed commit can undo it.
+        // Holds Calibre connection settings, so it must never be serialized.
+        [Newtonsoft.Json.JsonIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public NzbDrone.Core.Books.Calibre.CalibreImportUndo CalibreImport { get; set; }
         public MatchProvenance MatchProvenance { get; set; }
         public Dictionary<int, int> AlternativeCopyIncompatibleEditionIds { get; set; }
         public DateTime? AlternativeCopyGrabDate { get; set; }
