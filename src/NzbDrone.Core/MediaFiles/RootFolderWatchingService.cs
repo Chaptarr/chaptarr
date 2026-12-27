@@ -297,10 +297,13 @@ namespace NzbDrone.Core.MediaFiles
                 }
 
                 // Sorted so that a folder and its subfolders tend to share a batch
-                foreach (var batch in toScan.OrderBy(folder => folder, StringComparer.Ordinal).Chunk(SCAN_BATCH_SIZE))
-                {
-                    _commandQueueManager.Push(new RescanFoldersCommand(batch.ToList(), FilterFilesType.Known, null));
-                }
+                var commands = toScan.OrderBy(folder => folder, StringComparer.Ordinal)
+                    .Chunk(SCAN_BATCH_SIZE)
+                    .Select(batch => new RescanFoldersCommand(batch.ToList(), FilterFilesType.Known, null))
+                    .ToList();
+
+                // Saved together, so a failure cannot leave only some of the batches queued
+                _commandQueueManager.PushMany(commands);
             }
         }
 

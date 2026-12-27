@@ -10,6 +10,9 @@ namespace NzbDrone.Core.MediaFiles.Commands
         // Files can change in a folder after the running scan has passed it
         public override bool QueueBehindStarted => Folders != null;
 
+        // Only a full library scan counts as the scheduled rescan having run
+        public override bool UpdateScheduledTask => Folders == null && Paths == null && UnmappedFiles == null;
+
         public RescanFoldersCommand()
         {
             // These are the settings used in the scheduled task

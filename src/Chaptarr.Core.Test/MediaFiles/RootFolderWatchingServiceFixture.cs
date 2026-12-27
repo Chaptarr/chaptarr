@@ -29,9 +29,12 @@ namespace Chaptarr.Core.Test.MediaFiles
         private sealed class StubCommandQueueManager : IManageCommandQueue
         {
             public List<Command> Pushed { get; } = new();
+            public int PushManyCalls { get; private set; }
 
             public List<CommandModel> PushMany<TCommand>(List<TCommand> commands) where TCommand : Command
             {
+                PushManyCalls++;
+
                 foreach (var cmd in commands ?? new List<TCommand>())
                 {
                     Pushed.Add(cmd);
@@ -264,6 +267,7 @@ namespace Chaptarr.Core.Test.MediaFiles
 
             var commands = queue.Pushed.OfType<RescanFoldersCommand>().ToList();
             Assert.That(commands, Has.Count.EqualTo(expectedCommands));
+            Assert.That(queue.PushManyCalls, Is.EqualTo(1));
             Assert.That(commands.Select(c => c.Folders.Count), Is.All.LessThanOrEqualTo(50));
             Assert.That(commands.SelectMany(c => c.Folders), Is.EquivalentTo(folders));
         }

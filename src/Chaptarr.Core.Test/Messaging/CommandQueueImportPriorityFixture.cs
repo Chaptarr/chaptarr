@@ -36,6 +36,32 @@ namespace Chaptarr.Core.Test.Messaging
             Assert.That(next, Is.SameAs(import));
         }
 
+        [Test]
+        public void identical_rescan_should_wait_for_a_paused_one()
+        {
+            var queue = new CommandQueue();
+            var paused = Model(1, Rescan("/books/a"), CommandPriority.Normal, DateTime.UtcNow);
+            var followUp = Model(2, Rescan("/books/a"), CommandPriority.Normal, DateTime.UtcNow);
+            paused.Status = CommandStatus.Paused;
+
+            queue.Add(paused);
+            queue.Add(followUp);
+
+            Assert.That(queue.TryGet(out _), Is.False);
+
+            paused.Status = CommandStatus.Completed;
+
+            Assert.That(queue.TryGet(out var next), Is.True);
+            Assert.That(next, Is.SameAs(followUp));
+        }
+
+        [Test]
+        public void only_a_full_library_rescan_should_update_the_scheduled_task()
+        {
+            Assert.That(new RescanFoldersCommand().UpdateScheduledTask, Is.True);
+            Assert.That(Rescan("/books/a").UpdateScheduledTask, Is.False);
+        }
+
         private static RescanFoldersCommand Rescan(string folder)
         {
             return new RescanFoldersCommand(new List<string> { folder }, FilterFilesType.Known, null);

@@ -94,7 +94,10 @@ namespace NzbDrone.Core.Messaging.Commands
 
                 foreach (var command in commands)
                 {
-                    var existing = existingCommands.FirstOrDefault(c => c.Name == command.Name && CommandEqualityComparer.Instance.Equals(c.Body, command));
+                    var existing = existingCommands.FirstOrDefault(c =>
+                        c.Name == command.Name &&
+                        (c.Status == CommandStatus.Queued || !command.QueueBehindStarted) &&
+                        CommandEqualityComparer.Instance.Equals(c.Body, command));
 
                     if (existing != null)
                     {
