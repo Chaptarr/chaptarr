@@ -59,6 +59,10 @@ namespace Chaptarr.Core.Test.Messaging
         public void only_a_full_library_rescan_should_update_the_scheduled_task()
         {
             Assert.That(new RescanFoldersCommand().UpdateScheduledTask, Is.True);
+
+            // an empty path list still scans every root folder
+            Assert.That(new RescanFoldersCommand { Paths = new List<string>() }.UpdateScheduledTask, Is.True);
+            Assert.That(new RescanFoldersCommand { Paths = new List<string> { "/books/a.epub" } }.UpdateScheduledTask, Is.False);
             Assert.That(Rescan("/books/a").UpdateScheduledTask, Is.False);
         }
 
