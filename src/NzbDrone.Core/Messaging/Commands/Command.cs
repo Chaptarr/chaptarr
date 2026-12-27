@@ -31,6 +31,10 @@ namespace NzbDrone.Core.Messaging.Commands
         public virtual bool IsLongRunning => false;
         public virtual bool SupportsCancellation => false;
 
+        // When true, a push that matches a command already running is queued again instead of
+        // being folded into it, because the running one may be past the work that prompted it.
+        public virtual bool QueueBehindStarted => false;
+
         public string Name { get; private set; }
         public DateTime? LastExecutionTime { get; set; }
         public DateTime? LastStartTime { get; set; }

@@ -142,7 +142,9 @@ namespace NzbDrone.Core.Messaging.Commands
             lock (_commandQueue)
             {
                 var existingCommands = QueuedOrStarted(command.Name);
-                var existing = existingCommands.FirstOrDefault(c => CommandEqualityComparer.Instance.Equals(c.Body, command));
+                var existing = existingCommands.FirstOrDefault(c =>
+                    (c.Status == CommandStatus.Queued || !command.QueueBehindStarted) &&
+                    CommandEqualityComparer.Instance.Equals(c.Body, command));
 
                 if (existing != null)
                 {
