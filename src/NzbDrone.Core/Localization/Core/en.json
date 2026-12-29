@@ -140,6 +140,8 @@
   "AllowFingerprinting": "Allow Fingerprinting",
   "AllowFingerprintingHelpText": "Use fingerprinting to improve accuracy of book matching",
   "AllowFingerprintingHelpTextWarning": "This requires Chaptarr to read parts of the file which will slow down scans and may cause high disk or network activity.",
+  "SearchLanguages": "Search Languages",
+  "SearchLanguagesHelpText": "Also search ebook titles in these languages (comma-separated codes, e.g. eng, por). Leave blank for the monitored title only.",
   "AllowedLanguages": "Allowed Languages",
   "AllowedLanguagesHelpText": "Enter language names (English, Swedish) or ISO codes (eng, swe).",
   "AllowedLanguagesPlaceholder": "English, Swedish, Norwegian...",

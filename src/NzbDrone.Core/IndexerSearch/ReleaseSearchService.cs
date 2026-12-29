@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NLog;
+using NzbDrone.Core.Profiles.Metadata;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Instrumentation.Extensions;
 using NzbDrone.Core.Books;
@@ -30,6 +31,8 @@ namespace NzbDrone.Core.IndexerSearch
     public class ReleaseSearchService : ISearchForReleases
     {
         private readonly IIndexerFactory _indexerFactory;
+        private readonly IEditionService _editions;
+        private readonly IMetadataProfileService _profiles;
         private readonly IBookService _bookService;
         private readonly IAuthorService _authorService;
         private readonly IMakeDownloadDecision _makeDownloadDecision;
@@ -40,8 +43,12 @@ namespace NzbDrone.Core.IndexerSearch
                                 IAuthorService authorService,
                                 IEditionSelector editionSelector,
                                 IMakeDownloadDecision makeDownloadDecision,
-                                Logger logger)
+                                Logger logger,
+                                IEditionService editions = null,
+                                IMetadataProfileService profiles = null)
         {
+            _editions = editions;
+            _profiles = profiles;
             _indexerFactory = indexerFactory;
             _bookService = bookService;
             _authorService = authorService;
@@ -190,13 +197,59 @@ namespace NzbDrone.Core.IndexerSearch
             }
 
             _logger.Debug("[RELEASE_SEARCH_SERVICE] Creating search criteria...");
+            if (book.MediaType == BookMediaType.Ebook && author.EbookMetadataProfileId is > 0 && _editions != null)
+            {
+                var languages = _profiles?.Get(author.EbookMetadataProfileId.Value)?.SearchLanguages;
+                if (!string.IsNullOrWhiteSpace(languages))
+                {
+                    book = book.WithSearchTitles(TranslatedTitles(languages, _editions.GetEditionsByBook(book.Id)));
+                }
+            }
+
             var searchSpec = CreateBookSearchCriteria(author, book, authorCatalog, userInvokedSearch, interactiveSearch, !allowUnmonitored);
+
+            var queries = new List<BookSearchCriteria> { searchSpec };
+            foreach (var title in book.SearchTitles)
+            {
+                var query = CreateBookSearchCriteria(author, book, searchSpec.AuthorCatalog, userInvokedSearch, interactiveSearch, !allowUnmonitored);
+                query.BookTitle = title;
+                if (!queries.Any(q => string.Equals(q.BookQuery, query.BookQuery, StringComparison.OrdinalIgnoreCase)))
+                {
+                    queries.Add(query);
+                }
+            }
+
+            async Task<IList<ReleaseInfo>> Fetch(IIndexer indexer)
+            {
+                if (queries.Count == 1)
+                {
+                    return await indexer.Fetch(searchSpec);
+                }
+
+                var reports = new List<ReleaseInfo>();
+                foreach (var query in queries)
+                {
+                    reports.AddRange(await DispatchIndexer(i => i.Fetch(query), indexer, searchSpec));
+                }
+
+                return reports;
+            }
 
             return new BookSearchResult
             {
-                Decisions = await Dispatch(indexer => indexer.Fetch(searchSpec), searchSpec),
+                Decisions = await Dispatch(Fetch, searchSpec),
                 Indexers = searchSpec.IndexerStatistics
             };
+        }
+
+        internal static string[] TranslatedTitles(string languages, IEnumerable<Edition> editions)
+        {
+            var requested = languages.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return editions.Where(e => e.IsEbook && !string.IsNullOrWhiteSpace(e.Title) && requested.Contains(e.Language))
+                .OrderByDescending(e => e.Monitored).ThenBy(e => e.Id)
+                .DistinctBy(e => e.Language, StringComparer.OrdinalIgnoreCase)
+                .Select(e => e.Title.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
         internal BookSearchCriteria CreateBookSearchCriteria(Author author, Book book, List<Book> authorCatalog,

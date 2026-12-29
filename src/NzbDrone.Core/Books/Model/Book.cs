@@ -40,6 +40,15 @@ namespace NzbDrone.Core.Books
         [MemberwiseEqualityIgnore]
         public string ForeignEditionId { get; set; }
         public string TitleSlug { get; set; }
+        internal string[] SearchTitles { get; private set; } = Array.Empty<string>();
+
+        internal Book WithSearchTitles(string[] titles)
+        {
+            var copy = (Book)MemberwiseClone();
+            copy.SearchTitles = titles;
+            return copy;
+        }
+
         public string Title { get; set; }
         [MemberwiseEqualityIgnore]
         [JsonIgnore]
