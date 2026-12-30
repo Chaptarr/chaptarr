@@ -142,7 +142,7 @@
     "RescanAuthorFolderAfterRefresh": "إعادة فحص مجلد الفيلم بعد التحديث",
     "RescanAfterRefreshHelpTextWarning": "لن يكتشف {appName} تلقائيًا التغييرات التي تطرأ على الملفات عند عدم تعيينه على \"دائمًا\"",
     "RequiredPlaceHolder": "أضف قيدًا جديدًا",
-    "RequiredHelpText": "يجب أن يحتوي الإصدار على واحد على الأقل من هذه المصطلحات (غير حساس لحالة الأحرف)",
+    "ReleaseProfileRequiredHelpText": "يجب أن يحتوي الإصدار على واحد على الأقل من هذه المصطلحات (غير حساس لحالة الأحرف)",
     "ReplaceIllegalCharacters": "استبدل الأحرف غير القانونية",
     "Reorder": "إعادة ترتيب",
     "RenameBooksHelpText": "سيستخدم {appName} اسم الملف الحالي إذا تم تعطيل إعادة التسمية",

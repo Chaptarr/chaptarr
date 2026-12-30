@@ -295,7 +295,7 @@
     "RenameBooksHelpText": "{appName} userà i nomi dei file se rinomina è disabilitato",
     "Reorder": "Riordina",
     "ReplaceIllegalCharacters": "Sostituisci i caratteri non consentiti",
-    "RequiredHelpText": "La liberatoria deve contenere almeno uno di questi termini (senza distinzione tra maiuscole e minuscole)",
+    "ReleaseProfileRequiredHelpText": "La liberatoria deve contenere almeno uno di questi termini (senza distinzione tra maiuscole e minuscole)",
     "RequiredPlaceHolder": "Aggiungi una nuova restrizione",
     "RescanAfterRefreshHelpTextWarning": "{appName} non identificherà in automatico i cambiamenti ai file quando non impostato a \"Sempre\"",
     "RescanAuthorFolderAfterRefresh": "Riscansiona la cartella del Film dopo il refresh",

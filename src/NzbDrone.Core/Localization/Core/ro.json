@@ -290,7 +290,7 @@
     "RenameBooksHelpText": "{appName} va folosi numele fișierului existent dacă redenumirea este dezactivată",
     "Reorder": "Reordonează",
     "ReplaceIllegalCharacters": "Înlocuiți personajele ilegale",
-    "RequiredHelpText": "Versiunea trebuie să conțină cel puțin unul dintre acești termeni (fără sensibilitate la majuscule și minuscule)",
+    "ReleaseProfileRequiredHelpText": "Versiunea trebuie să conțină cel puțin unul dintre acești termeni (fără sensibilitate la majuscule și minuscule)",
     "RequiredPlaceHolder": "Adăugați o restricție nouă",
     "RescanAfterRefreshHelpTextWarning": "{appName} nu va detecta automat modificările fișierelor atunci când nu este setat la „Întotdeauna”",
     "RescanAuthorFolderAfterRefresh": "Rescanează dosarul filmului după reîmprospătare",

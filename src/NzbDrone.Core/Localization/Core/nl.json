@@ -295,7 +295,7 @@
     "RenameBooksHelpText": "{appName} zal de bestaande bestandsnaam gebruiken als hernoemen uitgeschakeld is",
     "Reorder": "Herordenen",
     "ReplaceIllegalCharacters": "Vervang Illegale Karakters",
-    "RequiredHelpText": "De release moet tenminste één van deze termen bevatten (hoofdletter gevoelig)",
+    "ReleaseProfileRequiredHelpText": "De release moet tenminste één van deze termen bevatten (hoofdletter gevoelig)",
     "RequiredPlaceHolder": "Voeg nieuwe restrictie toe",
     "RescanAfterRefreshHelpTextWarning": "{appName} zal niet automatisch aanpassingen aan bestanden detecteren als dit niet op 'Altijd' staat",
     "RescanAuthorFolderAfterRefresh": "De film map herscannen na vernieuwen",

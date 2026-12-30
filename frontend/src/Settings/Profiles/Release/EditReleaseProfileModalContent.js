@@ -67,7 +67,7 @@ function EditReleaseProfileModalContent(props) {
             <FormInputGroup
               type={inputTypes.TEXT_TAG}
               name="required"
-              helpText={translate('RequiredHelpText')}
+              helpText={translate('ReleaseProfileRequiredHelpText')}
               kind={kinds.SUCCESS}
               placeholder={translate('RequiredPlaceHolder')}
               delimiters={tagInputDelimiters}

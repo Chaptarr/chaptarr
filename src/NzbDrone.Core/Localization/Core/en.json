@@ -1627,6 +1627,7 @@
   "ReleaseBranchCheckOfficialBranchMessage": "Branch {0} is not a valid Chaptarr release branch, you will not receive updates",
   "ReleaseDate": "Release Date",
   "ReleaseGroup": "Release Group",
+  "ReleaseProfileRequiredHelpText": "The release must contain at least one of these terms (case insensitive)",
   "ReleaseProfiles": "Release Profiles",
   "ReleasePriority": "Release priority",
   "ReleaseRejected": "Release Rejected",

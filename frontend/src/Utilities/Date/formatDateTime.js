@@ -34,7 +34,9 @@ function formatDateTime(date, dateFormat, timeFormat, { includeSeconds = false, 
   const formattedDate = moment(date).format(dateFormat);
   const formattedTime = formatTime(date, timeFormat, { includeMinuteZero: true, includeSeconds });
 
-  return `${relativeDay}${formattedDate} ${formattedTime}`;
+  const dateTime = `${formattedDate} ${formattedTime}`;
+
+  return relativeDay ? `${relativeDay}, ${dateTime}` : dateTime;
 }
 
 export default formatDateTime;

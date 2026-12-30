@@ -291,7 +291,7 @@
     "RenameBooksHelpText": "{appName} sẽ sử dụng tên tệp hiện có nếu việc đổi tên bị tắt",
     "Reorder": "Sắp xếp lại",
     "ReplaceIllegalCharacters": "Thay thế các ký tự bất hợp pháp",
-    "RequiredHelpText": "Bản phát hành phải chứa ít nhất một trong các điều khoản này (không phân biệt chữ hoa chữ thường)",
+    "ReleaseProfileRequiredHelpText": "Bản phát hành phải chứa ít nhất một trong các điều khoản này (không phân biệt chữ hoa chữ thường)",
     "RequiredPlaceHolder": "Thêm hạn chế mới",
     "RescanAfterRefreshHelpTextWarning": "{appName} sẽ không tự động phát hiện các thay đổi đối với tệp khi không được đặt thành 'Luôn luôn'",
     "RescanAuthorFolderAfterRefresh": "Quét lại thư mục phim sau khi làm mới",

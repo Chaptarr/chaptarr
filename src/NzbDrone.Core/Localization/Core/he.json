@@ -274,7 +274,7 @@
     "RenameBooksHelpText": "{appName} ישתמש בשם הקובץ הקיים אם שינוי שם אינו זמין",
     "Reorder": "להזמין מחדש",
     "ReplaceIllegalCharacters": "החלף תווים לא חוקיים",
-    "RequiredHelpText": "המהדורה חייבת להכיל לפחות אחד ממונחים אלה (חסר רישיות)",
+    "ReleaseProfileRequiredHelpText": "המהדורה חייבת להכיל לפחות אחד ממונחים אלה (חסר רישיות)",
     "RequiredPlaceHolder": "הוסף הגבלה חדשה",
     "RescanAfterRefreshHelpTextWarning": "{appName} לא יאתר אוטומטית שינויים בקבצים כאשר לא מוגדר כ'תמיד '",
     "RescanAuthorFolderAfterRefresh": "סרוק מחדש את תיקיית הסרט לאחר רענון",

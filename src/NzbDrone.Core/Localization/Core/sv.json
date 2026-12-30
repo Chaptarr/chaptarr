@@ -299,7 +299,7 @@
     "RenameBooksHelpText": "{appName} kommer att använda det befintliga filnamnet om namnbyte är avaktiverat",
     "Reorder": "Ändra ordning",
     "ReplaceIllegalCharacters": "Ersätt otillåtna tecken",
-    "RequiredHelpText": "Utgåvan måste innehålla minst en av dessa termer (skiftlägeskänsliga)",
+    "ReleaseProfileRequiredHelpText": "Utgåvan måste innehålla minst en av dessa termer (skiftlägeskänsliga)",
     "RequiredPlaceHolder": "Lägg till ny restriktion",
     "RescanAfterRefreshHelpTextWarning": "{appName} upptäcker inte automatiskt ändringar av filer när de inte är inställda på 'Alltid'",
     "RescanAuthorFolderAfterRefresh": "Skanna igenom filmmapp efter uppdatering",

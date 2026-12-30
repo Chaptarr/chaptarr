@@ -293,7 +293,7 @@
     "RenameBooksHelpText": "{appName} mun nota núverandi skráarheiti ef ekki er gert endurnafn á nafni",
     "Reorder": "Endurraða",
     "ReplaceIllegalCharacters": "Skiptu um ólöglega stafi",
-    "RequiredHelpText": "Útgáfan verður að innihalda að minnsta kosti einn af þessum hugtökum (lítt viðkvæm)",
+    "ReleaseProfileRequiredHelpText": "Útgáfan verður að innihalda að minnsta kosti einn af þessum hugtökum (lítt viðkvæm)",
     "RequiredPlaceHolder": "Bættu við nýjum takmörkunum",
     "RescanAfterRefreshHelpTextWarning": "{appName} finnur ekki sjálfkrafa breytingar á skrám þegar hann er ekki stilltur á „Alltaf“",
     "RescanAuthorFolderAfterRefresh": "Skanna aftur kvikmyndamöppu eftir endurnýjun",

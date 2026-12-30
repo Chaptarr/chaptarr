@@ -294,7 +294,7 @@
     "RenameBooksHelpText": "{appName} użyje istniejącej nazwy pliku, jeśli zmiana nazwy jest wyłączona",
     "Reorder": "Zmień kolejność",
     "ReplaceIllegalCharacters": "Zastąp niedozwolone znaki",
-    "RequiredHelpText": "Informacja musi zawierać co najmniej jeden z tych terminów (bez rozróżniania wielkości liter)",
+    "ReleaseProfileRequiredHelpText": "Informacja musi zawierać co najmniej jeden z tych terminów (bez rozróżniania wielkości liter)",
     "RequiredPlaceHolder": "Dodaj nowe ograniczenie",
     "RescanAfterRefreshHelpTextWarning": "{appName} nie wykryje automatycznie zmian w plikach, jeśli nie jest ustawiony na „Zawsze”",
     "RescanAuthorFolderAfterRefresh": "Przeskanuj ponownie folder filmowy po odświeżeniu",

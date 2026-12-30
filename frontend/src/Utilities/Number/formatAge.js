@@ -7,7 +7,9 @@ function formatAge(age, ageHours, ageMinutes) {
 
   if (age < 2 && ageHours) {
     if (ageHours < 2 && !!ageMinutes) {
-      return `${ageMinutes.toFixed(0)} ${ageHours === 1 ? translate('FormatAgeMinute') : translate('FormatAgeMinutes')}`;
+      const minutes = Math.round(ageMinutes);
+
+      return `${minutes} ${minutes === 1 ? translate('FormatAgeMinute') : translate('FormatAgeMinutes')}`;
     }
 
     return `${ageHours.toFixed(1)} ${ageHours === 1 ? translate('FormatAgeHour') : translate('FormatAgeHours')}`;
