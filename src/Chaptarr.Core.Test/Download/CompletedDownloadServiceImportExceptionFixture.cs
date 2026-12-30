@@ -144,7 +144,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 DispatchProxy.Create<ITrackedDownloadAlreadyImported, ThrowingProxy<ITrackedDownloadAlreadyImported>>(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             Assert.DoesNotThrow(() => subject.Import(trackedDownload));
 
@@ -189,7 +189,7 @@ namespace Chaptarr.Core.Test.Download
                 new PassthroughDownloadImportModeResolver(),
                 DispatchProxy.Create<ITrackedDownloadAlreadyImported, ThrowingProxy<ITrackedDownloadAlreadyImported>>(),
                 LogManager.GetCurrentClassLogger(),
-                NoopDownloadClientFileSnapshotService.Instance);
+                NoopDownloadClientFileSnapshotService.Instance, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
 
             subject.Import(trackedDownload);
 

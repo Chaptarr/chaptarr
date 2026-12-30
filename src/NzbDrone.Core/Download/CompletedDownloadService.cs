@@ -10,11 +10,13 @@ using NzbDrone.Common.EnvironmentInfo;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Instrumentation.Extensions;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Configuration;
 using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.Download.TrackedDownloads;
 using NzbDrone.Core.History;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.BookImport;
+using NzbDrone.Core.MediaFiles.ContentLanguage;
 using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser.Model;
@@ -41,6 +43,8 @@ namespace NzbDrone.Core.Download
 	        private readonly IDownloadImportModeResolver _downloadImportModeResolver;
 	        private readonly ITrackedDownloadAlreadyImported _trackedDownloadAlreadyImported;
 	        private readonly IDownloadClientFileSnapshotService _downloadClientFileSnapshotService;
+	        private readonly IFailedDownloadService _failedDownloadService;
+	        private readonly IConfigService _configService;
 	        private readonly Logger _logger;
 
 	        public CompletedDownloadService(IEventAggregator eventAggregator,
@@ -50,7 +54,9 @@ namespace NzbDrone.Core.Download
 	                                        IDownloadImportModeResolver downloadImportModeResolver,
 	                                        ITrackedDownloadAlreadyImported trackedDownloadAlreadyImported,
 	                                        Logger logger,
-	                                        IDownloadClientFileSnapshotService downloadClientFileSnapshotService)
+	                                        IDownloadClientFileSnapshotService downloadClientFileSnapshotService,
+	                                        IFailedDownloadService failedDownloadService,
+	                                        IConfigService configService)
 	        {
 	            _eventAggregator = eventAggregator;
 	            _historyService = historyService;
@@ -59,6 +65,8 @@ namespace NzbDrone.Core.Download
 	            _downloadImportModeResolver = downloadImportModeResolver;
 	            _trackedDownloadAlreadyImported = trackedDownloadAlreadyImported;
 	            _downloadClientFileSnapshotService = downloadClientFileSnapshotService;
+	            _failedDownloadService = failedDownloadService;
+	            _configService = configService;
 	            _logger = logger;
 	        }
 
@@ -186,6 +194,22 @@ namespace NzbDrone.Core.Download
 
                 var mismatch = importResults.FirstOrDefault(result => result.ImportDecision.Rejections
                     .Any(rejection => rejection.Category == GrabbedFormatMismatch.RejectionCategory))?.Errors.FirstOrDefault();
+                var languageMismatch = importResults.FirstOrDefault(result => result.ImportDecision.Rejections
+                    .Any(rejection => rejection.Category == ContentLanguageVerifier.RejectionCategory))?.Errors.FirstOrDefault();
+
+                // The download contains the wrong media type or the wrong language. Optionally treat it as a
+                // failed download so the release is blocklisted and an alternative is searched automatically.
+                var contentMismatch = languageMismatch ?? mismatch;
+                if (contentMismatch != null && _configService?.FailDownloadOnContentMismatch == true &&
+                    _failedDownloadService != null && _failedDownloadService.FailImport(trackedDownload, contentMismatch))
+                {
+                    _logger.Warn("Download {0} ({1}) marked as failed: {2}",
+                        trackedDownload.DownloadItem.Title, trackedDownload.DownloadItem.DownloadId, contentMismatch);
+                    PublishTrackedDownloadUpdated(trackedDownload);
+                    return;
+                }
+
+                mismatch ??= languageMismatch;
                 if (mismatch == null && importResults.All(result => result.Result == ImportResultType.Rejected &&
                     result.ImportDecision.Rejections.Any(rejection => rejection.IsQualityFilter)))
                 {

@@ -337,6 +337,10 @@ namespace NzbDrone.Core.Download.History
 
             history.Data.Add("DownloadClient", clientInfo?.Type);
             history.Data.Add("DownloadClientName", clientInfo?.Name);
+            if (message.TrackedDownload.PendingFailedRemoval)
+            {
+                history.Data.Add(DownloadHistory.PendingFailedRemovalKey, "true");
+            }
 
             _repository.Insert(history);
         }

@@ -10,6 +10,7 @@ namespace NzbDrone.Core.Download.History
     {
         public const string KeepSeedingKey = "keepSeeding";
         public const string PendingLabelChangeKey = "pendingDelugeLabelChange";
+        public const string PendingFailedRemovalKey = "pendingFailedRemoval";
 
         public bool ShouldKeepSeeding()
         {

@@ -80,6 +80,8 @@ namespace Chaptarr.Core.Test.Api
                     "get_CopyUsingHardlinks" => false,
                     "get_ImportExtraFiles" => false,
                     "get_ExtraFileExtensions" => null,
+                    "get_VerifyContentLanguageOnImport" => false,
+                    "get_FailDownloadOnContentMismatch" => false,
                     _ => throw new System.NotImplementedException(targetMethod?.Name)
                 };
             }

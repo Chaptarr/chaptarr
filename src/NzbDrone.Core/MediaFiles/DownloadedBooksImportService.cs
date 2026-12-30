@@ -16,6 +16,7 @@ using NzbDrone.Core.Download;
 using NzbDrone.Core.History;
 using NzbDrone.Core.MediaFiles.BookImport;
 using NzbDrone.Core.MediaFiles.BookImport.Services;
+using NzbDrone.Core.MediaFiles.ContentLanguage;
 using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.MediaFiles.TagExtraction;
 using NzbDrone.Core.Messaging.Events;
@@ -57,6 +58,7 @@ namespace NzbDrone.Core.MediaFiles
         private readonly Logger _logger;
         private readonly NzbDrone.Core.Queue.IQueueService _queueService;
         private readonly IConversionJobService _conversionJobService;
+        private readonly IContentLanguageVerifier _contentLanguageVerifier;
 
         public DownloadedBooksImportService(
             IDiskProvider diskProvider,
@@ -77,7 +79,8 @@ namespace NzbDrone.Core.MediaFiles
             IMediaInfoExtractor mediaInfoExtractor,
             Logger logger,
             NzbDrone.Core.Queue.IQueueService queueService,
-            IConversionJobService conversionJobService)
+            IConversionJobService conversionJobService,
+            IContentLanguageVerifier contentLanguageVerifier)
         {
             _diskProvider = diskProvider;
             _diskScanService = diskScanService;
@@ -98,6 +101,7 @@ namespace NzbDrone.Core.MediaFiles
             _logger = logger;
             _queueService = queueService ?? throw new ArgumentNullException(nameof(queueService));
             _conversionJobService = conversionJobService ?? throw new ArgumentNullException(nameof(conversionJobService));
+            _contentLanguageVerifier = contentLanguageVerifier;
         }
 
         public List<ImportResult> ProcessRootFolder(IDirectoryInfo directoryInfo)
@@ -211,6 +215,13 @@ namespace NzbDrone.Core.MediaFiles
             }
 
             var discovered = ReadFiles(mediaFiles, out var tagsByPath);
+
+            var languageMismatch = ContentLanguageMismatchResult(directoryInfo.FullName, author, downloadClientItem, remoteBook,
+                targetMedia, mediaFiles.Select(f => f.FullName), tagsByPath);
+            if (languageMismatch != null)
+            {
+                return new List<ImportResult> { languageMismatch };
+            }
 
             var targetBookIds = remoteBook?.Books?
                 .Select(b => b?.Id ?? 0)
@@ -411,6 +422,14 @@ namespace NzbDrone.Core.MediaFiles
             // Single-file download: build tags, match, and import
             var (tags, durationSeconds) = _metadataTagService.ReadAllTagsAndDuration(fileInfo);
             tags ??= new Dictionary<string, List<string>>();
+
+            var languageMismatch = ContentLanguageMismatchResult(fileInfo.FullName, author, downloadClientItem, remoteBook, targetMedia,
+                new[] { fileInfo.FullName }, new Dictionary<string, Dictionary<string, List<string>>> { [fileInfo.FullName] = tags });
+            if (languageMismatch != null)
+            {
+                return new List<ImportResult> { languageMismatch };
+            }
+
             var discovered = new[]
             {
                 new DiscoveredFileWithMetadata
@@ -1363,6 +1382,27 @@ namespace NzbDrone.Core.MediaFiles
             var localBook = new LocalBook { Path = path };
             var rejection = new Rejection(reason, RejectionType.Temporary);
             return new ImportResult(new ImportDecision<LocalBook>(localBook, rejection), reason);
+        }
+
+        // Content language verification only applies to downloads grabbed for a known author; manual
+        // imports stay unrestricted so users can still import a file in another language on purpose.
+        private ImportResult ContentLanguageMismatchResult(string path, Author author, DownloadClientItem downloadClientItem,
+            RemoteBook remoteBook, BookMediaType? targetMedia, IEnumerable<string> mediaPaths,
+            IReadOnlyDictionary<string, Dictionary<string, List<string>>> tagsByPath)
+        {
+            var targetAuthor = remoteBook?.Author ?? author;
+            if (_contentLanguageVerifier == null || downloadClientItem == null || targetAuthor == null)
+            {
+                return null;
+            }
+
+            var rejection = _contentLanguageVerifier.Verify(targetAuthor, targetMedia, mediaPaths, tagsByPath);
+            if (rejection == null)
+            {
+                return null;
+            }
+
+            return new ImportResult(new ImportDecision<LocalBook>(new LocalBook { Path = path }, rejection), rejection.Reason);
         }
 
         private ImportResult NoSupportedMediaFilesResult(string path, IReadOnlyCollection<IFileInfo> visibleFiles, BookMediaType? targetMedia = null, string releaseTitle = null, bool singleFile = false)

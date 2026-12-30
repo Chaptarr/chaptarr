@@ -262,7 +262,7 @@ namespace Chaptarr.Core.Test.Download
                             File.Exists(path) ? Array.Empty<string>() : new[] { "Required file missing" })).ToList();
                     }),
                     Proxy<IDownloadImportModeResolver>((_, _) => ImportMode.Copy),
-                    new TrackedDownloadAlreadyImported(logger), logger, snapshots);
+                    new TrackedDownloadAlreadyImported(logger), logger, snapshots, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
                 _service = new RetryFailedImportService(tracking, clients, mappings, completed, snapshots, null,
                     Proxy<ICommandResultReporter>((_, _) => null), events, logger);
             }

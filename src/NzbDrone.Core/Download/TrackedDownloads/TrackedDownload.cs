@@ -20,6 +20,9 @@ namespace NzbDrone.Core.Download.TrackedDownloads
         public bool CleanupCheckFailed { get; set; }
         public bool SlowCleanupProbeReported { get; set; }
         public bool CleanupDeletionRefused { get; set; }
+
+        // Failed while the client still needed the item (e.g. seeding); removal is retried once allowed.
+        public bool PendingFailedRemoval { get; set; }
         public bool AwaitingImportConfirmation { get; set; }
 
         public TrackedDownload()

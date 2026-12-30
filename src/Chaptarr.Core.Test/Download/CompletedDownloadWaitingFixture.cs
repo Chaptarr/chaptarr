@@ -569,7 +569,7 @@ namespace Chaptarr.Core.Test.Download
                     var runtime = Proxy<IRuntimeInfo>((method, args) => method.Name == "get_IsWindowsService" ? false :
                         throw new InvalidOperationException("Missing-source check attempted " + method.Name));
                     var importer = new DownloadedBooksImportService(disk, null, null, null, null, null, null, null, null, null,
-                        null, null, history, events, runtime, null, logger, queueService: global::Chaptarr.Core.Test.Common.ImportLifecycleStubs.EmptyQueue(), conversionJobService: global::Chaptarr.Core.Test.Common.ImportLifecycleStubs.NoConversionJobs());
+                        null, null, history, events, runtime, null, logger, queueService: global::Chaptarr.Core.Test.Common.ImportLifecycleStubs.EmptyQueue(), conversionJobService: global::Chaptarr.Core.Test.Common.ImportLifecycleStubs.NoConversionJobs(), contentLanguageVerifier: null);
                     var snapshots = new DownloadClientFileSnapshotService(new DownloadClientFileSnapshotRepository(database, events), disk, logger);
                     var item = new DownloadClientItem { DownloadId = "waiting", Title = "Dune", Status = DownloadItemStatus.Completed,
                         OutputPath = new OsPath(directory), FilePaths = paths, FileListConfidence = DownloadClientFileListConfidence.Authoritative,
@@ -609,7 +609,7 @@ namespace Chaptarr.Core.Test.Download
                             (Author)args[2], (DownloadClientItem)args[3], (RemoteBook)args[4], (bool)args[5]);
                     });
                     var subject = new CompletedDownloadService(events, history, provider, importService, mode,
-                        new TrackedDownloadAlreadyImported(logger, media), logger, snapshots);
+                        new TrackedDownloadAlreadyImported(logger, media), logger, snapshots, failedDownloadService: global::Chaptarr.Core.Test.Download.NoopFailedDownloadService.Instance, configService: null);
                     check(subject, tracked, counters);
                 }
                 finally
