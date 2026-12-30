@@ -3,14 +3,15 @@ import React, { Component } from 'react';
 import { connect } from 'react-redux';
 import { createSelector } from 'reselect';
 import { restart, shutdown } from 'Store/Actions/systemActions';
+import createSystemStatusSelector from 'Store/Selectors/createSystemStatusSelector';
 import PageHeaderActionsMenu from './PageHeaderActionsMenu';
 
 function createMapStateToProps() {
   return createSelector(
-    (state) => state.system.status,
-    (status) => {
+    createSystemStatusSelector(),
+    ({ authentication }) => {
       return {
-        formsAuth: status.item.authentication === 'forms'
+        showLogout: ['forms', 'oidc', 'plex'].includes(authentication)
       };
     }
   );

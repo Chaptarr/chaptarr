@@ -105,11 +105,15 @@ COPY docker-entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 WORKDIR /app
-COPY --from=build /app .
+COPY --from=build /app /app/bin/
 
 # Set app permissions at build time
-RUN chmod -R 755 /app
+RUN chmod -R 755 /app/bin
+
+COPY package_info /app/package_info
+RUN test -s /app/bin/Chaptarr.dll && test -s /app/bin/UI/index.html && \
+    test "$(cat /app/package_info && printf .)" = "$(printf 'UpdateMethod=docker\nBranch=develop\n.')"
 
 EXPOSE 8789
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["dotnet", "/app/Chaptarr.dll", "-nobrowser", "-data=/config"]
+CMD ["dotnet", "/app/bin/Chaptarr.dll", "-nobrowser", "-data=/config"]

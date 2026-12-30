@@ -45,18 +45,19 @@ namespace Chaptarr.Core.Test.Update
             }
         }
 
-        [Test]
-        public void successful_empty_feed_keeps_installed_release_notes()
+        [TestCase("develop")]
+        [TestCase("main")]
+        public void successful_empty_feed_keeps_installed_release_notes(string branch)
         {
             var requests = new List<HttpRequest>();
             var subject = CreateSubject(new List<UpdatePackage>(), false, requests);
             var current = new Version("0.9.1001");
 
-            var result = subject.GetRecentUpdates("develop", current, new Version("0.9.1000"));
+            var result = subject.GetRecentUpdates(branch, current, new Version("0.9.1000"));
 
             Assert.That(result.Single().Version, Is.EqualTo(current));
             Assert.That(result.Single().Changes.New, Is.Not.Empty);
-            Assert.That(requests.Single().Url.FullUri, Does.StartWith("https://services.chaptarr.com/v1/update/develop/changes?"));
+            Assert.That(requests.Single().Url.FullUri, Does.StartWith($"https://services.chaptarr.com/v1/update/{branch}/changes?"));
             Assert.That(requests.Single().Url.FullUri, Does.Contain("prevVersion=0.9.1000"));
         }
 

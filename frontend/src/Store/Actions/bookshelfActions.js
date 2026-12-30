@@ -21,9 +21,12 @@ export const section = 'bookshelf';
 // library never has to send every book at once.
 const BOOK_BATCH_DELAY_MS = 50;
 const MAX_AUTHORS_PER_BOOK_REQUEST = 50;
+// Limit pending deletion IDs even if repeated changes invalidate the counts request.
+const MAX_PENDING_DELETIONS = 512;
 
 let pendingAuthorIds = { audiobook: new Set(), ebook: new Set() };
 const requestedBookKeys = new Map();
+const mountedBookKeys = new Set();
 let pendingFlushTimeout = null;
 let bookRequestGeneration = 0;
 const inflightRequests = new Map();
@@ -46,10 +49,12 @@ export const defaultState = {
   countsGeneration: 0,
   bookLoadGeneration: 0,
   changeVersion: 0,
+  deletedBookIds: new Set(),
   loadedBookKeys: {},
   errorsByBookKey: {},
   booksByKey: {},
   pendingBookUpdates: {},
+  savingBookIdsByKey: {},
   sortKey: 'sortName',
   sortDirection: sortDirections.ASCENDING,
   secondarySortKey: 'sortName',
@@ -143,9 +148,27 @@ export function getBookshelfBookKey(mediaType, authorId) {
   return `${mediaType}-${authorId}`;
 }
 
+export function registerBookshelfRow(key) {
+  mountedBookKeys.add(key);
+  return () => mountedBookKeys.delete(key);
+}
+
 function getBookRowKey(state, { authorId, id }) {
-  return authorId ? getBookshelfBookKey(state.selectedMediaType, authorId) :
-    Object.keys(state.booksByKey).find((key) => state.booksByKey[key].some((book) => book.id === id));
+  if (authorId) {
+    return getBookshelfBookKey(state.selectedMediaType, authorId);
+  }
+
+  const contains = (key) => state.booksByKey[key].some((book) => book.id === id);
+  return Object.keys(state.loadedBookKeys).find(contains) ||
+    Object.keys(state.booksByKey).find((key) => !state.loadedBookKeys[key] && contains(key));
+}
+
+export function withoutDeletedBooks(books, deletedBookIds) {
+  if (!deletedBookIds.size || !books?.some((book) => deletedBookIds.has(book.id))) {
+    return books;
+  }
+
+  return books.filter((book) => !deletedBookIds.has(book.id));
 }
 
 function requestBookshelfBooks(getState, dispatch, authorIds, mediaType, generation) {
@@ -202,14 +225,16 @@ function requestBookshelfBooks(getState, dispatch, authorIds, mediaType, generat
     }
 
     const { bookshelf } = getState();
+    const booksByKey = { ...bookshelf.booksByKey };
     const errorsByBookKey = { ...bookshelf.errorsByBookKey };
     const pendingBookUpdates = { ...bookshelf.pendingBookUpdates };
     ownedKeys.forEach((key) => {
       requestedBookKeys.delete(key);
+      delete booksByKey[key];
       errorsByBookKey[key] = xhr;
       delete pendingBookUpdates[key];
     });
-    dispatch(set({ section, errorsByBookKey, pendingBookUpdates }));
+    dispatch(set({ section, booksByKey, errorsByBookKey, pendingBookUpdates }));
   });
 
   trackRequest(inflightRequests, entry, entry);
@@ -246,12 +271,18 @@ function reconcileShelfRows(previous, authorBookCounts, mediaType, changedAuthor
   const pendingBookUpdates = {};
   Object.entries(previous.authorBookCounts).forEach(([authorId, previousCount]) => {
     const key = getBookshelfBookKey(mediaType, authorId);
+    const books = withoutDeletedBooks(previous.booksByKey[key], previous.deletedBookIds);
     const loaded = previous.loadedBookKeys[key];
     // The loaded row can already reflect a deletion that the previous counts did not include.
-    const cachedCount = loaded ? previous.booksByKey[key].length : previousCount;
-    if (!refreshAll && cachedCount === authorBookCounts[authorId] && !changedAuthors.has(Number(authorId))) {
+    const cachedCount = loaded ? books.length : previousCount;
+    const unchanged = !refreshAll && cachedCount === authorBookCounts[authorId] && !changedAuthors.has(Number(authorId));
+
+    // Only mounted rows will request replacements. Release invalidated offscreen books immediately.
+    if (books && authorBookCounts[authorId] && ((unchanged && loaded) || mountedBookKeys.has(key))) {
+      booksByKey[key] = books;
+    }
+    if (unchanged) {
       if (loaded) {
-        booksByKey[key] = previous.booksByKey[key];
         loadedBookKeys[key] = true;
       }
       if (previous.errorsByBookKey[key]) {
@@ -265,7 +296,7 @@ function reconcileShelfRows(previous, authorBookCounts, mediaType, changedAuthor
       pendingAuthorIds[mediaType].delete(Number(authorId));
     }
   });
-  return { booksByKey, loadedBookKeys, errorsByBookKey, pendingBookUpdates };
+  return { booksByKey, loadedBookKeys, errorsByBookKey, pendingBookUpdates, deletedBookIds: new Set() };
 }
 
 //
@@ -416,6 +447,7 @@ export const actionHandlers = handleThunks({
       countsGeneration: bookRequestGeneration,
       isFetching: false,
       error: null,
+      deletedBookIds: new Set(),
       loadedBookKeys: {},
       errorsByBookKey: {}
     }));
@@ -472,25 +504,44 @@ export const actionHandlers = handleThunks({
 export const reducers = createHandleActions({
 
   [UPDATE_ITEM]: function(state, { payload }) {
-    const { section: bookSection, updateOnly, ...changes } = payload;
+    const { section: bookSection, updateOnly, id, isSaving, ...changes } = payload;
     const [baseSection, rowKey] = bookSection.split('.');
-    let key = rowKey;
-    if (baseSection === 'books') {
-      if (changes.mediaType && changes.mediaType !== state.selectedMediaType) {
-        return state;
-      }
-      key = getBookRowKey(state, changes);
-    } else if (baseSection !== section) {
+    if (baseSection !== section && baseSection !== 'books') {
       return state;
     }
 
+    // Only the shelf PUT owns the spinner. A reload can replace or evict the row before it settles.
+    if (baseSection === section && isSaving != null) {
+      const savingBookIdsByKey = { ...state.savingBookIdsByKey };
+      const ids = new Set(savingBookIdsByKey[rowKey]);
+      if (isSaving) {
+        ids.add(id);
+      } else {
+        ids.delete(id);
+      }
+      if (ids.size) {
+        savingBookIdsByKey[rowKey] = ids;
+      } else {
+        delete savingBookIdsByKey[rowKey];
+      }
+      state = { ...state, savingBookIdsByKey };
+    }
+
+    if (isSaving != null && !Object.keys(changes).length) {
+      return state;
+    }
+    if (baseSection === 'books' && changes.mediaType && changes.mediaType !== state.selectedMediaType) {
+      return state;
+    }
+
+    const key = baseSection === 'books' ? getBookRowKey(state, payload) : rowKey;
     const pending = state.pendingBookUpdates[key];
     const pendingBookUpdates = pending ? {
       ...state.pendingBookUpdates,
-      [key]: { ...pending, [changes.id]: { ...pending[changes.id], ...changes } }
+      [key]: { ...pending, [id]: { ...pending[id], ...changes } }
     } : state.pendingBookUpdates;
     const books = state.booksByKey[key];
-    const index = books?.findIndex((book) => book.id === changes.id) ?? -1;
+    const index = books?.findIndex((book) => book.id === id) ?? -1;
     if (index < 0) {
       return pending ? { ...state, pendingBookUpdates } : state;
     }
@@ -505,12 +556,23 @@ export const reducers = createHandleActions({
       return state;
     }
 
-    const key = getBookRowKey(state, payload);
-    const books = state.booksByKey[key];
-    const remaining = books?.filter((book) => book.id !== payload.id);
-    const booksByKey = remaining?.length === books?.length ? state.booksByKey : { ...state.booksByKey, [key]: remaining };
+    const changeVersion = state.changeVersion + 1;
+    if (!state.authorBookCountsMediaType) {
+      return { ...state, changeVersion };
+    }
 
-    return { ...state, booksByKey, changeVersion: state.changeVersion + 1 };
+    // Hide every copy immediately, including a moved book in its old row.
+    // Prune cached rows together when counts arrive or the pending set fills up.
+    const deletedBookIds = new Set(state.deletedBookIds).add(payload.id);
+    if (deletedBookIds.size < MAX_PENDING_DELETIONS) {
+      return { ...state, changeVersion, deletedBookIds };
+    }
+
+    const booksByKey = {};
+    Object.keys(state.booksByKey).forEach((key) => {
+      booksByKey[key] = withoutDeletedBooks(state.booksByKey[key], deletedBookIds);
+    });
+    return { ...state, booksByKey, changeVersion, deletedBookIds: new Set() };
   },
 
   [SET_BOOKSHELF_SORT]: createSetClientSideCollectionSortReducer(section),

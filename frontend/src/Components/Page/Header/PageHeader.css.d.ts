@@ -3,6 +3,7 @@
 interface CssExports {
   'donate': string;
   'header': string;
+  'headerButton': string;
   'logo': string;
   'logoContainer': string;
   'logoLink': string;

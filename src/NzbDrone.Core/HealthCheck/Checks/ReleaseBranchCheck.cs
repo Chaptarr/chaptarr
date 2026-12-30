@@ -19,11 +19,11 @@ namespace NzbDrone.Core.HealthCheck.Checks
 
         public override HealthCheck Check()
         {
-            var currentBranch = _configFileService.Branch.ToLower();
+            var currentBranch = _configFileService.Branch;
 
-            if (!Enum.GetNames(typeof(ReleaseBranches)).Any(x => x.ToLower() == currentBranch))
+            if (!Enum.GetNames<ReleaseBranches>().Contains(currentBranch, StringComparer.OrdinalIgnoreCase))
             {
-                return new HealthCheck(GetType(), HealthCheckResult.Warning, string.Format(_localizationService.GetLocalizedString("ReleaseBranchCheckOfficialBranchMessage"), _configFileService.Branch), "#branch-is-not-a-valid-release-branch");
+                return new HealthCheck(GetType(), HealthCheckResult.Warning, string.Format(_localizationService.GetLocalizedString("ReleaseBranchCheckOfficialBranchMessage"), currentBranch), "#branch-is-not-a-valid-release-branch");
             }
 
             return new HealthCheck(GetType());
@@ -31,10 +31,8 @@ namespace NzbDrone.Core.HealthCheck.Checks
 
         public enum ReleaseBranches
         {
-            // ToDo Enable Master as valid once released
-            //Master,
-            Develop,
-            Nightly
+            Main,
+            Develop
         }
     }
 }

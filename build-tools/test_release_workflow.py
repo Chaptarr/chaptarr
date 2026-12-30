@@ -11,18 +11,23 @@ from version_guard import promotion_order
 
 BAKED = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
+MAIN = "sha256:" + "c" * 64
 SHA = "1" * 40
 NAMES = ["a/chaptarr", "b/chaptarr"]
 
 
 class FakeHub:
     def __init__(self):
-        self.refs = {(name, BAKED): BAKED for name in NAMES}
+        self.refs = {(name, digest): digest for name in NAMES for digest in (BAKED, MAIN)}
+        self.manifests = {}
         self.writes = []
         self.broken = None
 
     def read(self, image, tag):
         return self.refs.get((image, tag))
+
+    def inspect(self, image, digest):
+        return self.manifests[image, digest]
 
     def copy(self, image, digest, tags):
         if image == self.broken:
@@ -36,38 +41,103 @@ def release(version, *, prerelease=True, draft=False):
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
-    def test_release_version_cannot_be_replaced_in_either_namespace(self):
+    def test_release_build_and_verification_precede_git_tag_and_publication(self):
+        release_yaml = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("\n  image:\n    needs: [preflight, validate]\n", release_yaml)
+        self.assertIn("\n  tag:\n    needs: [preflight, image]\n", release_yaml)
+        self.assertIn("\n  publish:\n    needs: [preflight, image, tag]\n", release_yaml)
+        publish_yaml = Path(".github/workflows/docker-publish.yml").read_text(encoding="utf-8")
+        build, _, retag = publish_yaml.partition("\n  retag:\n")
+        self.assertIn("release_images.py verify-build", build)
+        self.assertNotIn("release_workflow.py verify-tag", build)
+        self.assertIn("release_workflow.py verify-tag", retag)
+
+    def test_neither_immutable_version_tag_can_be_replaced_in_either_namespace(self):
+        for name in NAMES:
+            for tag in ("0.9.1001", "0.9.1001-main"):
+                with self.subTest(name=name, tag=tag):
+                    hub = FakeHub()
+                    hub.refs[name, tag] = OTHER
+                    with self.assertRaisesRegex(ValueError, f"Refusing to overwrite {name}:{tag}"):
+                        images.publish(hub, NAMES, "0.9.1001", BAKED, MAIN)
+                    self.assertEqual(hub.writes, [])
+
+    def test_publish_requires_both_built_digests_in_both_namespaces_before_any_write(self):
         hub = FakeHub()
-        hub.refs[NAMES[1], "0.9.1001"] = OTHER
-        with self.assertRaisesRegex(ValueError, "Refusing to overwrite b/chaptarr:0.9.1001"):
-            images.publish(hub, NAMES, "0.9.1001", BAKED)
+        del hub.refs[NAMES[1], MAIN]
+        with self.assertRaisesRegex(ValueError, f"Built image {NAMES[1]}@{MAIN} is not available"):
+            images.publish(hub, NAMES, "0.9.1001", BAKED, MAIN)
         self.assertEqual(hub.writes, [])
 
-    def test_same_digest_is_reused_and_develop_alias_can_advance(self):
+    def test_partial_publication_reuses_immutable_tags_and_only_advances_develop(self):
         hub = FakeHub()
-        hub.refs.update({(name, "develop"): OTHER for name in NAMES})
+        hub.refs.update({(name, tag): OTHER for name in NAMES for tag in ("develop", "latest", "main")})
+        hub.broken = NAMES[1]
         with contextlib.redirect_stdout(io.StringIO()):
-            images.publish(hub, NAMES, "0.9.1001", BAKED)
-            self.assertEqual(hub.writes, [(name, ("0.9.1001",)) for name in NAMES] +
-                             [(name, ("develop",)) for name in NAMES])
+            with self.assertRaisesRegex(ValueError, "fixture registry permission error"):
+                images.publish(hub, NAMES, "0.9.1001", BAKED, MAIN)
+            self.assertEqual(hub.writes, [(NAMES[0], ("0.9.1001",))])
+            hub.broken = None
             hub.writes.clear()
-            images.publish(hub, NAMES, "0.9.1001", BAKED)
+            images.publish(hub, NAMES, "0.9.1001", BAKED, MAIN)
+            self.assertEqual(hub.writes, [(NAMES[1], ("0.9.1001",))] +
+                             [(name, ("0.9.1001-main",)) for name in NAMES] +
+                             [(name, ("develop",)) for name in NAMES])
+            for name in NAMES:
+                self.assertEqual(hub.refs[name, "0.9.1001"], BAKED)
+                self.assertEqual(hub.refs[name, "0.9.1001-main"], MAIN)
+                self.assertEqual(hub.refs[name, "develop"], BAKED)
+                self.assertEqual(hub.refs[name, "latest"], OTHER)
+                self.assertEqual(hub.refs[name, "main"], OTHER)
+            hub.writes.clear()
+            images.publish(hub, NAMES, "0.9.1001", BAKED, MAIN)
             self.assertEqual(hub.writes, [])
 
-    def test_version_must_exist_in_both_namespaces_and_agree_before_any_copy(self):
+    def test_build_verification_checks_shared_layers_per_platform_and_ignores_attestations(self):
         hub = FakeHub()
+        platforms = {"linux/amd64", "linux/arm64", "linux/arm/v7"}
+        descriptors = [{"os": "linux", "architecture": "amd64"},
+                       {"os": "linux", "architecture": "arm64", "variant": "v8"},
+                       {"os": "linux", "architecture": "arm", "variant": "v7"}]
+        for channel, digest in (("develop", BAKED), ("main", MAIN)):
+            manifests = [{"platform": {"os": "unknown", "architecture": "unknown"},
+                          "annotations": {"vnd.docker.reference.type": "attestation-manifest"}}]
+            for platform in descriptors:
+                arch = platform["architecture"]
+                child = f"{channel}-{arch}"
+                manifests.append({"platform": platform, "digest": child})
+                hub.manifests[NAMES[0], child] = {"layers": [{"digest": arch}, {"digest": channel}]}
+            hub.manifests[NAMES[0], digest] = {"manifests": manifests}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            images.verify_build(hub, NAMES, "0.9.1001", BAKED, MAIN, platforms)
+            for platform in platforms:
+                self.assertIn(f"distinct channel layer for {platform}", log.getvalue())
+        main_arm = hub.manifests[NAMES[0], "main-arm"]
+        main_arm["layers"][0]["digest"] = "wrong application layer"
+        with self.assertRaisesRegex(ValueError, "linux/arm/v7 must differ only in the final package_info layer"):
+            images.verify_build(hub, NAMES, "0.9.1001", BAKED, MAIN, platforms)
+        hub.manifests[NAMES[0], MAIN]["manifests"].pop()
+        with self.assertRaisesRegex(ValueError, "expected.*linux/arm/v7"):
+            images.verify_build(hub, NAMES, "0.9.1001", BAKED, MAIN, platforms)
+        self.assertEqual(hub.writes, [])
+
+    def test_stable_candidate_must_exist_in_both_namespaces_and_agree_before_any_copy(self):
+        hub = FakeHub()
+        hub.refs.update({(name, "0.9.1001"): BAKED for name in NAMES})
+        for check_only in (False, True):
+            with self.assertRaisesRegex(ValueError, "Stable candidate 0.9.1001-main.*both update channels"):
+                images.promote(hub, NAMES, "0.9.1001", check_only=check_only)
+        hub.refs[NAMES[0], "0.9.1001-main"] = MAIN
         with self.assertRaisesRegex(ValueError, "must exist and agree"):
             images.promote(hub, NAMES, "0.9.1001")
-        hub.refs[NAMES[0], "0.9.1001"] = BAKED
-        with self.assertRaisesRegex(ValueError, "must exist and agree"):
-            images.promote(hub, NAMES, "0.9.1001")
-        hub.refs[NAMES[1], "0.9.1001"] = OTHER
+        hub.refs[NAMES[1], "0.9.1001-main"] = OTHER
         with self.assertRaisesRegex(ValueError, "must exist and agree"):
             images.promote(hub, NAMES, "0.9.1001")
         self.assertEqual(hub.writes, [])
 
     def test_half_completed_promotion_retries_only_the_unfinished_namespace(self):
         hub = FakeHub()
+        hub.refs.update({(name, "0.9.1001-main"): MAIN for name in NAMES})
         hub.refs.update({(name, "0.9.1001"): BAKED for name in NAMES})
         hub.broken = NAMES[1]
         with contextlib.redirect_stdout(io.StringIO()):
@@ -78,7 +148,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             hub.writes.clear()
             images.promote(hub, NAMES, "0.9.1001")
             self.assertEqual(hub.writes, [(NAMES[1], ("latest", "main"))])
-            self.assertTrue(all(hub.refs[name, tag] == BAKED for name in NAMES for tag in ("latest", "main")))
+            self.assertTrue(all(hub.refs[name, tag] == MAIN for name in NAMES for tag in ("latest", "main")))
             hub.writes.clear()
             images.promote(hub, NAMES, "0.9.1001", check_only=True)
             self.assertEqual(hub.writes, [])

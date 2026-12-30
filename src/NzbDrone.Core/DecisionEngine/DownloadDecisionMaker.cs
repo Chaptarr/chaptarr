@@ -637,6 +637,23 @@ namespace NzbDrone.Core.DecisionEngine
                 .Where(book => book?.Author != null)
                 .ToList() ?? new List<Book>();
 
+            RemoteBook remoteBook = null;
+            try
+            {
+                return remoteBook = MapRssCandidates(report, parsedBookInfo, books, catalogPreparation);
+            }
+            finally
+            {
+                // Candidates are loaded afresh, with every edition, for each release, and the batch's catalog
+                // preparation caches prepared books by reference, so these copies are never looked up again yet
+                // stay until the batch ends (1,414 copies of 106 books, holding 99,876 editions, after one RSS
+                // sync of 143 releases). Keep only the books the mapping returns.
+                catalogPreparation.Forget(books.Where(book => remoteBook?.Books?.Any(kept => ReferenceEquals(kept, book)) != true));
+            }
+        }
+
+        private RemoteBook MapRssCandidates(ReleaseInfo report, ParsedBookInfo parsedBookInfo, List<Book> books, ReleaseTitleMatchScorer.CatalogPreparation catalogPreparation)
+        {
             var matches = books
                 .GroupBy(book => new { book.AuthorId, book.MediaType })
                 .Select(group =>

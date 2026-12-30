@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Chaptarr.Api.V1.Indexers;
+using Chaptarr.Core.Test.Common;
 using NLog;
 using NLog.Config;
 using NLog.Targets;
@@ -225,6 +226,88 @@ namespace Chaptarr.Core.Test.DecisionEngine
             }, parsing, books, fts, new NoOpCustomFormatCalculationService(), new NoOpRemoteBookAggregationService(),
                 new NoOpReleaseNarratorMetadataEnricher(), config, logger);
             return (maker, books);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void rss_should_release_discarded_candidates_before_the_next_report(bool failFirstMapping)
+        {
+            var author = new Author { Id = 1, Name = "Test Writer" };
+            Book Candidate(int id, string title, string workId) => new Book
+            {
+                Id = id, AuthorId = author.Id, Author = author, Title = title, HardcoverBookId = workId,
+                MediaType = BookMediaType.Audiobook,
+                Editions = new List<Edition> { new() { Id = 100 + id, BookId = id, Title = title, Monitored = true } }
+            };
+
+            // The author catalog and each report get distinct instances of the same rows.
+            List<Book> LoadBooks() => new()
+            {
+                Candidate(1, "Paper Lanterns", "hc:101"),
+                Candidate(2, "Paper Lanterns", "hc:101"),
+                Candidate(3, "Winter Garden", "hc:102")
+            };
+
+            var parsing = new TestParsingService();
+            var catalog = CatalogBookService.Create(LoadBooks());
+            var fts = new TestEditionFtsRepository();
+            fts.Recalls.AddRange(Enumerable.Range(1, 3).Select(id => new BookFtsMatch { BookId = id }));
+            WeakReference[] firstCandidates = null;
+            bool[] aliveDuringBatch = null;
+            fts.OnRecall = () =>
+            {
+                parsing.MappedBooks = LoadBooks();
+                if (firstCandidates == null)
+                {
+                    firstCandidates = parsing.MappedBooks.Select(book => new WeakReference(book)).ToArray();
+                    return;
+                }
+
+                GC.Collect();
+                aliveDuringBatch = firstCandidates.Select(candidate => candidate.IsAlive).ToArray();
+            };
+
+            var faultInjected = false;
+            var config = InterfaceProxy.Proxy<IConfigService>((method, args) =>
+            {
+                // Strictness is read after the candidates are scored, while their preparation is cached.
+                if (method.Name != "get_BookMatchingStrictness")
+                {
+                    throw new NotSupportedException(method.Name);
+                }
+
+                if (failFirstMapping && !faultInjected)
+                {
+                    faultInjected = true;
+                    throw new InvalidOperationException("Failed to read matching settings");
+                }
+
+                return BookMatchingStrictness.Balanced;
+            });
+            var maker = new DownloadDecisionMaker(Array.Empty<IDecisionEngineSpecification>(), parsing, catalog, fts,
+                new NoOpCustomFormatCalculationService(), new NoOpRemoteBookAggregationService(),
+                new NoOpReleaseNarratorMetadataEnricher(), config, LogManager.GetCurrentClassLogger());
+            var reports = new[] { "Paper Lanterns", "Winter Garden" }.Select(title => new ReleaseInfo
+            {
+                Title = $"{author.Name} - {title} [M4B]", Author = author.Name, Indexer = "Fixture", Guid = title
+            }).ToList();
+
+            var decisions = maker.GetRssDecision(reports);
+
+            Assert.That(fts.Requests, Has.Count.EqualTo(2));
+            Assert.That(faultInjected, Is.EqualTo(failFirstMapping));
+            Assert.That(decisions.Select(d => d.RemoteBook.Books.Single().Id), Is.EqualTo(failFirstMapping ? new[] { 3 } : new[] { 1, 2, 3 }));
+            Assert.That(decisions.Last().RemoteBook.Release, Is.SameAs(reports[1]));
+            foreach (var decision in decisions)
+            {
+                Assert.That(decision.Approved, Is.True);
+                var remote = decision.RemoteBook;
+                var book = remote.Books.Single();
+                Assert.That(remote.SearchCriteriaMatch.Book, Is.SameAs(book));
+                Assert.That(remote.TargetEditionIds[book.Id], Is.EqualTo(100 + book.Id));
+            }
+
+            Assert.That(aliveDuringBatch, Is.EqualTo(new[] { !failFirstMapping, !failFirstMapping, false }));
         }
 
         [Test]

@@ -20,12 +20,22 @@ const signalR = new SignalRConnector.WrappedComponent({
   dispatchRemoveItem: (resource) => store.dispatch(removeItem(resource))
 });
 
+let sortCalls = 0;
+
 window.shelfFixture = {
+  sortCalls: () => sortCalls,
   async start(authors) {
     await fetchTranslations();
     store.dispatch(set({
       section: 'authors',
       items: authors,
+      sortPredicates: {
+        ...store.getState().authors.sortPredicates,
+        sortName: (author) => {
+          sortCalls++;
+          return author.sortName;
+        }
+      },
       itemMap: Object.fromEntries(authors.map((author, index) => [author.id, index])),
       isPopulated: true
     }));

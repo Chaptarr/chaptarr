@@ -5,6 +5,9 @@
 *.sh text eol=lf
 distribution/osx/Chaptarr text eol=lf
 
+# The Docker build checks the exact bytes of package_info, including LF line endings.
+/package_info text eol=lf
+
 # Custom for Visual Studio
 *.cs     diff=csharp
 *.sln    merge=union
