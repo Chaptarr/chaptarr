@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using NzbDrone.Common.Disk;
 using NzbDrone.Core.MediaFiles.Commands;
@@ -25,6 +26,17 @@ namespace Chaptarr.Core.Test.MediaFiles
     public class EBookTagServiceFixture
     {
         private static readonly NLog.Logger Logger = LogManager.GetLogger("ebook-read");
+
+        [TestCase(typeof(OperationCanceledException))]
+        [TestCase(typeof(TaskCanceledException))]
+        [TestCase(typeof(OutOfMemoryException))]
+        public void interrupted_reads_must_not_become_per_file_rejections(Type failure)
+        {
+            var error = (Exception)Activator.CreateInstance(failure);
+            var file = Proxy<IFileInfo>((method, _) => method.Name == "get_Extension" ? throw error : "Book.epub");
+            var reader = new EBookTagService(null, null, null, null, null, Logger);
+            Assert.That(Assert.Catch(() => reader.ReadAllTags(file)), Is.SameAs(error));
+        }
 
         [TestCase(".epub")]
         [TestCase(".kepub")]
