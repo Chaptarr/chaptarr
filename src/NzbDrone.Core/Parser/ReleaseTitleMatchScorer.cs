@@ -1633,6 +1633,10 @@ namespace NzbDrone.Core.Parser
                     .Distinct(StringComparer.OrdinalIgnoreCase).Select(Tokenize).ToList()
             };
             AddTitleVariants(context.PrimaryVariants, context.PrimaryTitle, book);
+            foreach (var title in book?.SearchTitles ?? Array.Empty<string>())
+            {
+                AddVariant(context.PrimaryVariants, title);
+            }
 
             // Shortened titles retain the selected edition's language; sibling checks reject ambiguous bases.
             var editionTitle = NormalizeExpandedVariant(GetSelectedEditionTitle(book));

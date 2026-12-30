@@ -10,6 +10,32 @@ namespace Chaptarr.Core.Test.Parser
     [TestFixture]
     public class ReleaseTitleMatchScorerFixture
     {
+        [TestCase("The Hobbit: 75th Anniversary Edition", "O Hobbit", "J.R.R. Tolkien", "O Hobbit - J R R Tolkien [1937]", true)]
+        [TestCase("The Hunger Games", "Jogos Vorazes", "Suzanne Collins", "Suzanne Collins - Jogos Vorazes", true)]
+        [TestCase("Catching Fire", "Em Chamas", "Suzanne Collins", "Suzanne Collins - Em Chamas", true)]
+        [TestCase("Mockingjay", "A Esperança", "Suzanne Collins", "Suzanne Collins - A Esperança", true)]
+        [TestCase("Catching Fire", "Em Chamas", "Suzanne Collins", "Bernard Cornwell - Terra em Chamas", false)]
+        [TestCase("Catching Fire", "Em Chamas", "Suzanne Collins", "Stranger Things - Em Chamas", false)]
+        public void translated_ebook_titles_use_normal_release_scoring(string title, string translated, string author, string release, bool accepted)
+        {
+            var book = new Book
+            {
+                Id = 1, Title = title, MediaType = BookMediaType.Ebook, Author = new Author { Name = author },
+                Editions = new List<Edition> { new Edition { Title = title, Monitored = true } }
+            };
+            var titles = NzbDrone.Core.IndexerSearch.ReleaseSearchService.TranslatedTitles("eng, por", new[]
+            {
+                new Edition { Id = 2, Language = "por", Title = translated, IsEbook = true },
+                new Edition { Id = 3, Language = "por", Title = translated, IsEbook = true },
+                new Edition { Language = "fra", Title = "Other", IsEbook = true },
+                new Edition { Language = "eng", Title = "Audio" }
+            });
+            Assert.That(titles, Is.EqualTo(new[] { translated }));
+            var result = ReleaseTitleMatchScorer.FindBestMatch(release, author, new[] { book.WithSearchTitles(titles) });
+            Assert.That(result?.IsMatch == true, Is.EqualTo(accepted));
+            Assert.That(book.SearchTitles, Is.Empty);
+        }
+
         [TestCase("Radio Theatre")]
         [TestCase("Radio Theater")]
         [TestCase("Dramatization")]

@@ -54,6 +54,7 @@ function EditMetadataProfileModalContent(props) {
     skipMissingIdentifierOmnibus,
     skipOmnibus,
     allowedLanguages,
+    searchLanguages,
     ignored,
     minPages
   } = item;
@@ -241,6 +242,19 @@ function EditMetadataProfileModalContent(props) {
                       onChange={onInputChange}
                     />
                   </FormGroup>
+              }
+
+              {!isAudiobook &&
+                <FormGroup>
+                  <FormLabel>{translate('SearchLanguages')}</FormLabel>
+                  <FormInputGroup
+                    type={inputTypes.TEXT}
+                    name="searchLanguages"
+                    {...fieldWithDefault(searchLanguages, '')}
+                    helpText={translate('SearchLanguagesHelpText')}
+                    onChange={onInputChange}
+                  />
+                </FormGroup>
               }
 
               <FormGroup>

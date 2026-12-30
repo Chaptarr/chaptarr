@@ -24,6 +24,7 @@ namespace Chaptarr.Api.V1.Profiles.Metadata
         // This property can receive either a string or an array from the frontend
         [JsonConverter(typeof(AllowedLanguagesConverter))]
         public string AllowedLanguages { get; set; }
+        public string SearchLanguages { get; set; }
         public int MinPages { get; set; }
         public List<string> Ignored { get; set; }
 
@@ -93,6 +94,7 @@ namespace Chaptarr.Api.V1.Profiles.Metadata
                 SkipOmnibus = model.SkipOmnibus,
                 SkipMissingAsin = model.SkipMissingAsin,
                 AllowedLanguages = model.AllowedLanguages,
+                SearchLanguages = model.SearchLanguages,
                 MinPages = model.MinPages,
                 Ignored = model.Ignored
             };
@@ -124,6 +126,7 @@ namespace Chaptarr.Api.V1.Profiles.Metadata
                 SkipOmnibus = resource.SkipOmnibus,
                 SkipMissingAsin = resource.SkipMissingAsin,
                 AllowedLanguages = resource.AllowedLanguages,
+                SearchLanguages = resource.SearchLanguages,
                 MinPages = resource.MinPages,
                 Ignored = resource.Ignored ?? new List<string>()
             };

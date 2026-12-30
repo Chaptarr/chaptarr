@@ -1534,6 +1534,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
                     SkipOmnibus = profile.SkipOmnibus,
                     SkipMissingAsin = profile.SkipMissingAsin,
                     AllowedLanguages = profile.AllowedLanguages,
+                    SearchLanguages = profile.SearchLanguages,
                     MinPages = profile.MinPages,
                     Ignored = profile.Ignored ?? new List<string>()
                 };

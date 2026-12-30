@@ -23,6 +23,7 @@ namespace NzbDrone.Core.Profiles.Metadata
         public bool SkipOmnibus { get; set; }
         public bool SkipMissingAsin { get; set; }
         public string AllowedLanguages { get; set; }
+        public string SearchLanguages { get; set; }
         public int MinPages { get; set; }
         public List<string> Ignored { get; set; }
 
