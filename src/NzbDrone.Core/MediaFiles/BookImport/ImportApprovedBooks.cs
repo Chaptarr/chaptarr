@@ -1896,6 +1896,13 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     return (new ImportResult(decision, ex.Message), null);
                 }
 
+                if (ex is MissingRootFolderException missingRoot)
+                {
+                    // A settings gap the user can fix, not an application error (#233).
+                    _logger.Warn("[CLEAN-IMPORT] {0}: {1}", localBook.Path, missingRoot.Reason);
+                    return (new ImportResult(decision, missingRoot.Reason), null);
+                }
+
                 _logger.Error(ex, "[CLEAN-IMPORT] Failed to import file: {0}", localBook.Path);
                 return (new ImportResult(decision, "Import failed: " + ex.Message), null);
             }
