@@ -7,6 +7,8 @@ namespace NzbDrone.Core.Indexers
 {
     public static class SearchMediaTypeHelper
     {
+        private const int CustomCategoryOffset = 100000;
+
         public static BookMediaType? GetRequestedMediaType(SearchCriteriaBase searchCriteria)
         {
             if (searchCriteria?.Books == null || searchCriteria.Books.Count == 0)
@@ -44,6 +46,16 @@ namespace NzbDrone.Core.Indexers
 
         private static bool CategoryMatchesMediaType(int category, BookMediaType mediaType)
         {
+            // Custom indexer categories (Prowlarr's 100000 + id, or Jackett's per-tracker ids such as
+            // 9101000) carry no reliable media type: their numbers don't map onto the standard ranges.
+            // The standard "Other" categories (8000-8999) don't either. Keep the user's selection for
+            // both formats; the release's own categories and file type still decide its format, and
+            // the quality profile and SupportedReleaseFileTypeSpecification reject a mismatch.
+            if (category >= CustomCategoryOffset || (category >= 8000 && category < 9000))
+            {
+                return true;
+            }
+
             return mediaType switch
             {
                 BookMediaType.Ebook => IsEbookCategory(category),
