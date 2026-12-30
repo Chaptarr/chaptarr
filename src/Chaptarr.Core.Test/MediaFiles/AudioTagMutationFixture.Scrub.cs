@@ -391,11 +391,11 @@ namespace Chaptarr.Core.Test.MediaFiles
             using var historyJson = System.Text.Json.JsonDocument.Parse(history.Data["Diff"]);
             Assert.That(historyJson.RootElement[0].GetProperty("field").GetString(), Is.EqualTo("SCRUB"));
             Assert.That(historyJson.RootElement[0].GetProperty("newValue").GetString(), Is.EqualTo(description));
-            System.Collections.Specialized.StringDictionary environment = null;
+            IDictionary<string, string> environment = null;
             var script = new NzbDrone.Core.Notifications.CustomScript.CustomScript(null,
                 Proxy<NzbDrone.Common.Processes.IProcessProvider>((_, args) =>
                 {
-                    environment = (System.Collections.Specialized.StringDictionary)args[2];
+                    environment = (IDictionary<string, string>)args[2];
                     return new NzbDrone.Common.Processes.ProcessOutput();
                 }), null, _logs.GetLogger("script"))
             {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Specialized;
 using System.Linq;
 using FluentValidation.Results;
 using NLog;
@@ -42,7 +41,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
             var author = message.Author;
             var remoteBook = message.RemoteBook;
             var releaseGroup = remoteBook.ParsedBookInfo.ReleaseGroup;
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             EnsureEditionsLoaded(remoteBook.Books);
 
@@ -73,7 +72,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
         {
             var author = message.Author;
             var book = message.Book;
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
             var editionId = message.BookFiles?.FirstOrDefault()?.Edition?.ForeignEditionId;
 
             if (editionId.IsNullOrWhiteSpace())
@@ -110,7 +109,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
 
         public override void OnRename(Author author, List<RenamedBookFile> renamedFiles)
         {
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "Rename");
             environmentVariables.Add("Chaptarr_Author_Id", author.Id.ToString());
@@ -123,7 +122,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
 
         public override void OnAuthorAdded(Author author)
         {
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "AuthorAdded");
             environmentVariables.Add("Chaptarr_Author_Id", author.Id.ToString());
@@ -137,7 +136,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
         public override void OnBookAdded(Book book)
         {
             var author = book.Author;
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "BookAdded");
             environmentVariables.Add("Chaptarr_Author_Id", author.Id.ToString());
@@ -154,7 +153,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
         public override void OnAuthorDelete(AuthorDeleteMessage deleteMessage)
         {
             var author = deleteMessage.Author;
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "AuthorDelete");
             environmentVariables.Add("Chaptarr_Author_Id", author.Id.ToString());
@@ -171,7 +170,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
             var author = deleteMessage.Book.Author;
             var book = deleteMessage.Book;
 
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "BookDelete");
             environmentVariables.Add("Chaptarr_Author_Id", author.Id.ToString());
@@ -193,7 +192,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
             var bookFile = deleteMessage.BookFile;
             var edition = bookFile.Edition;
 
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "BookFileDelete");
             environmentVariables.Add("Chaptarr_Delete_Reason", deleteMessage.Reason.ToString());
@@ -223,7 +222,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
             var author = message.Author;
             var book = message.Book;
             var bookFile = message.BookFile;
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
             var editionId = bookFile?.Edition?.ForeignEditionId;
 
             if (editionId.IsNullOrWhiteSpace())
@@ -254,7 +253,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
 
         public override void OnHealthIssue(HealthCheck.HealthCheck healthCheck)
         {
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "HealthIssue");
             environmentVariables.Add("Chaptarr_Health_Issue_Level", Enum.GetName(typeof(HealthCheckResult), healthCheck.Type));
@@ -267,7 +266,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
 
         public override void OnApplicationUpdate(ApplicationUpdateMessage updateMessage)
         {
-            var environmentVariables = new StringDictionary();
+            var environmentVariables = new Dictionary<string, string>();
 
             environmentVariables.Add("Chaptarr_EventType", "ApplicationUpdate");
             environmentVariables.Add("Chaptarr_Update_Message", updateMessage.Message);
@@ -290,7 +289,7 @@ namespace NzbDrone.Core.Notifications.CustomScript
             {
                 try
                 {
-                    var environmentVariables = new StringDictionary();
+                    var environmentVariables = new Dictionary<string, string>();
                     environmentVariables.Add("Chaptarr_EventType", "Test");
 
                     var processOutput = ExecuteScript(environmentVariables);
@@ -354,38 +353,32 @@ namespace NzbDrone.Core.Notifications.CustomScript
                 ?? string.Empty;
         }
 
-        private static void AddLegacyReadarrEnvironmentVariables(StringDictionary environmentVariables)
+        // Linux environment variables are case sensitive. Scripts written for earlier versions, or for Readarr,
+        // read the lowercase names, so send every variable in both forms.
+        private static Dictionary<string, string> AddCompatibleNames(Dictionary<string, string> environmentVariables)
         {
-            if (environmentVariables == null || environmentVariables.Count == 0)
-            {
-                return;
-            }
+            var result = new Dictionary<string, string>();
 
-            var keys = environmentVariables.Keys.Cast<string>().ToList();
-            foreach (var key in keys)
+            foreach (var (key, value) in environmentVariables)
             {
-                if (!key.StartsWith("Chaptarr_", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
                 var legacyKey = "Readarr_" + key.Substring("Chaptarr_".Length);
-                if (!environmentVariables.ContainsKey(legacyKey))
-                {
-                    environmentVariables.Add(legacyKey, environmentVariables[key]);
-                }
+
+                result[key] = value;
+                result[key.ToLowerInvariant()] = value;
+                result[legacyKey] = value;
+                result[legacyKey.ToLowerInvariant()] = value;
             }
+
+            return result;
         }
 
-        private ProcessOutput ExecuteScript(StringDictionary environmentVariables)
+        private ProcessOutput ExecuteScript(Dictionary<string, string> environmentVariables)
         {
-            AddLegacyReadarrEnvironmentVariables(environmentVariables);
-
             _logger.Debug("Executing external script: {0}", Settings.Path);
 
             // Custom script arguments are intentionally no longer supported (validator enforces empty),
             // but old DB values could still exist. Do not execute any persisted arguments.
-            var processOutput = _processProvider.StartAndCapture(Settings.Path, null, environmentVariables);
+            var processOutput = _processProvider.StartAndCapture(Settings.Path, null, AddCompatibleNames(environmentVariables));
 
             _logger.Debug("Executed external script: {0} - Status: {1}", Settings.Path, processOutput.ExitCode);
             _logger.Debug($"Script Output: {System.Environment.NewLine}{string.Join(System.Environment.NewLine, processOutput.Lines)}");
