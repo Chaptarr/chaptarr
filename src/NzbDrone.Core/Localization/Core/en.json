@@ -1,4 +1,6 @@
 {
+  "HardcoverOnlyNaming": "Use only Hardcover for book titles and series in Organize & Rename",
+  "HardcoverOnlyNamingHelpText": "Requires a connected Hardcover account. Chaptarr looks up the edition ID or ISBN on Hardcover and skips files when it cannot resolve the title or series. Search and imports are unchanged.",
   "ConversionCleanupCheckMessage": "{title}: {reason} Workspace: {path}. To keep completed output, use Wanted → Missing → Manual Import for this folder. Otherwise resolve the reported cleanup issue; Chaptarr retries automatically.",
   "ConversionDownloadIdentityAmbiguous": "More than one conversion has the same normalized download identity on this client; automatic cleanup cannot choose safely.",
   "ConversionRequestUnreadable": "The conversion request cannot be read. Check the logs for the job details.",

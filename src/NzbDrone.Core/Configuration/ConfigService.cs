@@ -434,6 +434,12 @@ namespace NzbDrone.Core.Configuration
             set { SetValue("HardcoverApiToken", value); }
         }
 
+        public bool HardcoverOnlyNaming
+        {
+            get { return GetValueBoolean("HardcoverOnlyNaming", false); }
+            set { SetValue("HardcoverOnlyNaming", value); }
+        }
+
         public bool HardcoverEnabled
         {
             get { return GetValueBoolean("HardcoverEnabled", false); }

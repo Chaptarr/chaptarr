@@ -17,6 +17,7 @@ namespace Chaptarr.Api.V1.Config
         public bool CreateEmptyEbookAuthorFolders { get; set; }
         public bool DeleteEmptyFolders { get; set; }
         public FileDateType FileDate { get; set; }
+        public bool HardcoverOnlyNaming { get; set; }
         public bool WatchLibraryForChanges { get; set; }
         public bool GranularFileSystemScanning { get; set; }
         public RescanAfterRefreshType RescanAfterRefresh { get; set; }
@@ -53,6 +54,7 @@ namespace Chaptarr.Api.V1.Config
                 CreateEmptyEbookAuthorFolders = model.CreateEmptyEbookAuthorFolders,
                 DeleteEmptyFolders = model.DeleteEmptyFolders,
                 FileDate = model.FileDate,
+                HardcoverOnlyNaming = model.HardcoverOnlyNaming,
                 WatchLibraryForChanges = model.WatchLibraryForChanges,
                 GranularFileSystemScanning = model.GranularFileSystemScanning,
                 RescanAfterRefresh = model.RescanAfterRefresh,

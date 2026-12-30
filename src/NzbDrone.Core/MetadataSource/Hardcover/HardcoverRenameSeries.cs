@@ -9,80 +9,92 @@ using NzbDrone.Common.Http;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.MediaFiles;
-using NzbDrone.Core.Organizer;
 
 namespace NzbDrone.Core.MetadataSource.Hardcover
 {
     public interface IHardcoverRenameSeries
     {
-        void Load(List<BookFile> files);
+        bool Load(List<BookFile> files);
     }
 
     public class HardcoverRenameSeries : IHardcoverRenameSeries
     {
-        private const string Query = @"query RenameSeries($ids: [Int!]!) {
-            editions(where: {id: {_in: $ids}}) {
-                id book { book_series { position series { id name } } }
+        private const string Query = @"query RenameSeries($ids: [Int!]!, $isbns: [String!]!) {
+            editions(where: {_or: [{id: {_in: $ids}}, {isbn_13: {_in: $isbns}}]}) {
+                id title isbn_13 book { book_series { position series { id name } } }
             }
         }";
 
         private readonly IHttpClient _http;
         private readonly IConfigService _config;
-        private readonly INamingConfigService _naming;
-        private readonly ICached<SeriesBookLink> _cache;
+        private readonly ICached<HardcoverNamingData> _cache;
 
-        public HardcoverRenameSeries(IHttpClient http, IConfigService config, INamingConfigService naming, ICacheManager cache)
+        public HardcoverRenameSeries(IHttpClient http, IConfigService config, ICacheManager cache)
         {
             _http = http;
             _config = config;
-            _naming = naming;
-            _cache = cache.GetCache<SeriesBookLink>(GetType());
+            _cache = cache.GetCache<HardcoverNamingData>(GetType());
         }
 
-        internal static int EditionId(BookFile file)
+        private static string LookupKey(BookFile file)
         {
             var edition = file.Edition;
-            if (edition?.Book == null || BookSeries.Select(edition.Book) != null)
+            foreach (var value in new[] { edition?.ForeignEditionId, edition?.HardcoverEditionId })
             {
-                return 0;
-            }
-
-            var match = Regex.Match(edition.ForeignEditionId ?? "", @"^hc:edition:(\d+)(?:-ebook|-audiobook)?$", RegexOptions.IgnoreCase);
-            return int.TryParse(match.Groups[1].Value, out var id) ? id : 0;
-        }
-
-        public void Load(List<BookFile> files)
-        {
-            foreach (var file in files)
-            {
-                file.RenameSeries = null;
-            }
-
-            if (!_config.HardcoverEnabled || string.IsNullOrWhiteSpace(_config.HardcoverApiToken))
-            {
-                return;
-            }
-
-            var naming = _naming.GetConfig();
-            var pending = files.Where(file => naming.GetForMediaType(file.MediaType).StandardBookFormat
-                    ?.Contains("Series", StringComparison.OrdinalIgnoreCase) == true)
-                .ToLookup(EditionId);
-
-            foreach (var group in pending.Where(group => group.Key > 0))
-            {
-                var cached = _cache.Find(group.Key.ToString());
-                if (cached != null)
+                var match = Regex.Match(value ?? "", @"^(?:hc:(?:edition:)?)?(\d+)(?:-ebook|-audiobook)?$", RegexOptions.IgnoreCase);
+                if (int.TryParse(match.Groups[1].Value, out var id) && id > 0 &&
+                    (value == edition.HardcoverEditionId || value.StartsWith("hc:", StringComparison.OrdinalIgnoreCase)))
                 {
-                    foreach (var file in group)
-                    {
-                        file.RenameSeries = cached;
-                    }
+                    return id.ToString();
                 }
             }
 
-            var missing = pending.Where(group => group.Key > 0 && group.First().RenameSeries == null);
-            foreach (var ids in missing.Select(group => group.Key).Chunk(50))
+            return Regex.IsMatch(edition?.Isbn13 ?? "", @"^[0-9]{13}$") ? edition.Isbn13 : null;
+        }
+
+        public bool Load(List<BookFile> files)
+        {
+            foreach (var file in files)
             {
+                file.HardcoverNaming = null;
+            }
+
+            if (!_config.HardcoverOnlyNaming)
+            {
+                return false;
+            }
+
+            var missing = new HardcoverNamingData(null, null, "No unique Hardcover edition was found.");
+            var connected = _config.HardcoverEnabled && !string.IsNullOrWhiteSpace(_config.HardcoverApiToken);
+            var pending = new Dictionary<string, List<BookFile>>();
+            foreach (var file in files)
+            {
+                var key = LookupKey(file);
+                if (!connected || key == null)
+                {
+                    file.HardcoverNaming = connected ? missing : new HardcoverNamingData(null, null, "Connect Hardcover to organize files.");
+                    continue;
+                }
+
+                if (_cache.Find(key) is HardcoverNamingData cached)
+                {
+                    file.HardcoverNaming = cached;
+                    continue;
+                }
+
+                if (!pending.TryGetValue(key, out var group))
+                {
+                    group = new List<BookFile>();
+                    pending.Add(key, group);
+                }
+
+                group.Add(file);
+            }
+
+            foreach (var keys in pending.Keys.Chunk(50))
+            {
+                var ids = keys.Where(key => key.Length != 13).Select(int.Parse).ToArray();
+                var isbns = keys.Where(key => key.Length == 13).ToArray();
                 var request = new HttpRequestBuilder("https://api.hardcover.app/v1/graphql")
                     .SetHeader("Content-Type", "application/json")
                     .SetHeader("User-Agent", ExternalImageRequestHeaders.GetRandomUserAgent())
@@ -90,7 +102,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 request.Method = HttpMethod.Post;
                 request.RequestTimeout = TimeSpan.FromSeconds(8);
                 request.Headers.Add("Authorization", $"Bearer {_config.HardcoverApiToken}");
-                request.SetContent(JsonSerializer.Serialize(new { query = Query, variables = new { ids } }));
+                request.SetContent(JsonSerializer.Serialize(new { query = Query, variables = new { ids, isbns } }));
 
                 // Fail before moving any files if Hardcover cannot confirm the preview.
                 using var document = JsonDocument.Parse(_http.Execute(request).Content);
@@ -100,22 +112,32 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     throw new InvalidOperationException("Hardcover could not resolve series for rename.");
                 }
 
-                foreach (var edition in root.GetProperty("data").GetProperty("editions").EnumerateArray())
+                var editions = root.GetProperty("data").GetProperty("editions").EnumerateArray().ToList();
+                foreach (var key in keys)
                 {
-                    var id = edition.GetProperty("id").GetInt32();
-                    var link = Select(edition);
-                    if (link == null)
+                    var field = key.Length == 13 ? "isbn_13" : "id";
+                    var matches = editions.Where(e => e.GetProperty(field).ToString() == key).ToList();
+                    var data = missing;
+                    if (matches.Count == 1 && !string.IsNullOrWhiteSpace(matches[0].GetProperty("title").GetString()))
                     {
-                        continue;
+                        var edition = matches[0];
+                        var link = Select(edition);
+                        var book = edition.GetProperty("book");
+                        var ambiguous = book.ValueKind != JsonValueKind.Object ||
+                            (link == null && book.GetProperty("book_series").GetArrayLength() > 0);
+                        data = new HardcoverNamingData(edition.GetProperty("title").GetString(), link,
+                            ambiguous ? "Hardcover series membership is ambiguous." : null);
                     }
 
-                    _cache.Set(id.ToString(), link, TimeSpan.FromMinutes(15));
-                    foreach (var file in pending[id])
+                    _cache.Set(key, data, TimeSpan.FromMinutes(15));
+                    foreach (var file in pending[key])
                     {
-                        file.RenameSeries = link;
+                        file.HardcoverNaming = data;
                     }
                 }
             }
+
+            return true;
         }
 
         internal static SeriesBookLink Select(JsonElement edition)

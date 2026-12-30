@@ -63,6 +63,7 @@ namespace Chaptarr.Core.Test.Api
                     "get_CreateEmptyEbookAuthorFolders" => false,
                     "get_DeleteEmptyFolders" => false,
                     "get_FileDate" => default(FileDateType),
+                    "get_HardcoverOnlyNaming" => false,
                     "get_WatchLibraryForChanges" => false,
                     "get_GranularFileSystemScanning" => false,
                     "get_RescanAfterRefresh" => default(RescanAfterRefreshType),

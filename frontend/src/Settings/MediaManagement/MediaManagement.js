@@ -367,6 +367,24 @@ class MediaManagement extends Component {
                     size={sizes.MEDIUM}
                   >
                     <FormLabel>
+                      {translate('HardcoverOnlyNaming')}
+                    </FormLabel>
+
+                    <FormInputGroup
+                      type={inputTypes.CHECK}
+                      name="hardcoverOnlyNaming"
+                      helpText={translate('HardcoverOnlyNamingHelpText')}
+                      onChange={onInputChange}
+                      {...settings.hardcoverOnlyNaming}
+                    />
+                  </FormGroup>
+
+                  <FormGroup
+                    advancedSettings={advancedSettings}
+                    isAdvanced={true}
+                    size={sizes.MEDIUM}
+                  >
+                    <FormLabel>
                       {translate('WatchRootFoldersForFileChanges')}
                     </FormLabel>
 

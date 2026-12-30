@@ -302,6 +302,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
         public bool CreateEmptyEbookAuthorFolders { get; set; }
         public bool DeleteEmptyFolders { get; set; }
         public FileDateType FileDate { get; set; }
+        public bool HardcoverOnlyNaming { get; set; }
         public bool WatchLibraryForChanges { get; set; }
         public bool GranularFileSystemScanning { get; set; }
         public RescanAfterRefreshType RescanAfterRefresh { get; set; }

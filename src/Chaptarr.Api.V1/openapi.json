@@ -20029,6 +20029,9 @@
               }
             ]
           },
+          "hardcoverOnlyNaming": {
+            "type": "boolean"
+          },
           "watchLibraryForChanges": {
             "type": "boolean"
           },
