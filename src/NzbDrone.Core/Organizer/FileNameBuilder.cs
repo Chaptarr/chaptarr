@@ -108,7 +108,7 @@ namespace NzbDrone.Core.Organizer
             var tokenHandlers = new Dictionary<string, Func<TokenMatch, string>>(FileNameBuilderTokenEqualityComparer.Instance);
 
             AddAuthorTokens(tokenHandlers, author);
-            AddBookTokens(tokenHandlers, edition);
+            AddBookTokens(tokenHandlers, edition, bookFile.RenameSeries);
             AddBookFileTokens(tokenHandlers, bookFile);
             AddQualityTokens(tokenHandlers, author, bookFile);
             AddMediaInfoTokens(tokenHandlers, bookFile);
@@ -408,7 +408,7 @@ namespace NzbDrone.Core.Organizer
             return segmentCount > 0;
         }
 
-        private void AddBookTokens(Dictionary<string, Func<TokenMatch, string>> tokenHandlers, Edition edition)
+        private void AddBookTokens(Dictionary<string, Func<TokenMatch, string>> tokenHandlers, Edition edition, SeriesBookLink renameSeries)
         {
             tokenHandlers["{Book Title}"] = m => edition.Title;
             tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(edition.Title);
@@ -425,7 +425,7 @@ namespace NzbDrone.Core.Organizer
             tokenHandlers["{Book CleanSubtitle}"] = m => CleanTitle(subtitle);
             tokenHandlers["{Book SubtitleThe}"] = m => TitleThe(subtitle);
 
-            var primarySeries = BookSeries.Select(edition.Book);
+            var primarySeries = renameSeries ?? BookSeries.Select(edition.Book);
             var seriesName = primarySeries?.Series?.Value?.Title;
             var seriesPosition = primarySeries?.Position;
             

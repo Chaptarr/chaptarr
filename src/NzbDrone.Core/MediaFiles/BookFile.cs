@@ -13,6 +13,8 @@ namespace NzbDrone.Core.MediaFiles
 {
     public class BookFile : ModelBase
     {
+        internal SeriesBookLink RenameSeries { get; set; }
+
         // these are model properties
         public string Path { get; set; }
         public long Size { get; set; }
