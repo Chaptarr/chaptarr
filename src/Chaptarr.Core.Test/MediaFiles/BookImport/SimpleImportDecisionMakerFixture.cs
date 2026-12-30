@@ -61,6 +61,35 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             finally { Directory.Delete(root, true); }
         }
 
+        [Test]
+        public void vanished_file_should_be_rejected_with_a_warning_not_an_error()
+        {
+            var missingPath = Path.Combine(Path.GetTempPath(), "vanished-" + Guid.NewGuid().ToString("N") + ".m4b");
+            var target = new NLog.Targets.MemoryTarget { Layout = "${level}|${message}|${exception:format=type}" };
+            var config = new NLog.Config.LoggingConfiguration();
+            config.AddRule(LogLevel.Debug, LogLevel.Fatal, target);
+            using var factory = new LogFactory { Configuration = config };
+
+            var subject = new SimpleImportDecisionMaker(DispatchProxy.Create<IMetadataTagService, MetadataTagServiceProxy>(),
+                DispatchProxy.Create<IFileMatchingService, ThrowingProxy<IFileMatchingService>>(),
+                DispatchProxy.Create<IAuthorService, ThrowingProxy<IAuthorService>>(),
+                DispatchProxy.Create<IBookService, ThrowingProxy<IBookService>>(),
+                DispatchProxy.Create<IEditionService, ThrowingProxy<IEditionService>>(),
+                DispatchProxy.Create<IMediaFileService, ThrowingProxy<IMediaFileService>>(),
+                factory.GetLogger("vanished-file"));
+
+            var results = subject.GetImportDecisions(
+                new List<IFileInfo> { new FileInfoWrapper(new FileSystem(), new FileInfo(missingPath)) },
+                null, null, new ImportDecisionMakerConfig { Filter = FilterFilesType.None, NewDownload = true });
+            factory.Flush();
+
+            Assert.That(results, Has.Count.EqualTo(1));
+            Assert.That(results[0].Approved, Is.False);
+            Assert.That(target.Logs, Has.None.StartsWith("Error|"));
+            Assert.That(target.Logs, Has.Some.Matches<string>(line => line.StartsWith("Warn|Error processing file") && line.EndsWith("|")));
+            Assert.That(target.Logs, Has.Some.Matches<string>(line => line.StartsWith("Debug|Error processing file") && line.Contains("FileNotFoundException")));
+        }
+
         private class ThrowingProxy<T> : DispatchProxy where T : class
         {
             protected override object Invoke(MethodInfo targetMethod, object[] args)
