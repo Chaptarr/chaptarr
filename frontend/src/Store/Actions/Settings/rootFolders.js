@@ -92,6 +92,7 @@ export default {
       outputFormat: '',
       outputProfile: 'default',
       useSsl: false,
+      calibreSetTagsOnAddOnly: false,
       // REMOVED: defaultQualityProfileId, defaultMetadataProfileId, defaultAudiobookMetadataProfileId, defaultEbookMetadataProfileId - no longer used
       // Enable author monitoring, but make selecting current and new books opt-in.
       audiobookMonitored: true,
@@ -186,12 +187,14 @@ export default {
         path: rawData.path,
         folderType: coerceFolderType(rawData.folderType),
         defaultTags: rawData.defaultTags,
-        isCalibreLibrary: rawData.isCalibreLibrary,
         defaultSyncMonitoredAcrossFormats: rawData.defaultSyncMonitoredAcrossFormats
       };
 
+      // Calibre libraries hold ebooks only.
+      saveData.isCalibreLibrary = saveData.folderType === FolderType.Ebook && !!rawData.isCalibreLibrary;
+
       // Add Calibre settings if it's a Calibre library
-      if (rawData.isCalibreLibrary) {
+      if (saveData.isCalibreLibrary) {
         saveData.host = rawData.host;
         saveData.port = rawData.port;
         saveData.urlBase = rawData.urlBase;
@@ -201,6 +204,7 @@ export default {
         saveData.outputFormat = rawData.outputFormat;
         saveData.outputProfile = rawData.outputProfile;
         saveData.useSsl = rawData.useSsl;
+        saveData.calibreSetTagsOnAddOnly = !!rawData.calibreSetTagsOnAddOnly;
       }
 
       // Handle media-specific settings based on folderType (authoritative source)

@@ -1,17 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NLog;
 using NzbDrone.Common;
 using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Instrumentation.Extensions;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Organizer;
+using NzbDrone.Core.RootFolders;
 
 namespace NzbDrone.Core.Books
 {
@@ -22,6 +25,7 @@ namespace NzbDrone.Core.Books
         private readonly IDiskProvider _diskProvider;
         private readonly IRootFolderWatchingService _rootFolderWatchingService;
         private readonly IDiskTransferService _diskTransferService;
+        private readonly IRootFolderService _rootFolderService;
         private readonly IEventAggregator _eventAggregator;
         private readonly Logger _logger;
 
@@ -30,6 +34,7 @@ namespace NzbDrone.Core.Books
                                  IDiskProvider diskProvider,
                                  IRootFolderWatchingService rootFolderWatchingService,
                                  IDiskTransferService diskTransferService,
+                                 IRootFolderService rootFolderService,
                                  IEventAggregator eventAggregator,
                                  Logger logger)
         {
@@ -38,6 +43,7 @@ namespace NzbDrone.Core.Books
             _diskProvider = diskProvider;
             _rootFolderWatchingService = rootFolderWatchingService;
             _diskTransferService = diskTransferService;
+            _rootFolderService = rootFolderService;
             _eventAggregator = eventAggregator;
             _logger = logger;
         }
@@ -62,6 +68,17 @@ namespace NzbDrone.Core.Books
             if (sourcePath.PathEquals(destinationPath))
             {
                 _logger.ProgressInfo("{0} is already in the specified location '{1}'.", author, destinationPath);
+                return false;
+            }
+
+            // The move was allowed when it was requested, but a root folder can become a Calibre library while
+            // it waits. No root folder can change library until the files have moved.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
+            var rootFolders = _rootFolderService.All();
+            if (AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, sourcePath) || AuthorPathBuilder.OverlapsCalibreLibrary(rootFolders, destinationPath))
+            {
+                _logger.Error("Not moving author from '{0}' to '{1}': files cannot be moved into or out of a Calibre library", sourcePath, destinationPath);
+                RevertPathIfNeeded(author.Id, sourcePath, destinationPath, mediaType, change);
                 return false;
             }
 
@@ -91,6 +108,7 @@ namespace NzbDrone.Core.Books
             var author = _authorService.GetAuthor(authorId);
             var updated = false;
 
+            // The command records the root folder from before the change, which can be unset.
             // In a dual-media-type system, bulk moves can move a non-primary folder (e.g. ebooks)
             // while author.Path still points at the primary folder (e.g. audiobooks). Only revert
             // author.Path when it was previously updated to the destination.
@@ -105,7 +123,7 @@ namespace NzbDrone.Core.Books
                 if (!string.IsNullOrWhiteSpace(author.EbookPath) && author.EbookPath.PathEquals(destinationPath))
                 {
                     author.EbookPath = sourcePath;
-                    if (change?.SourceRootFolder != null) author.EbookRootFolderPath = change.SourceRootFolder;
+                    if (change != null) author.EbookRootFolderPath = change.SourceRootFolder;
                     updated = true;
                 }
             }
@@ -114,14 +132,16 @@ namespace NzbDrone.Core.Books
                 if (!string.IsNullOrWhiteSpace(author.AudiobookPath) && author.AudiobookPath.PathEquals(destinationPath))
                 {
                     author.AudiobookPath = sourcePath;
-                    if (change?.SourceRootFolder != null) author.AudiobookRootFolderPath = change.SourceRootFolder;
+                    if (change != null) author.AudiobookRootFolderPath = change.SourceRootFolder;
                     updated = true;
                 }
             }
 
             if (updated)
             {
-                _authorService.UpdateAuthor(author);
+                // The files are still at these paths. An ordinary save treats the restored root folder as a
+                // change, and would move a path outside it to a folder that does not exist.
+                _authorService.UpdateAuthor(author, (_, _) => { });
             }
         }
 

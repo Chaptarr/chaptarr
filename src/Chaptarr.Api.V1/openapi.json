@@ -22966,6 +22966,9 @@
           "useSsl": {
             "type": "boolean"
           },
+          "calibreSetTagsOnAddOnly": {
+            "type": "boolean"
+          },
           "folderType": {
             "type": "integer",
             "format": "int32"

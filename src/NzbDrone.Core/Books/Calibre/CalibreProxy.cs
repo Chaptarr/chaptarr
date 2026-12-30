@@ -19,9 +19,13 @@ using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Http;
 using NzbDrone.Common.Serializer;
 using NzbDrone.Core.Configuration;
+using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.MediaCover;
 using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.Messaging;
+using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.RemotePathMappings;
+using NzbDrone.Core.RootFolders;
 using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Books.Calibre
@@ -35,18 +39,21 @@ namespace NzbDrone.Core.Books.Calibre
 
     public interface ICalibreProxy
     {
+        // Adds the file, or a copy of it kept elsewhere, as the format its path names.
+        void AddFormat(BookFile file, CalibreSettings settings, string contentPath = null);
         BookFile AddAndConvert(BookFile file, CalibreSettings settings);
         void DeleteBook(BookFile book, CalibreSettings settings);
         void DeleteBooks(List<BookFile> books, CalibreSettings settings);
         void RemoveFormats(int calibreId, IEnumerable<string> formats, CalibreSettings settings);
         CalibreTagUpdateResult SetFields(BookFile file, CalibreSettings settings, bool updateCover = true, bool embed = false, Action<string> onSymlinkSkipped = null);
-        List<string> GetAllBookFilePaths(CalibreSettings settings);
+        // Pass the CalibreLibraryLock version from before the settings were read.
+        List<string> GetAllBookFilePaths(CalibreSettings settings, int? libraryVersion = null);
         CalibreBook GetBook(int calibreId, CalibreSettings settings);
         List<CalibreBook> GetBooks(List<int> calibreId, CalibreSettings settings);
         void Test(CalibreSettings settings);
     }
 
-    public class CalibreProxy : ICalibreProxy
+    public class CalibreProxy : ICalibreProxy, IHandle<ModelEvent<RootFolder>>
     {
         public const int PageSize = 750;
 
@@ -97,7 +104,9 @@ namespace NzbDrone.Core.Books.Calibre
         {
             _logger.Trace($"Importing to calibre: {file.Path} calibre id: {file.CalibreId}");
 
-            if (file.CalibreId == 0)
+            var isNewCalibreBook = file.CalibreId == 0;
+
+            if (isNewCalibreBook)
             {
                 var import = AddBook(file, settings);
                 file.CalibreId = import.Id;
@@ -107,7 +116,9 @@ namespace NzbDrone.Core.Books.Calibre
                 AddFormat(file, settings);
             }
 
-            SetFields(file, settings, true, _configService.EmbedMetadata);
+            // A new Calibre book always gets Chaptarr's tags. An upgrade adding a format to an
+            // existing book keeps Calibre's tags when the library is set to tag only once.
+            SetFields(file, settings, true, _configService.EmbedMetadata, onSymlinkSkipped: null, includeTags: isNewCalibreBook || !settings.SetTagsOnAddOnly);
 
             if (settings.OutputFormat.IsNotNullOrWhiteSpace())
             {
@@ -175,6 +186,13 @@ namespace NzbDrone.Core.Books.Calibre
             }
         }
 
+        [EventHandleOrder(EventHandleOrder.First)]
+        public void Handle(ModelEvent<RootFolder> message)
+        {
+            // Scans copy ids from this cache, and a changed root folder may use another library.
+            _bookCache.Clear();
+        }
+
         public void DeleteBook(BookFile book, CalibreSettings settings)
         {
             var request = GetBuilder($"cdb/delete-books/{book.CalibreId}/{settings.Library}", settings).Build();
@@ -190,10 +208,10 @@ namespace NzbDrone.Core.Books.Calibre
             _httpClient.Post(request);
         }
 
-        private void AddFormat(BookFile file, CalibreSettings settings)
+        public void AddFormat(BookFile file, CalibreSettings settings, string contentPath = null)
         {
             var format = Path.GetExtension(file.Path);
-            var bookData = Convert.ToBase64String(File.ReadAllBytes(file.Path));
+            var bookData = Convert.ToBase64String(File.ReadAllBytes(contentPath ?? file.Path));
 
             var payload = new CalibreChangesPayload
             {
@@ -230,6 +248,11 @@ namespace NzbDrone.Core.Books.Calibre
 
         public CalibreTagUpdateResult SetFields(BookFile file, CalibreSettings settings, bool updateCover = true, bool embed = false, Action<string> onSymlinkSkipped = null)
         {
+            return SetFields(file, settings, updateCover, embed, onSymlinkSkipped, includeTags: !settings.SetTagsOnAddOnly);
+        }
+
+        private CalibreTagUpdateResult SetFields(BookFile file, CalibreSettings settings, bool updateCover, bool embed, Action<string> onSymlinkSkipped, bool includeTags)
+        {
             var edition = file.Edition;
             var book = edition.Book;
             var serieslink = BookSeries.Select(book);
@@ -255,7 +278,7 @@ namespace NzbDrone.Core.Books.Calibre
             }
 
             var textInfo = CultureInfo.InvariantCulture.TextInfo;
-            var genres = book.Genres.Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
+            var genres = (book.Genres ?? new List<string>()).Where(x => x.IsNotNullOrWhiteSpace()).Select(x => textInfo.ToTitleCase(x.Replace('-', ' '))).ToList();
 
             var payload = new CalibreChangesPayload
             {
@@ -268,9 +291,10 @@ namespace NzbDrone.Core.Books.Calibre
                     PubDate = book.ReleaseDate,
                     Publisher = edition.Publisher,
                     Languages = edition.Language.CanonicalizeLanguage(),
-                    Tags = genres,
+                    // Null is omitted from the payload, so Calibre keeps its existing tags.
+                    Tags = includeTags ? genres : null,
                     Comments = edition.Overview,
-                    Rating = (int)(edition.Ratings.Value * 2),
+                    Rating = (int)((edition.Ratings?.Value ?? 0) * 2),
                     Identifiers = new Dictionary<string, string>
                     {
                         { "isbn", BookEditionIdentity.GetTagIsbn(edition) },
@@ -319,10 +343,7 @@ namespace NzbDrone.Core.Books.Calibre
                     file.Size = fileInfo.Length;
                     file.Modified = fileInfo.LastWriteTimeUtc;
 
-                    if (file.Id > 0)
-                    {
-                        _mediaFileService.Update(file);
-                    }
+                    SaveTrackedFile(file);
                 }
 
                 if (embed)
@@ -510,12 +531,29 @@ namespace NzbDrone.Core.Books.Calibre
             file.Modified = current.LastWriteTimeUtc;
             if (file.MediaInfo != null) file.MediaInfo.TagRead = null;
 
-            if (file.Id > 0)
-            {
-                _mediaFileService.Update(file);
-            }
+            SaveTrackedFile(file);
 
             return changed;
+        }
+
+        // A long retag can outlast a change of library. Saving a whole row read before the change would
+        // bring back the id that the change cleared.
+        private void SaveTrackedFile(BookFile file)
+        {
+            if (file.Id <= 0)
+            {
+                return;
+            }
+
+            using var libraryUse = CalibreLibraryLock.Shared.BeginUse();
+            var stored = _mediaFileService.GetExisting(new[] { file.Id })?.FirstOrDefault();
+            if (stored != null && stored.CalibreId != file.CalibreId)
+            {
+                _logger.Debug("Not saving {0}; its Calibre book changed while its tags were written", file.Path);
+                return;
+            }
+
+            _mediaFileService.Update(file);
         }
 
         private CalibreBookData GetBookData(int calibreId, CalibreSettings settings)
@@ -627,9 +665,10 @@ namespace NzbDrone.Core.Books.Calibre
             }
         }
 
-        public List<string> GetAllBookFilePaths(CalibreSettings settings)
+        public List<string> GetAllBookFilePaths(CalibreSettings settings, int? libraryVersion = null)
         {
             var timer = Stopwatch.StartNew();
+            libraryVersion ??= CalibreLibraryLock.Shared.Version;
             var pageIndex = 0;
             string Stage() => pageIndex == 0 ? "the ID snapshot" : $"book page {pageIndex}";
             var bookCount = 0;
@@ -641,7 +680,12 @@ namespace NzbDrone.Core.Books.Calibre
                 foreach (var page in ids.Chunk(PageSize))
                 {
                     pageIndex++;
-                    foreach (var book in GetBooks(page.ToList(), settings))
+                    var books = GetBooks(page.ToList(), settings);
+
+                    // A library change clears this cache, and must not get entries of the old library after that.
+                    using var libraryUse = CalibreLibraryLock.Shared.BeginUse();
+                    var sameLibrary = libraryVersion == CalibreLibraryLock.Shared.Version;
+                    foreach (var book in books)
                     {
                         bookCount++;
                         // GetBooks maps each format once; do not map an already-local path again.
@@ -649,7 +693,7 @@ namespace NzbDrone.Core.Books.Calibre
                         if (localPath == null) continue;
                         result.Add(localPath);
                         // The scan importer consumes this identity cache until scans resolve Calibre IDs themselves.
-                        _bookCache.Set(localPath, book);
+                        if (sameLibrary) _bookCache.Set(localPath, book);
                     }
                 }
                 completed = true;

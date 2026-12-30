@@ -45,6 +45,7 @@ namespace Chaptarr.Api.V1.RootFolders
         public string OutputFormat { get; set; }
         public string OutputProfile { get; set; }
         public bool UseSsl { get; set; }
+        public bool CalibreSetTagsOnAddOnly { get; set; }
         [JsonRequired]
         public int FolderType { get; set; }
         public bool PlaceEbooksWithAudiobooks { get; set; }
@@ -121,6 +122,7 @@ namespace Chaptarr.Api.V1.RootFolders
                 OutputFormat = model.CalibreSettings?.OutputFormat,
                 OutputProfile = ((CalibreProfile)(model.CalibreSettings?.OutputProfile ?? 0)).ToString(),
                 UseSsl = model.CalibreSettings?.UseSsl ?? false,
+                CalibreSetTagsOnAddOnly = model.CalibreSettings?.SetTagsOnAddOnly ?? false,
                 FolderType = (int)model.FolderType,
                 PlaceEbooksWithAudiobooks = model.PlaceEbooksWithAudiobooks,
                 DefaultSyncMonitoredAcrossFormats = model.DefaultSyncMonitoredAcrossFormats,
@@ -215,7 +217,8 @@ namespace Chaptarr.Api.V1.RootFolders
                     Library = resource.Library,
                     OutputFormat = resource.OutputFormat,
                     OutputProfile = (int)Enum.Parse(typeof(CalibreProfile), resource.OutputProfile, true),
-                    UseSsl = resource.UseSsl
+                    UseSsl = resource.UseSsl,
+                    SetTagsOnAddOnly = resource.CalibreSetTagsOnAddOnly
                 };
             }
             else

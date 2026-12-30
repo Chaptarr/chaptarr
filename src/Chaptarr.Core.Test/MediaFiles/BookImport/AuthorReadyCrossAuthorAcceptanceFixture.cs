@@ -670,6 +670,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             try
             {
                 handler.Handle(new AuthorRefreshCompleteEvent(currentAuthor));
+                // Started work keeps the command. Restore it on this thread, as the await can resume on another.
+                ProgressMessageContext.CommandModel = previousCommand;
 
                 await ImportCommandWorkTracker.WaitForIdleAsync(commandId).WaitAsync(TestDeadline.Watchdog);
 
@@ -817,6 +819,8 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             try
             {
                 handler.Handle(new AuthorRefreshCompleteEvent(currentAuthor));
+                // Started work keeps the command. Restore it on this thread, as the await can resume on another.
+                ProgressMessageContext.CommandModel = previousCommand;
                 await ImportCommandWorkTracker.WaitForIdleAsync(commandId).WaitAsync(TestDeadline.Watchdog);
 
                 Assert.That(importService.Calls, Has.Count.EqualTo(authorRoot && completeCopies ? 3 : 1));

@@ -9,6 +9,7 @@ using Chaptarr.Http.REST;
 using Microsoft.AspNetCore.Mvc;
 using NLog;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.Datastore.Events;
 using NzbDrone.Core.DecisionEngine.Specifications;
@@ -341,6 +342,8 @@ namespace Chaptarr.Api.V1.BookFiles
         [RestDeleteById]
         public void DeleteBookFile(int id)
         {
+            // The Calibre id must still belong to the library when the file is deleted.
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             var bookFile = _mediaFileService.Get(id);
 
             if (bookFile == null)
@@ -361,6 +364,7 @@ namespace Chaptarr.Api.V1.BookFiles
         [HttpDelete("bulk")]
         public object DeleteTrackFiles([FromBody] BookFileListResource resource)
         {
+            using var calibreLibraryUse = CalibreLibraryLock.Shared.BeginUse();
             var bookFiles = _mediaFileService.Get(resource.BookFileIds);
 
             foreach (var bookFile in bookFiles)

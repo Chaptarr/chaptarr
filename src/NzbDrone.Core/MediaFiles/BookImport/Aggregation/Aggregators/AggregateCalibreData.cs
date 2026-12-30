@@ -21,6 +21,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Aggregation.Aggregators
 
         public LocalBook Aggregate(LocalBook localTrack, bool others)
         {
+            // Read before the cache, so a change in between makes the id outdated.
+            var libraryVersion = CalibreLibraryLock.Shared.Version;
             var book = _bookCache.Find(localTrack.Path);
             _logger.Trace($"Searching calibre data for {localTrack.Path}");
 
@@ -29,6 +31,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Aggregation.Aggregators
                 _logger.Trace($"Using calibre data for {localTrack.Path}:\n{book.ToJson()}");
 
                 localTrack.CalibreId = book.Id;
+                localTrack.CalibreLibraryVersion = libraryVersion;
                 // Field-agnostic pipeline: avoid mutating tag DTOs here
             }
 

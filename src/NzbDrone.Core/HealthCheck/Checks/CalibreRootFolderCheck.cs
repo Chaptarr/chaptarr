@@ -40,6 +40,7 @@ namespace NzbDrone.Core.HealthCheck.Checks
 
         public override HealthCheck Check()
         {
+            var libraryVersion = CalibreLibraryLock.Shared.Version;
             var rootFolders = _rootFolderService.All().Where(x => x.IsCalibreLibrary);
 
             HealthCheck warning = null;
@@ -57,7 +58,7 @@ namespace NzbDrone.Core.HealthCheck.Checks
                     var calibreIsLocal = folder.CalibreSettings.Host == "127.0.0.1" || folder.CalibreSettings.Host == "localhost";
 
                     // Retain the released identity-cache producer until scans resolve Calibre IDs themselves.
-                    var files = _calibreProxy.GetAllBookFilePaths(folder.CalibreSettings);
+                    var files = _calibreProxy.GetAllBookFilePaths(folder.CalibreSettings, libraryVersion);
                     if (files.Any())
                     {
                         var file = files.First();

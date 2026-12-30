@@ -13,6 +13,7 @@ using NzbDrone.Common.Disk;
 using NzbDrone.Common.Extensions;
 using NzbDrone.Common.Messaging;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Books.Calibre;
 using NzbDrone.Core.Books.Commands;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.MediaFiles;
@@ -56,7 +57,14 @@ namespace Chaptarr.Core.Test.Books
             public bool FailCleanup { get; set; }
             public Action BeforeCleanup { get; set; } = () => { };
             public Events Events { get; } = new();
+            public List<RootFolder> Roots { get; } = new();
             public MoveAuthorService Service { get; }
+            private Author SaveAuthor(bool exact)
+            {
+                ExactSaves.Add(exact);
+                return Author;
+            }
+
             public string P(string path) => Path.Combine(Temp, path.AsOsAgnostic());
 
             public Sandbox(string media, IFileSystem fileSystem = null)
@@ -74,7 +82,7 @@ namespace Chaptarr.Core.Test.Books
                 var authors = AuthorDeletionSafetyFixture.Proxy<IAuthorService>((m, a) => m.Name switch
                 {
                     nameof(IAuthorService.GetAuthor) => Author,
-                    nameof(IAuthorService.UpdateAuthor) => Author,
+                    nameof(IAuthorService.UpdateAuthor) => SaveAuthor(a.Length == 2),
                     _ => throw new NotImplementedException(m.Name)
                 });
                 var realDisk = new NzbDrone.Windows.Disk.DiskProvider(fileSystem ?? new FileSystem());
@@ -117,8 +125,11 @@ namespace Chaptarr.Core.Test.Books
                     m.Name == nameof(IBuildFileNames.GetAuthorFolder) ? "Author" : throw new NotImplementedException(m.Name));
                 var watcher = AuthorDeletionSafetyFixture.Proxy<IRootFolderWatchingService>((m, a) => null);
                 Service = new MoveAuthorService(authors, names, disk, watcher,
-                    new DiskTransferService(disk, logger), Events, logger);
+                    new DiskTransferService(disk, logger),
+                    AuthorDeletionSafetyFixture.Proxy<IRootFolderService>((m, a) => Roots), Events, logger);
             }
+
+            public List<bool> ExactSaves { get; } = new();
 
             public BookFile Track(string name)
             {
@@ -223,6 +234,79 @@ namespace Chaptarr.Core.Test.Books
             {
                 Assert.That(media == "ebook" ? s.Author.AudiobookPath : s.Author.EbookPath, Is.EqualTo(s.P("opposite")));
             }
+        }
+
+        [TestCase("old")]
+        [TestCase("new")]
+        [TestCase("source")]
+        [TestCase("source/nested")]
+        [TestCase("target")]
+        public void queued_move_stops_when_a_root_folder_became_a_calibre_library(string calibreRoot)
+        {
+            using var s = new Sandbox("ebook");
+            var file = s.Track("Dune.epub");
+            var original = file.Path;
+            var originalRoot = s.Author.EbookRootFolderPath;
+            var move = AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, new List<RootFolder>
+            {
+                new() { Path = s.P("old"), FolderType = FolderType.Ebook },
+                new() { Path = s.P("new"), FolderType = FolderType.Ebook }
+            }, true).Single();
+            var path = calibreRoot.Split('/')[0] switch
+            {
+                "source" => s.Source,
+                "target" => s.Target,
+                _ => s.P(calibreRoot)
+            };
+            if (calibreRoot.EndsWith("/nested")) path = Path.Combine(path, "nested");
+            s.Roots.Add(new RootFolder { Path = path, IsCalibreLibrary = true });
+
+            s.Service.Execute(move);
+
+            Assert.That(File.Exists(original), Is.True);
+            Assert.That(s.Events.Moves, Is.Zero);
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source));
+            Assert.That(s.Author.EbookRootFolderPath, Is.EqualTo(originalRoot));
+            Assert.That(s.ExactSaves, Is.EqualTo(new[] { true }), "An ordinary save could relocate the restored path");
+        }
+
+        [Test]
+        public void library_cannot_change_while_files_are_moving()
+        {
+            using var s = new Sandbox("ebook");
+            s.Track("Dune.epub");
+            var changes = new List<IDisposable>();
+            var handle = s.Events.OnMoved;
+            s.Events.OnMoved = message =>
+            {
+                changes.Add(System.Threading.Tasks.Task.Run(() => CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromMilliseconds(50))).Result);
+                handle(message);
+            };
+
+            s.Move("ebook");
+
+            Assert.That(changes, Is.EqualTo(new IDisposable[] { null }));
+            using var change = CalibreLibraryLock.Shared.TryBeginLibraryChange(TimeSpan.FromSeconds(5));
+            Assert.That(change, Is.Not.Null, "A finished move must not block changes");
+        }
+
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void files_are_never_moved_into_or_out_of_a_calibre_library(bool fromCalibre, bool toCalibre)
+        {
+            using var s = new Sandbox("ebook");
+            var roots = new List<RootFolder>
+            {
+                new() { Path = s.P("old"), FolderType = FolderType.Ebook, IsCalibreLibrary = fromCalibre },
+                new() { Path = s.P("new"), FolderType = FolderType.Ebook, IsCalibreLibrary = toCalibre }
+            };
+
+            var error = Assert.Throws<FluentValidation.ValidationException>(() => AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, roots, true));
+
+            Assert.That(error.Errors.Single().PropertyName, Is.EqualTo("EbookFolder"));
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Source), "A refused move must not change the author");
+            Assert.That(AuthorPathBuilder.ChangeFolders(s.Author, null, s.Target, roots, false), Is.Empty);
+            Assert.That(s.Author.EbookPath, Is.EqualTo(s.Target));
         }
 
         [Test]
