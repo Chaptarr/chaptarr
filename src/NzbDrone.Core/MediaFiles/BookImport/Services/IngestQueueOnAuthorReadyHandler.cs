@@ -976,14 +976,22 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                                 foreach (var (p, tags, durationSeconds, provenance) in list)
                                 {
                                     var perFileKey = BookCoalescingHelper.BuildPerFileUnitKey(p, canonicalEdition.Title, canonicalBook.MediaType);
-                                    var fileDest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, perFileKey);
+                                    var fileDest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, perFileKey, new[] { p });
 
-                                    var splitApplyResults = await _bookImport.ImportFilesAsync(
-                                        new List<(DiscoveredFileWithMetadata File, int? EditionId, MatchProvenance Provenance)>
-                                        {
-                                            (BuildApplyFile(p, tags, durationSeconds), fileDest.EditionId, provenance)
-                                        },
-                                        fileDest.BookId);
+                                    IReadOnlyList<BookImportFileResult> splitApplyResults;
+                                    try
+                                    {
+                                        splitApplyResults = await _bookImport.ImportFilesAsync(
+                                            new List<(DiscoveredFileWithMetadata File, int? EditionId, MatchProvenance Provenance)>
+                                            {
+                                                (BuildApplyFile(p, tags, durationSeconds), fileDest.EditionId, provenance)
+                                            },
+                                            fileDest.BookId);
+                                    }
+                                    finally
+                                    {
+                                        _unitDestination.ReleaseUnusedClone(fileDest.BookId);
+                                    }
 
                                     if (byPath.TryGetValue(p, out var itemRef))
                                     {
@@ -1072,11 +1080,19 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
 
                                 // Use helper-provided root-level unit key
                                 var coalescedDestKey = _unitDestination.BuildRootUnitKeyWithExtension(sampleMatch.File.Path, canonicalEdition.Title, canonicalBook.MediaType);
-                                var coalescedDest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, coalescedDestKey);
+                                var coalescedDest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, coalescedDestKey, list.Select(file => file.Path).ToList());
 
-                                var coalescedApplyResults = await _bookImport.ImportFilesAsync(
-                                    list.Select(file => (BuildApplyFile(file.Path, file.Tags, file.DurationSeconds), (int?)coalescedDest.EditionId, file.Provenance)).ToList(),
-                                    coalescedDest.BookId);
+                                IReadOnlyList<BookImportFileResult> coalescedApplyResults;
+                                try
+                                {
+                                    coalescedApplyResults = await _bookImport.ImportFilesAsync(
+                                        list.Select(file => (BuildApplyFile(file.Path, file.Tags, file.DurationSeconds), (int?)coalescedDest.EditionId, file.Provenance)).ToList(),
+                                        coalescedDest.BookId);
+                                }
+                                finally
+                                {
+                                    _unitDestination.ReleaseUnusedClone(coalescedDest.BookId);
+                                }
 
                                 // Record results and update statuses
                                 var unitAppliedAny = false;
@@ -1114,11 +1130,19 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                         var destKey = sampleMatch.IsStandaloneRecording
                             ? BookCoalescingHelper.BuildPerFileUnitKey(sampleMatch.File.Path, canonicalEdition.Title, canonicalBook.MediaType)
                             : _unitDestination.BuildRootUnitKeyWithExtension(sampleMatch.File.Path, canonicalEdition.Title, canonicalBook.MediaType);
-                        var dest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, destKey);
+                        var dest = _unitDestination.ResolveDestinationForUnit(canonicalBook, canonicalEdition, destKey, list.Select(file => file.Path).ToList());
 
-                        var unitApplyResults = await _bookImport.ImportFilesAsync(
-                            list.Select(file => (BuildApplyFile(file.Path, file.Tags, file.DurationSeconds), (int?)dest.EditionId, file.Provenance)).ToList(),
-                            dest.BookId);
+                        IReadOnlyList<BookImportFileResult> unitApplyResults;
+                        try
+                        {
+                            unitApplyResults = await _bookImport.ImportFilesAsync(
+                                list.Select(file => (BuildApplyFile(file.Path, file.Tags, file.DurationSeconds), (int?)dest.EditionId, file.Provenance)).ToList(),
+                                dest.BookId);
+                        }
+                        finally
+                        {
+                            _unitDestination.ReleaseUnusedClone(dest.BookId);
+                        }
 
                         // Record results and update statuses
                         var unitApplied = false;
