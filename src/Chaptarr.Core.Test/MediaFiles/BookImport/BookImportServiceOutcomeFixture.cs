@@ -855,8 +855,9 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             var path = "/books/Author/Book/Book.epub";
             var otherEdition = new Edition { Id = 21, BookId = context.Book.Id, Book = context.Book, Title = context.Book.Title, IsEbook = true };
             context.Editions.Editions.Add(otherEdition);
-            context.Disk.Files[path] = (100, DateTime.UtcNow);
-            context.MediaFiles.Seed(new BookFile { Id = 51, Path = path, EditionId = otherEdition.Id, Part = 1, CalibreId = 316 });
+            var modified = DateTime.UtcNow;
+            context.Disk.Files[path] = (100, modified);
+            context.MediaFiles.Seed(new BookFile { Id = 51, Path = path, EditionId = otherEdition.Id, Part = 1, CalibreId = 316, Size = 100, Modified = modified });
             context.CacheManager.GetCache<CalibreBook>(typeof(CalibreProxy)).Set(path, new CalibreBook { Id = 314 });
             var rejectedProvenance = new MatchProvenance { DecisionId = "must-not-persist-unmapped" };
 
@@ -875,6 +876,59 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(context.MediaFiles.Stored(path).EditionId, Is.EqualTo(otherEdition.Id));
             Assert.That(context.MediaFiles.Stored(path).CalibreId, Is.EqualTo(316));
             Assert.That(context.MediaFiles.Stored(path).MatchProvenance, Is.Null);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public async System.Threading.Tasks.Task singular_apply_records_a_changed_file_that_stays_linked_to_another_edition(bool changed)
+        {
+            var context = CreateContext();
+            var path = "/books/Author/Book/Book.epub";
+            var storedModified = new DateTime(2026, 7, 9, 12, 0, 0, DateTimeKind.Utc);
+            var observedModified = changed ? storedModified.AddDays(1) : storedModified;
+            var observedSize = changed ? 999L : 100L;
+            var otherEdition = new Edition { Id = 21, BookId = context.Book.Id, Book = context.Book, Title = context.Book.Title, IsEbook = true };
+            context.Editions.Editions.Add(otherEdition);
+            context.Disk.Files[path] = (observedSize, observedModified);
+            context.MediaFiles.Seed(new BookFile
+            {
+                Id = 53,
+                Path = path,
+                EditionId = otherEdition.Id,
+                Part = 2,
+                PartCount = 3,
+                MediaType = "audiobook",
+                Size = 100,
+                Modified = storedModified,
+                MatchProvenance = new MatchProvenance { DecisionId = "original" }
+            });
+
+            var file = new DiscoveredFileWithMetadata
+            {
+                Path = path,
+                Size = observedSize,
+                Modified = observedModified,
+                AllTags = new Dictionary<string, List<string>> { ["TITLE"] = new() { "fresh" } },
+                DurationSeconds = 123
+            };
+
+            var result = await context.Sut.ImportExistingFileAsync(
+                file,
+                context.Book.Id,
+                context.TargetEdition.Id,
+                "Unknown",
+                new MatchProvenance { DecisionId = "refused" });
+
+            var stored = context.MediaFiles.Stored(path);
+            Assert.That(result.Outcome, Is.EqualTo(ImportOutcome.Unmapped));
+            Assert.That(result.ReasonCode, Is.EqualTo("PATH_LINKED_TO_DIFFERENT_EDITION"));
+            Assert.That(context.MediaFiles.UpdateCalls, Is.EqualTo(changed ? 1 : 0));
+            Assert.That(MediaFileFreshness.IsUnchanged(stored, observedSize, observedModified), Is.True, "the next scan should skip this file");
+            Assert.That(stored.EditionId, Is.EqualTo(otherEdition.Id));
+            Assert.That(stored.Part, Is.EqualTo(2));
+            Assert.That(stored.PartCount, Is.EqualTo(3));
+            Assert.That(stored.MediaType, Is.EqualTo("audiobook"));
+            Assert.That(stored.MatchProvenance.DecisionId, Is.EqualTo("original"));
         }
 
         [Test]
