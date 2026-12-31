@@ -25,6 +25,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         private readonly IHttpClient _httpClient;
         private readonly IConfigService _configService;
         private readonly Logger _logger;
+
+        // Shared by every caller in the process: the limit is per API token, not per request.
+        internal HardcoverRequestBudget Budget { get; set; } = HardcoverRequestBudget.Shared;
         
         private const string HARDCOVER_ENDPOINT = "https://api.hardcover.app/v1/graphql";
         private const int TIMEOUT_SECONDS = 8;
@@ -174,7 +177,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 // Add Authorization AFTER building to avoid duplication
                 request.Headers.Add("Authorization", $"Bearer {_configService.HardcoverApiToken}");
 
-                var response = ExecuteWithRetry(request, out var failureDetail);
+                var response = ExecuteWithRetry(request, 1, out var failureDetail);
                 if (response == null)
                 {
                     throw new NzbDroneClientException(
@@ -282,12 +285,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return true;
         }
 
-        private HttpResponse ExecuteWithRetry(HttpRequest request)
+        private HttpResponse ExecuteWithRetry(HttpRequest request, int cost)
         {
-            return ExecuteWithRetry(request, out _);
+            return ExecuteWithRetry(request, cost, out _);
         }
 
-        private HttpResponse ExecuteWithRetry(HttpRequest request, out string failureDetail)
+        // cost = number of top-level GraphQL fields in the request, which is what Hardcover counts.
+        private HttpResponse ExecuteWithRetry(HttpRequest request, int cost, out string failureDetail)
         {
             failureDetail = null;
             var timeout = TimeSpan.FromSeconds(TIMEOUT_SECONDS);
@@ -295,6 +299,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             for (int attempt = 1; attempt <= 2; attempt++)
             {
                 HttpResponse response;
+
+                var waited = Budget.Acquire(cost);
+                if (waited > TimeSpan.Zero)
+                {
+                    _logger.Debug("Waited {0:0.0}s for the Hardcover rate limit before a {1}-request call", waited.TotalSeconds, cost);
+                }
 
                 try
                 {
@@ -323,6 +333,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     return null;
                 }
 
+                var retryAfter = Budget.Observe(response);
+
                 if (!response.HasHttpError)
                 {
                     return response;
@@ -338,7 +350,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
                 if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
                 {
-                    _logger.Warn($"Hardcover API rate limit hit (429) - attempt {attempt}/2");
+                    if (retryAfter == TimeSpan.MaxValue)
+                    {
+                        _logger.Warn("Hardcover API daily request limit reached (429); not retrying until it resets");
+                        failureDetail = "Hardcover daily request limit reached";
+                        return null;
+                    }
+
+                    _logger.Warn("Hardcover API rate limit hit (429) - attempt {0}/2, retrying after {1:0.0}s", attempt, retryAfter.TotalSeconds);
                     if (attempt == 1)
                     {
                         continue;
@@ -885,7 +904,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     request.SetContent(jsonContent);
                     request.Headers.Add("Authorization", $"Bearer {_configService.HardcoverApiToken}");
 
-                    var response = ExecuteWithRetry(request);
+                    var response = ExecuteWithRetry(request, chunk.Count);
                     if (response == null || response.HasHttpError || string.IsNullOrWhiteSpace(response.Content))
                     {
                         return null;
@@ -1257,7 +1276,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 request.SetContent(jsonContent);
                 request.Headers.Add("Authorization", $"Bearer {_configService.HardcoverApiToken}");
 
-                var response = ExecuteWithRetry(request);
+                // ENRICHMENT_QUERY has two top-level fields (authors, series).
+                var response = ExecuteWithRetry(request, 2);
                 if (response == null || response.HasHttpError || string.IsNullOrWhiteSpace(response.Content))
                 {
                     return;

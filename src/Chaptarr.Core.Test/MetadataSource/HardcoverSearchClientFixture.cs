@@ -163,7 +163,10 @@ namespace Chaptarr.Core.Test.MetadataSource
         private static HardcoverSearchClient CreateClient(IHttpClient httpClient)
         {
             var configService = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
-            return new HardcoverSearchClient(httpClient, configService);
+            return new HardcoverSearchClient(httpClient, configService)
+            {
+                Budget = new HardcoverRequestBudget(() => DateTime.UtcNow, _ => { })
+            };
         }
 
         private static HttpResponse JsonResponse(HttpRequest request, string content, HttpStatusCode statusCode = HttpStatusCode.OK)
