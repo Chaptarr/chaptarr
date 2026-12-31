@@ -21,11 +21,13 @@ namespace Chaptarr.Core.Test.MediaFiles
 {
     public partial class ImportApprovedBooksAdditionalCopyFixture
     {
-        [TestCase(1, false)]
-        [TestCase(3, false)]
-        [TestCase(1, true)]
-        [TestCase(3, true)]
-        public void converted_destination_and_workspace_name_use_generated_part_shape(int sourceCount, bool occupied)
+        [TestCase(1, false, ".mp3")]
+        [TestCase(3, false, ".mp3")]
+        [TestCase(1, true, ".mp3")]
+        [TestCase(3, true, ".mp3")]
+        [TestCase(1, false, ".m4a")]
+        [TestCase(3, false, ".m4a")]
+        public void converted_destination_and_workspace_name_use_generated_part_shape(int sourceCount, bool occupied, string extension)
         {
             var root = Path.Combine(Path.GetTempPath(), "conversion-real-destination-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -36,7 +38,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Directory.CreateDirectory(library);
                 var destination = Path.Combine(library, "recording.m4b");
                 if (occupied) File.WriteAllText(destination, "existing recording");
-                var paths = Enumerable.Range(1, sourceCount).Select(index => Path.Combine(root, "source-" + index + ".mp3")).ToArray();
+                var paths = Enumerable.Range(1, sourceCount).Select(index => Path.Combine(root, "source-" + index + extension)).ToArray();
                 foreach (var path in paths) File.WriteAllText(path, "constructed source");
                 var converter = new FailingM4bConversionService();
                 var mover = new StubMoveBookFiles
@@ -52,7 +54,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 var decisions = paths.Select((path, index) => new ImportDecision<LocalBook>(new LocalBook
                 {
                     Path = path, Author = author, Book = book, Edition = edition,
-                    Quality = new QualityModel(Quality.MP3), Part = index + 2, PartCount = sourceCount + 2, IsManualImport = false
+                    Quality = new QualityModel(MediaFileExtensions.GetQualityForExtension(extension)), Part = index + 2, PartCount = sourceCount + 2, IsManualImport = false
                 })).ToList();
                 var results = ImportWithConversionWorker(service, decisions, false, new DownloadClientItem { DownloadId = Guid.NewGuid().ToString("N") }, ImportMode.Move, CancellationToken.None);
                 Assert.That(results.All(result => result.Result == ImportResultType.Skipped), Is.True);

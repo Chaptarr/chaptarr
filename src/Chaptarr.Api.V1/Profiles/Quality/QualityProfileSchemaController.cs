@@ -48,10 +48,11 @@ namespace Chaptarr.Api.V1.Profiles.Quality
         {
             var qualityProfile = _qualityProfileService.GetDefaultProfile(
                 "New Audiobook Profile",
-                CoreQuality.M4B,
+                CoreQuality.M4A,
                 CoreQuality.UnknownAudio,
                 CoreQuality.FLAC,
                 CoreQuality.MP3,
+                CoreQuality.M4A,
                 CoreQuality.M4B);
 
             qualityProfile.ProfileType = ProfileType.Audiobook;

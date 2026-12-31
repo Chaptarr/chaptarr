@@ -787,6 +787,7 @@ namespace Chaptarr.Core.Test.MediaFiles
                 Items = new List<QualityProfileQualityItem>
                 {
                     new() { Allowed = true, Quality = Quality.MP3 },
+                    new() { Allowed = true, Quality = Quality.M4A },
                     new() { Allowed = true, Quality = Quality.M4B }
                 }
             };

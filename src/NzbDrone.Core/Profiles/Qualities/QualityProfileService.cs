@@ -154,11 +154,12 @@ namespace NzbDrone.Core.Profiles.Qualities
             // Audiobook profile (generic audio formats only)
             var audiobookProfile = AddDefaultProfile("Spoken",
                               ProfileType.Audiobook,
-                              Quality.M4B,
+                              Quality.M4A,
                               // Storage order: worst -> best
                               Quality.UnknownAudio,
                               Quality.FLAC,
                               Quality.MP3,
+                              Quality.M4A,
                               Quality.M4B);
 
             // Keep conversion opt-in
@@ -437,6 +438,7 @@ namespace NzbDrone.Core.Profiles.Qualities
             {
                 Quality.UnknownAudio,
                 Quality.MP3,
+                Quality.M4A,
                 Quality.M4B,
                 Quality.FLAC
             };

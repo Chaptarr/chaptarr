@@ -81,6 +81,7 @@ namespace NzbDrone.Core.Qualities
         public static Quality FLAC => new Quality(11, "FLAC");
         public static Quality M4B => new Quality(12, "M4B", true);
         public static Quality UnknownAudio => new Quality(13, "Unknown Audio");
+        public static Quality M4A => new Quality(14, "M4A");
         // MP4 is treated as part of the MP3 family; no separate quality id
 
         static Quality()
@@ -94,6 +95,7 @@ namespace NzbDrone.Core.Qualities
                 AZW3,
                 UnknownAudio,
                 MP3,
+                M4A,
                 M4B,
                 FLAC
             };
@@ -117,6 +119,7 @@ namespace NzbDrone.Core.Qualities
                 new QualityDefinition(Quality.UnknownAudio) { Weight = 50,  GroupWeight = 50,  MinSize = 0, MaxSize = 350 },
                 new QualityDefinition(Quality.FLAC)         { Weight = 100, GroupWeight = 100, MinSize = 0, MaxSize = null },
                 new QualityDefinition(Quality.MP3)          { Weight = 105, GroupWeight = 105, MinSize = 0, MaxSize = 350 },
+                new QualityDefinition(Quality.M4A)          { Weight = 108, GroupWeight = 108, MinSize = 0, MaxSize = 350 },
                 new QualityDefinition(Quality.M4B)          { Weight = 110, GroupWeight = 110, MinSize = 0, MaxSize = 350 }
             };
         }

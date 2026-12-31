@@ -84,7 +84,7 @@ namespace Chaptarr.Api.V1.Queue
                 // Create a basic profile with audiobook qualities if none exist
                 var audiobookProfile = qualityProfileService.GetDefaultProfile("Default",
                     Quality.MP3,
-                    Quality.MP3, Quality.M4B, Quality.FLAC, Quality.UnknownAudio);
+                    Quality.MP3, Quality.M4A, Quality.M4B, Quality.FLAC, Quality.UnknownAudio);
                 _qualityComparer = new QualityModelComparer(audiobookProfile);
             }
         }

@@ -98,6 +98,7 @@ namespace NzbDrone.Core.Qualities
         public static bool IsAudiobookQuality(Quality quality)
         {
             return quality == Quality.MP3 ||
+                   quality == Quality.M4A ||
                    quality == Quality.M4B ||
                    quality == Quality.FLAC ||
                    quality == Quality.UnknownAudio;

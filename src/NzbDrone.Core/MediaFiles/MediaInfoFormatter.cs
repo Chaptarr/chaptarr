@@ -57,6 +57,7 @@ namespace NzbDrone.Core.MediaFiles
             { Codec.MP1, "MP1" },
             { Codec.MP2, "MP2" },
             { Codec.AAC, "AAC" },
+            { Codec.M4A, "AAC" },
             { Codec.AACVBR, "AAC" },
             { Codec.ALAC, "ALAC" },
             { Codec.APE, "APE" },

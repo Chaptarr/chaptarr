@@ -74,7 +74,7 @@
   "AddAsFormat": "Add as {format}",
   "AddAudiobookProfile": "Add Audiobook Profile",
   "AddAudiobookQualityProfile": "Add Audiobook Quality Profile",
-  "AddAuthorAudiobookRootFolderHelpText": "Root folder for audiobook files (MP3, M4B, FLAC)",
+  "AddAuthorAudiobookRootFolderHelpText": "Root folder for audiobook files (MP3, M4A, M4B, FLAC)",
   "AddAuthorEbookRootFolderHelpText": "Root folder for ebook files (PDF, EPUB, MOBI, AZW3)",
   "AddAuthorMonitorNewAudiobooksHelpText": "Monitor new audiobooks from this author",
   "AddAuthorMonitorNewEbooksHelpText": "Monitor new eBooks from this author",
