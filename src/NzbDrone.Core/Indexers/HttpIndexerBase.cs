@@ -14,6 +14,7 @@ using NzbDrone.Core.Indexers.Exceptions;
 using NzbDrone.Core.IndexerSearch.Definitions;
 using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
+using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Indexers
 {
@@ -374,7 +375,15 @@ namespace NzbDrone.Core.Indexers
 
                 if (releases.Empty())
                 {
-                    return new ValidationFailure(string.Empty, "Query successful, but no results in the configured categories were returned from your indexer. This may be an issue with the indexer or your indexer category settings.");
+                    // An empty recent-items browse proves the connection works but not that book searches
+                    // will fail: many indexers ignore categories without a query or only return the newest
+                    // uploads site-wide. Warn rather than block, so a forced save (the UI's second Save, or
+                    // Prowlarr's sync) can still add the indexer.
+                    return new NzbDroneValidationFailure(string.Empty, "Query successful, but no results in the configured categories were returned from your indexer. This may be an issue with the indexer or your indexer category settings.")
+                    {
+                        IsWarning = true,
+                        DetailedDescription = "The test only reads the indexer's recent items. Indexers that ignore categories on a query-less browse can still return results for book searches."
+                    };
                 }
 
                 if (this is INarratorMetadataProvider metadataProvider)

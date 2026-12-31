@@ -5,6 +5,7 @@ using FluentValidation.Results;
 using NLog;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.ThingiProvider;
+using NzbDrone.Core.Validation;
 
 namespace NzbDrone.Core.Indexers
 {
@@ -106,7 +107,7 @@ namespace NzbDrone.Core.Indexers
             SetProviderCharacteristics(definition);
             definition.Message = testMessage; // Keep the message the Test set.
 
-            var success = result == null || result.IsValid;
+            var success = PassedTest(result);
 
             if (success)
             {
@@ -124,6 +125,15 @@ namespace NzbDrone.Core.Indexers
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// A test passes when it has no errors. Warnings, such as an empty recent-items feed, are
+        /// advisory: they must not count as an operational failure or put the indexer into backoff.
+        /// </summary>
+        internal static bool PassedTest(ValidationResult result)
+        {
+            return result == null || !result.Errors.ToList().HasErrors();
         }
 
         public override IndexerDefinition Create(IndexerDefinition definition)
