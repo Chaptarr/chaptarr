@@ -181,6 +181,12 @@ namespace NzbDrone.Core.Messaging.Commands
 
                     var queuedCommands = _items.Where(c => c.Status == CommandStatus.Queued);
 
+                    // A paused command gives up its disk access slot but takes it back on resume, so an
+                    // identical follow-up must not start in the meantime.
+                    var pausedCommands = _items.Where(c => c.Status == CommandStatus.Paused).ToList();
+                    queuedCommands = queuedCommands.Where(c => !c.Body.QueueBehindStarted ||
+                        !pausedCommands.Any(p => CommandEqualityComparer.Instance.Equals(p.Body, c.Body)));
+
                     if (startedCommands.Any(x => x.Body.IsTypeExclusive))
                     {
                         queuedCommands = queuedCommands.Where(c => !exclusiveTypes.Any(x => x == c.Body.Name));

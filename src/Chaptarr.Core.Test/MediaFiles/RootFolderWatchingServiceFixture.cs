@@ -29,9 +29,12 @@ namespace Chaptarr.Core.Test.MediaFiles
         private sealed class StubCommandQueueManager : IManageCommandQueue
         {
             public List<Command> Pushed { get; } = new();
+            public int PushManyCalls { get; private set; }
 
             public List<CommandModel> PushMany<TCommand>(List<TCommand> commands) where TCommand : Command
             {
+                PushManyCalls++;
+
                 foreach (var cmd in commands ?? new List<TCommand>())
                 {
                     Pushed.Add(cmd);
@@ -238,6 +241,35 @@ namespace Chaptarr.Core.Test.MediaFiles
             InvokeScanPending(subject);
 
             Assert.That(queue.Pushed, Is.Empty);
+        }
+
+        [TestCase(1, 1)]
+        [TestCase(50, 1)]
+        [TestCase(51, 2)]
+        [TestCase(120, 3)]
+        public void should_split_large_granular_scans_into_batches(int folderCount, int expectedCommands)
+        {
+            using var scope = new TempScope();
+            using var watcher = new FileSystemWatcher(scope.RootPath);
+            var queue = new StubCommandQueueManager();
+            var subject = CreateSubject(queue, granularScanning: true);
+
+            var folders = Enumerable.Range(0, folderCount)
+                .Select(i => scope.CreateFolder($"Author {i:D3}"))
+                .ToList();
+
+            foreach (var folder in folders)
+            {
+                InvokeWatcherChanged(subject, watcher, new FileSystemEventArgs(WatcherChangeTypes.Created, folder, "book.epub"));
+            }
+
+            InvokeScanPending(subject);
+
+            var commands = queue.Pushed.OfType<RescanFoldersCommand>().ToList();
+            Assert.That(commands, Has.Count.EqualTo(expectedCommands));
+            Assert.That(queue.PushManyCalls, Is.EqualTo(1));
+            Assert.That(commands.Select(c => c.Folders.Count), Is.All.LessThanOrEqualTo(50));
+            Assert.That(commands.SelectMany(c => c.Folders), Is.EquivalentTo(folders));
         }
 
         private static RootFolderWatchingService CreateSubject(StubCommandQueueManager commandQueueManager, bool granularScanning)

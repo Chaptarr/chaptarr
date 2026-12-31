@@ -33,6 +33,10 @@ namespace NzbDrone.Core.MediaFiles
     {
         private const int DEBOUNCE_TIMEOUT_SECONDS = 30;
 
+        // A running rescan holds the only disk access slot, so download imports cannot start
+        // until it finishes. Small batches give them a turn between scans.
+        private const int SCAN_BATCH_SIZE = 50;
+
         private readonly ConcurrentDictionary<string, FileSystemWatcher> _fileSystemWatchers = new ConcurrentDictionary<string, FileSystemWatcher>();
         private readonly ConcurrentDictionary<string, int> _tempIgnoredPaths = new ConcurrentDictionary<string, int>();
         private readonly ConcurrentDictionary<string, string> _changedPaths = new ConcurrentDictionary<string, string>();
@@ -292,7 +296,14 @@ namespace NzbDrone.Core.MediaFiles
                     _logger.Debug("[IMPORT-TRIGGER] RootFolderWatchingService: File system change detected, triggering RescanFoldersCommand for {0} root folders: [{1}]", toScan.Count, string.Join(", ", toScan));
                 }
 
-                _commandQueueManager.Push(new RescanFoldersCommand(toScan.ToList(), FilterFilesType.Known, null));
+                // Sorted so that a folder and its subfolders tend to share a batch
+                var commands = toScan.OrderBy(folder => folder, StringComparer.Ordinal)
+                    .Chunk(SCAN_BATCH_SIZE)
+                    .Select(batch => new RescanFoldersCommand(batch.ToList(), FilterFilesType.Known, null))
+                    .ToList();
+
+                // Saved together, so a failure cannot leave only some of the batches queued
+                _commandQueueManager.PushMany(commands);
             }
         }
 
