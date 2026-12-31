@@ -154,6 +154,7 @@ class AutoSuggestInput extends Component {
       forwardedRef,
       className,
       inputContainerClassName,
+      'aria-label': ariaLabel,
       name,
       value,
       placeholder,
@@ -182,6 +183,7 @@ class AutoSuggestInput extends Component {
       value,
       placeholder,
       autoComplete: 'off',
+      'aria-label': ariaLabel,
       spellCheck: false,
       onChange: onInputChange || this.onInputChange,
       onKeyDown: onInputKeyDown || this.onInputKeyDown,
@@ -221,6 +223,7 @@ class AutoSuggestInput extends Component {
 }
 
 AutoSuggestInput.propTypes = {
+  'aria-label': PropTypes.string,
   forwardedRef: PropTypes.func,
   className: PropTypes.string.isRequired,
   inputContainerClassName: PropTypes.string.isRequired,

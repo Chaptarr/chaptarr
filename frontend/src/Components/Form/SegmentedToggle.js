@@ -27,6 +27,7 @@ function SegmentedToggle(props) {
               <button
                 key={option.key}
                 type="button"
+                aria-label={option.ariaLabel}
                 aria-pressed={isActive}
                 className={[
                   styles.option,
@@ -59,6 +60,7 @@ SegmentedToggle.propTypes = {
   options: PropTypes.arrayOf(PropTypes.shape({
     key: PropTypes.string.isRequired,
     label: PropTypes.node.isRequired,
+    ariaLabel: PropTypes.string,
     icon: PropTypes.node,
     isDisabled: PropTypes.bool,
     title: PropTypes.string

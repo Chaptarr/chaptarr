@@ -54,6 +54,7 @@ function BookFormatAction(props) {
     canAdd,
     size,
     showAddActions,
+    actionId,
     onAdd
   } = props;
 
@@ -68,6 +69,8 @@ function BookFormatAction(props) {
       <Link
         className={styles.existingFormat}
         to={`/book/${instance.id}`}
+        id={actionId}
+        aria-label={translate('OpenFormatOfTitle', { format: label, title })}
         title={translate('OpenFormatOfTitle', { format: label, title })}
         onMouseDown={stopMouseDown}
         onPress={stopEvent}
@@ -105,6 +108,8 @@ function BookFormatAction(props) {
           <button
             type="button"
             className={styles.existingFormat}
+            id={actionId}
+            aria-label={translate('OpenFormatOfTitle', { format: label, title })}
             title={translate('OpenFormatOfTitle', { format: label, title })}
             onMouseDown={stopMouseDown}
           >
@@ -135,6 +140,8 @@ function BookFormatAction(props) {
   return (
     <Link
       className={canAdd ? styles.addFormat : styles.unavailableFormat}
+      id={actionId}
+      aria-label={canAdd ? translate('AddFormatOfTitle', { format: label, title }) : addTitle}
       title={addTitle}
       isDisabled={!canAdd}
       onMouseDown={stopMouseDown}
@@ -167,6 +174,7 @@ function BookFormatActions(props) {
     canAdd,
     size,
     showAddActions,
+    actionIdPrefix,
     onAdd
   } = props;
 
@@ -178,6 +186,7 @@ function BookFormatActions(props) {
     >
       <BookFormatAction
         mediaType="audiobook"
+        actionId={actionIdPrefix ? `${actionIdPrefix}-audiobook` : undefined}
         title={title}
         instances={localAudiobookBooks}
         canAdd={canAdd}
@@ -187,6 +196,7 @@ function BookFormatActions(props) {
       />
       <BookFormatAction
         mediaType="ebook"
+        actionId={actionIdPrefix ? `${actionIdPrefix}-ebook` : undefined}
         title={title}
         instances={localEbookBooks}
         canAdd={canAdd}
@@ -205,6 +215,7 @@ BookFormatAction.propTypes = {
   canAdd: PropTypes.bool.isRequired,
   size: PropTypes.number.isRequired,
   showAddActions: PropTypes.bool.isRequired,
+  actionId: PropTypes.string,
   onAdd: PropTypes.func
 };
 
@@ -215,6 +226,7 @@ BookFormatActions.propTypes = {
   canAdd: PropTypes.bool.isRequired,
   size: PropTypes.number,
   showAddActions: PropTypes.bool,
+  actionIdPrefix: PropTypes.string,
   onAdd: PropTypes.func
 };
 
