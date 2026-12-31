@@ -108,7 +108,7 @@ namespace NzbDrone.Core.Organizer
             var tokenHandlers = new Dictionary<string, Func<TokenMatch, string>>(FileNameBuilderTokenEqualityComparer.Instance);
 
             AddAuthorTokens(tokenHandlers, author);
-            AddBookTokens(tokenHandlers, edition);
+            AddBookTokens(tokenHandlers, edition, bookFile?.HardcoverNaming);
             AddBookFileTokens(tokenHandlers, bookFile);
             AddQualityTokens(tokenHandlers, author, bookFile);
             AddMediaInfoTokens(tokenHandlers, bookFile);
@@ -408,14 +408,15 @@ namespace NzbDrone.Core.Organizer
             return segmentCount > 0;
         }
 
-        private void AddBookTokens(Dictionary<string, Func<TokenMatch, string>> tokenHandlers, Edition edition)
+        private void AddBookTokens(Dictionary<string, Func<TokenMatch, string>> tokenHandlers, Edition edition, HardcoverNamingData naming)
         {
-            tokenHandlers["{Book Title}"] = m => edition.Title;
-            tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(edition.Title);
-            tokenHandlers["{Book TitleThe}"] = m => TitleThe(edition.Title);
+            var title = naming?.Title ?? edition.Title;
+            tokenHandlers["{Book Title}"] = m => title;
+            tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(title);
+            tokenHandlers["{Book TitleThe}"] = m => TitleThe(title);
 
             var authorName = edition.Book?.Author?.Name ?? string.Empty;
-            var (titleNoSub, subtitle) = edition.Title.SplitBookTitle(authorName);
+            var (titleNoSub, subtitle) = title.SplitBookTitle(authorName);
 
             tokenHandlers["{Book TitleNoSub}"] = m => titleNoSub;
             tokenHandlers["{Book CleanTitleNoSub}"] = m => CleanTitle(titleNoSub);
@@ -425,7 +426,7 @@ namespace NzbDrone.Core.Organizer
             tokenHandlers["{Book CleanSubtitle}"] = m => CleanTitle(subtitle);
             tokenHandlers["{Book SubtitleThe}"] = m => TitleThe(subtitle);
 
-            var primarySeries = BookSeries.Select(edition.Book);
+            var primarySeries = naming == null ? BookSeries.Select(edition.Book) : naming.Series;
             var seriesName = primarySeries?.Series?.Value?.Title;
             var seriesPosition = primarySeries?.Position;
             
@@ -471,7 +472,7 @@ namespace NzbDrone.Core.Organizer
             // Book title with series position appended if applicable
             tokenHandlers["{Book TitleWithSeries}"] = m =>
             {
-                var bookTitle = edition.Title;
+                var bookTitle = title;
 
                 if (seriesName.IsNotNullOrWhiteSpace() && seriesPosition.IsNotNullOrWhiteSpace())
                 {
@@ -739,14 +740,15 @@ namespace NzbDrone.Core.Organizer
                     string.Equals(handler(new TokenMatch()), productionType, StringComparison.OrdinalIgnoreCase));
             if (!hasProductionToken && bookFile != null && (isGraphicAudio || AudioProductionDetector.IsDramatized(bookFile, edition)) && mediaType == "audiobook")
             {
+                var title = bookFile.HardcoverNaming?.Title ?? edition.Title;
                 var productionSuffix = " - " + productionType;
 
                 // Keep the production suffix without assigning a publisher from generic cast evidence.
-                tokenHandlers["{Book Title}"] = m => edition.Title + productionSuffix;
-                tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(edition.Title + productionSuffix);
-                tokenHandlers["{Book TitleThe}"] = m => TitleThe(edition.Title + productionSuffix);
+                tokenHandlers["{Book Title}"] = m => title + productionSuffix;
+                tokenHandlers["{Book CleanTitle}"] = m => CleanTitle(title + productionSuffix);
+                tokenHandlers["{Book TitleThe}"] = m => TitleThe(title + productionSuffix);
 
-                var (titleNoSub, subtitle) = edition.Title.SplitBookTitle(edition.Book.Author?.Name ?? string.Empty);
+                var (titleNoSub, subtitle) = title.SplitBookTitle(edition.Book.Author?.Name ?? string.Empty);
 
                 tokenHandlers["{Book TitleNoSub}"] = m => titleNoSub + productionSuffix;
                 tokenHandlers["{Book CleanTitleNoSub}"] = m => CleanTitle(titleNoSub + productionSuffix);

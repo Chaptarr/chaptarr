@@ -12,6 +12,7 @@ using NzbDrone.Core.MediaFiles.Commands;
 using NzbDrone.Core.MediaFiles.Events;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
+using NzbDrone.Core.MetadataSource.Hardcover;
 using NzbDrone.Core.Organizer;
 
 namespace NzbDrone.Core.MediaFiles
@@ -43,6 +44,7 @@ namespace NzbDrone.Core.MediaFiles
         private readonly IDiskProvider _diskProvider;
         private readonly Logger _logger;
         private readonly ISeriesBookLinkService _seriesBookLinkService;
+        private readonly IHardcoverRenameSeries _hardcover;
 
         public RenameBookFileService(IAuthorService authorService,
                                         IMediaFileService mediaFileService,
@@ -50,7 +52,8 @@ namespace NzbDrone.Core.MediaFiles
                                         IEventAggregator eventAggregator,
                                         IDiskProvider diskProvider,
                                         Logger logger,
-                                        ISeriesBookLinkService seriesBookLinkService)
+                                        ISeriesBookLinkService seriesBookLinkService,
+                                        IHardcoverRenameSeries hardcover = null)
         {
             _authorService = authorService;
             _mediaFileService = mediaFileService;
@@ -59,6 +62,7 @@ namespace NzbDrone.Core.MediaFiles
             _diskProvider = diskProvider;
             _logger = logger;
             _seriesBookLinkService = seriesBookLinkService;
+            _hardcover = hardcover;
         }
 
         public List<RenameBookFilePreview> GetRenamePreviews(int authorId, string mediaType = null, bool moveToCanonicalAuthorFolder = false)
@@ -91,7 +95,7 @@ namespace NzbDrone.Core.MediaFiles
         private IEnumerable<RenameBookFilePreview> GetPreviews(Author author, List<BookFile> files, bool moveToCanonicalAuthorFolder)
         {
             var renameFiles = files.Where(x => x.CalibreId == 0).ToList();
-            BookSeries.LoadLinks(renameFiles.Select(file => file.Edition?.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
+            LoadNamingMetadata(renameFiles);
             EnsurePartNumbers(renameFiles);
             // Pass 1: compute target directories for audiobook files that are part of this rename batch.
             var batchContext = new RenameBatchContext();
@@ -132,6 +136,14 @@ namespace NzbDrone.Core.MediaFiles
                         Reason = plan.SkipReason
                     };
                 }
+            }
+        }
+
+        private void LoadNamingMetadata(List<BookFile> files)
+        {
+            if (_hardcover?.Load(files) != true)
+            {
+                BookSeries.LoadLinks(files.Select(file => file.Edition?.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
             }
         }
 
@@ -266,7 +278,7 @@ namespace NzbDrone.Core.MediaFiles
 
             var batchContext = new RenameBatchContext();
 
-            BookSeries.LoadLinks(ordered.Select(file => file.Edition?.Book), ids => _seriesBookLinkService.GetLinksByBook(ids));
+            LoadNamingMetadata(ordered);
             foreach (var bookFile in ordered)
             {
                 var previousPath = bookFile.Path;

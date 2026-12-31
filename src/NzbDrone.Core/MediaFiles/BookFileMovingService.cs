@@ -104,6 +104,11 @@ namespace NzbDrone.Core.MediaFiles
                 return BookFileMovePlan.Skipped("The file or author is unavailable.");
             }
 
+            if (bookFile.HardcoverNaming?.SkipReason is string reason)
+            {
+                return BookFileMovePlan.Skipped(reason);
+            }
+
             if (bookFile.Path.IsNullOrWhiteSpace())
             {
                 return BookFileMovePlan.Skipped("The tracked file has no source path.");

@@ -5,7 +5,13 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Chaptarr.Core.Test.Organizer;
 using NUnit.Framework;
+using NzbDrone.Common.Cache;
+using NzbDrone.Core.Books;
+using NzbDrone.Core.MediaFiles;
+using NzbDrone.Core.Organizer;
+using NzbDrone.Core.Qualities;
 using NzbDrone.Common.Http;
 using NzbDrone.Core.Configuration;
 using NzbDrone.Core.Exceptions;
@@ -149,11 +155,14 @@ namespace Chaptarr.Core.Test.MetadataSource
 
         private class ConfigServiceProxy : DispatchProxy
         {
+            public bool OnlyHardcover { get; set; } = true;
+
             protected override object Invoke(MethodInfo targetMethod, object[] args)
             {
                 return targetMethod?.Name switch
                 {
                     "get_HardcoverEnabled" => true,
+                    "get_HardcoverOnlyNaming" => OnlyHardcover,
                     "get_HardcoverApiToken" => "test-token",
                     _ => throw new NotImplementedException($"Test proxy does not implement {targetMethod?.Name}")
                 };
@@ -169,6 +178,90 @@ namespace Chaptarr.Core.Test.MetadataSource
         private static HttpResponse JsonResponse(HttpRequest request, string content, HttpStatusCode statusCode = HttpStatusCode.OK)
         {
             return new HttpResponse(request, new HttpHeader { ContentType = "application/json" }, content, statusCode);
+        }
+
+        private sealed class RenameConfig : INamingConfigService
+        {
+            public NamingConfig GetConfig() => new NamingConfig
+            {
+                EbookRenameBooks = true,
+                EbookStandardBookFormat = "{Book Series}/{Book SeriesPosition:00 - }{Book Title}"
+            };
+
+            public void Save(NamingConfig config) => throw new NotSupportedException();
+        }
+
+        [Test]
+        public void rename_uses_the_parent_position_and_reuses_the_result_for_execution()
+        {
+            var http = new RecordingHttpClient(request => JsonResponse(request, """
+                {"data":{"editions":[{"id":123,"title":"Journey","book":{"book_series":[
+                    {"position":11,"series":{"id":2,"name":"Chronicles, Part 5"}},
+                    {"position":32,"series":{"id":1,"name":"Chronicles"}}
+                ]}}]}}
+                """));
+            var naming = new RenameConfig();
+            var service = new HardcoverRenameSeries(http, DispatchProxy.Create<IConfigService, ConfigServiceProxy>(), new CacheManager());
+            var author = new Author { Name = "Writer" };
+            var book = new Book { Author = author, MediaType = BookMediaType.Ebook };
+            var edition = new Edition { Book = book, Title = "Different title", ForeignEditionId = "hc:edition:123-ebook" };
+            var file = new BookFile { Edition = edition, Path = "/books/Journey.epub", MediaType = "ebook", Quality = new QualityModel(Quality.EPUB) };
+
+            for (var pass = 0; pass < 2; pass++)
+            {
+                service.Load(new List<BookFile> { file });
+                var result = FileNameBuilderSeriesTokensFixture.CreateBuilder().BuildBookFileName(author, edition, file, naming.GetConfig());
+                Assert.That(result, Is.EqualTo(System.IO.Path.Combine("Chronicles", "32 - Journey")));
+            }
+
+            Assert.That(http.Requests.Count, Is.EqualTo(1));
+            using var payload = JsonDocument.Parse(http.Requests.Single().ContentData);
+            Assert.That(payload.RootElement.GetProperty("variables").GetProperty("ids").GetRawText(), Is.EqualTo("[123]"));
+
+            book.SeriesLinks = new List<SeriesBookLink>
+            {
+                new() { Position = "7", Series = new Series { Title = "Local", GoodreadsSeriesId = "gr:1", MediaType = BookMediaType.Ebook } }
+            };
+            service.Load(new List<BookFile> { file });
+            Assert.That(file.HardcoverNaming.Series.Position, Is.EqualTo("32"));
+            Assert.That(http.Requests.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void hardcover_only_uses_isbn_for_goodreads_editions_and_skips_unmatched_files()
+        {
+            var http = new RecordingHttpClient(request => JsonResponse(request, """
+                {"data":{"editions":[{"id":123,"title":"Journey","isbn_13":"9781234567897","book":{"book_series":[]}}]}}
+                """));
+            var config = DispatchProxy.Create<IConfigService, ConfigServiceProxy>();
+            var service = new HardcoverRenameSeries(http, config, new CacheManager());
+            var matched = new BookFile { Edition = new Edition { ForeignEditionId = "gr:123-ebook", Isbn13 = "9781234567897" } };
+            var missing = new BookFile { Edition = new Edition { ForeignEditionId = "gr:123-ebook" } };
+            var files = new List<BookFile> { matched, missing };
+
+            Assert.That(service.Load(files), Is.True);
+            Assert.That(matched.HardcoverNaming.Title, Is.EqualTo("Journey"));
+            Assert.That(matched.HardcoverNaming.Series, Is.Null);
+            Assert.That(missing.HardcoverNaming.SkipReason, Is.Not.Empty);
+            using var payload = JsonDocument.Parse(http.Requests.Single().ContentData);
+            Assert.That(payload.RootElement.GetProperty("variables").GetProperty("ids").GetArrayLength(), Is.Zero);
+
+            ((ConfigServiceProxy)config).OnlyHardcover = false;
+            Assert.That(service.Load(files), Is.False);
+            Assert.That(matched.HardcoverNaming, Is.Null);
+            Assert.That(http.Requests.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void rename_does_not_choose_between_unrelated_series()
+        {
+            using var doc = JsonDocument.Parse("""
+                {"book":{"book_series":[
+                    {"position":1,"series":{"id":2,"name":"Other"}},
+                    {"position":32,"series":{"id":1,"name":"Chronicles"}}
+                ]}}
+                """);
+            Assert.That(HardcoverRenameSeries.Select(doc.RootElement), Is.Null);
         }
 
         [Test]

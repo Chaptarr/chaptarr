@@ -853,6 +853,7 @@ namespace NzbDrone.Core.Configuration.SettingsBackups
                     CreateEmptyEbookAuthorFolders = _configService.CreateEmptyEbookAuthorFolders,
                     DeleteEmptyFolders = _configService.DeleteEmptyFolders,
                     FileDate = _configService.FileDate,
+                    HardcoverOnlyNaming = _configService.HardcoverOnlyNaming,
                     WatchLibraryForChanges = _configService.WatchLibraryForChanges,
                     GranularFileSystemScanning = _configService.GranularFileSystemScanning,
                     RescanAfterRefresh = _configService.RescanAfterRefresh,

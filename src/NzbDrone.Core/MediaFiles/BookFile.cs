@@ -11,8 +11,12 @@ using NzbDrone.Core.Qualities;
 
 namespace NzbDrone.Core.MediaFiles
 {
+    internal record HardcoverNamingData(string Title, SeriesBookLink Series, string SkipReason = null);
+
     public class BookFile : ModelBase
     {
+        internal HardcoverNamingData HardcoverNaming { get; set; }
+
         // these are model properties
         public string Path { get; set; }
         public long Size { get; set; }
