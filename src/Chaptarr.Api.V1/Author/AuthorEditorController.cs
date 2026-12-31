@@ -51,6 +51,7 @@ namespace Chaptarr.Api.V1.Author
             var authorsToUpdate = _authorService.GetAuthors(resource.AuthorIds);
             var previousSyncByAuthorId = authorsToUpdate.ToDictionary(author => author.Id, author => author.SyncMonitoredAcrossFormats == true);
             var previousRootFoldersByAuthorId = authorsToUpdate.ToDictionary(author => author.Id, author => (author.AudiobookRootFolderPath, author.EbookRootFolderPath));
+            var previousFoldersByAuthorId = authorsToUpdate.ToDictionary(author => author.Id, AuthorFolders.Of);
             var moves = new List<MoveAuthorCommand>();
             var rootFolders = _rootFolderService.All();
             var validationError = GetValidationError(resource, rootFolders, authorsToUpdate);
@@ -191,11 +192,7 @@ namespace Chaptarr.Api.V1.Author
             }
 
             var updatedAuthors = _authorService.UpdateAuthors(authorsToUpdate, !resource.MoveFiles);
-            if (moves.Count > 0)
-            {
-                moves.ForEach(move => move.Trigger = CommandTrigger.Manual);
-                _commandQueueManager.PushMany(moves);
-            }
+            AuthorFolderMoves.Queue(_commandQueueManager, _authorService, moves, updatedAuthors, previousFoldersByAuthorId);
 
             var authorIdsToHydrate = updatedAuthors
                 .Where(author => previousRootFoldersByAuthorId.TryGetValue(author.Id, out var previous) &&

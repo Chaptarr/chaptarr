@@ -916,6 +916,7 @@ namespace Chaptarr.Api.V1.Author
                     else ebookFolder = authorResource.Path;
                     folderChanged = true;
                 }
+                var previousFolders = AuthorFolders.Of(author);
                 var oldAudioRoot = author.AudiobookRootFolderPath;
                 var oldEbookRoot = author.EbookRootFolderPath;
                 var moves = AuthorPathBuilder.ChangeFolders(author, audioFolder, ebookFolder, rootFolders, moveFiles);
@@ -931,11 +932,8 @@ namespace Chaptarr.Api.V1.Author
                 model.AudiobookMonitorNewItems = policy.AudiobookMonitorNewItems;
                 model.EbookMonitorNewItems = policy.EbookMonitorNewItems;
                 var updatedAuthor = _authorService.UpdateAuthor(model);
-                if (moves.Count > 0)
-                {
-                    moves.ForEach(move => move.Trigger = CommandTrigger.Manual);
-                    _commandQueueManager.PushMany(moves);
-                }
+                AuthorFolderMoves.Queue(_commandQueueManager, _authorService, moves, new[] { updatedAuthor },
+                    new Dictionary<int, AuthorFolders> { [updatedAuthor.Id] = previousFolders });
 
                 var shouldReconcile = facadeContext == null &&
                                       updatedAuthor.SyncMonitoredAcrossFormats == true &&

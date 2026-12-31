@@ -48,6 +48,31 @@ namespace Chaptarr.Core.Test.Api
         }
 
         [Test]
+        public void author_folders_are_restored_when_the_move_cannot_be_queued([Values] bool postgres, [Values] bool ebook)
+        {
+            DualDatabaseFixture.Run(postgres, database =>
+            {
+                var h = new Harness(database, ebook, false);
+                var before = h.Authors.Get(h.Author.Id);
+                var resource = h.GetPayload();
+                var destination = Path.Combine(h.Roots.All().Single().Path, "Chiang, Ted");
+                if (ebook) resource.EbookFolder = destination;
+                else resource.AudiobookFolder = destination;
+                h.MoveQueueError = new InvalidOperationException("queue failed");
+
+                Assert.That(() => h.Controller.UpdateAuthor(resource, moveFiles: true),
+                    Throws.InvalidOperationException.With.Message.EqualTo("queue failed"));
+
+                var stored = h.Authors.Get(h.Author.Id);
+                Assert.That(stored.Path, Is.EqualTo(before.Path));
+                Assert.That(stored.AudiobookPath, Is.EqualTo(before.AudiobookPath));
+                Assert.That(stored.EbookPath, Is.EqualTo(before.EbookPath));
+                Assert.That(stored.AudiobookRootFolderPath, Is.EqualTo(before.AudiobookRootFolderPath));
+                Assert.That(stored.EbookRootFolderPath, Is.EqualTo(before.EbookRootFolderPath));
+            });
+        }
+
+        [Test]
         public void classic_put_infers_the_existing_side_without_a_root_or_nonempty_tags(
             [Values] bool postgres, [Values] bool ebook)
         {
