@@ -24,6 +24,10 @@
   gap: 16px;
 }
 
+.absMappingLoadButton {
+  flex: 0 0 auto;
+}
+
 .absMappingTitle {
   font-weight: 600;
 }
