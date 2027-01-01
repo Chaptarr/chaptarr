@@ -289,7 +289,7 @@
     "RenameBooksHelpText": "{appName} bruger det eksisterende filnavn, hvis omdøbning er deaktiveret",
     "Reorder": "Omarranger",
     "ReplaceIllegalCharacters": "Udskift ulovlige tegn",
-    "RequiredHelpText": "Frigivelsen skal indeholde mindst et af disse udtryk (ufølsom)",
+    "ReleaseProfileRequiredHelpText": "Frigivelsen skal indeholde mindst et af disse udtryk (ufølsom)",
     "RequiredPlaceHolder": "Tilføj ny begrænsning",
     "RescanAfterRefreshHelpTextWarning": "{appName} registrerer ikke automatisk ændringer i filer, når de ikke er indstillet til 'Altid'",
     "RescanAuthorFolderAfterRefresh": "Genscan filmmappe efter opdatering",

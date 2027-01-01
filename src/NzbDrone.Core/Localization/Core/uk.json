@@ -482,7 +482,7 @@
     "RemoveTagRemovingTag": "Видалення мітки",
     "RenameBooksHelpText": "{appName} використовуватиме існуючу назву файлу, якщо перейменування вимкнено",
     "ReplaceIllegalCharactersHelpText": "Замінити недопустимі символи. Якщо не позначено, {appName} видалить їх",
-    "RequiredHelpText": "Реліз має містити принаймні один із цих термінів (незалежно від регістру)",
+    "ReleaseProfileRequiredHelpText": "Реліз має містити принаймні один із цих термінів (незалежно від регістру)",
     "RescanAfterRefreshHelpTextWarning": "{appName} не визначатиме автоматично зміни файлів, якщо не встановлено значення «Завжди»",
     "RssSyncIntervalHelpText": "Інтервал у хвилинах. Встановіть нуль, щоб вимкнути (це зупинить автоматичне захоплення звільнення)",
     "SelectedCountBooksSelectedInterp": "Вибрано фільмів: {0}",

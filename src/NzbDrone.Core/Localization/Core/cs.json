@@ -291,7 +291,7 @@
     "RenameBooksHelpText": "Pokud je přejmenování zakázáno, použije {appName} stávající název souboru",
     "Reorder": "Přeobjednat",
     "ReplaceIllegalCharacters": "Nahraďte nelegální znaky",
-    "RequiredHelpText": "Vydání musí obsahovat alespoň jeden z těchto výrazů (nerozlišují se malá a velká písmena)",
+    "ReleaseProfileRequiredHelpText": "Vydání musí obsahovat alespoň jeden z těchto výrazů (nerozlišují se malá a velká písmena)",
     "RequiredPlaceHolder": "Přidat nové omezení",
     "RescanAfterRefreshHelpTextWarning": "{appName} nebude automaticky detekovat změny souborů, pokud není nastaveno na „Vždy“",
     "RescanAuthorFolderAfterRefresh": "Po obnovení znovu vyhledejte složku filmu",

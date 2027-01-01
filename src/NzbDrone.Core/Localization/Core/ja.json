@@ -291,7 +291,7 @@
     "RenameBooksHelpText": "名前の変更が無効になっている場合、{appName}は既存のファイル名を使用します",
     "Reorder": "再注文",
     "ReplaceIllegalCharacters": "不正な文字を置き換える",
-    "RequiredHelpText": "リリースには、これらの用語の少なくとも1つが含まれている必要があります（大文字と小文字は区別されません）",
+    "ReleaseProfileRequiredHelpText": "リリースには、これらの用語の少なくとも1つが含まれている必要があります（大文字と小文字は区別されません）",
     "RequiredPlaceHolder": "新しい制限を追加",
     "RescanAfterRefreshHelpTextWarning": "「常に」に設定されていない場合、{appName}はファイルへの変更を自動的に検出しません",
     "RescanAuthorFolderAfterRefresh": "更新後にムービーフォルダを再スキャンする",

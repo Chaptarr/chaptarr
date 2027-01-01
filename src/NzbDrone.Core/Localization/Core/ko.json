@@ -309,7 +309,7 @@
     "RenameBooksHelpText": "{appName}는 이름 변경이 비활성화 된 경우 기존 파일 이름을 사용합니다.",
     "Reorder": "재 주문",
     "ReplaceIllegalCharacters": "잘못된 문자 교체",
-    "RequiredHelpText": "릴리스에는 다음 용어 중 하나 이상이 포함되어야합니다 (대소 문자 구분 안 함).",
+    "ReleaseProfileRequiredHelpText": "릴리스에는 다음 용어 중 하나 이상이 포함되어야합니다 (대소 문자 구분 안 함).",
     "RequiredPlaceHolder": "새로운 제한 추가",
     "RescanAfterRefreshHelpTextWarning": "{appName}는 '항상'으로 설정되지 않은 경우 파일 변경 사항을 자동으로 감지하지 않습니다.",
     "RescanAuthorFolderAfterRefresh": "새로 고침 후 영화 폴더 다시 스캔",

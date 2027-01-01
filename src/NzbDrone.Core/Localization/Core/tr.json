@@ -291,7 +291,7 @@
     "RenameBooksHelpText": "Yeniden adlandırma devre dışı bırakılırsa, {appName} mevcut dosya adını kullanacaktır",
     "Reorder": "Yeniden sırala",
     "ReplaceIllegalCharacters": "Geçersiz Karakterleri Değiştirin",
-    "RequiredHelpText": "Sürüm, bu terimlerden en az birini içermelidir (büyük / küçük harfe duyarlı değildir)",
+    "ReleaseProfileRequiredHelpText": "Sürüm, bu terimlerden en az birini içermelidir (büyük / küçük harfe duyarlı değildir)",
     "RequiredPlaceHolder": "Yeni kısıtlama ekle",
     "RescanAfterRefreshHelpTextWarning": "{appName}, 'Her Zaman' olarak ayarlanmadığında dosyalardaki değişiklikleri otomatik olarak algılamayacaktır",
     "RescanAuthorFolderAfterRefresh": "Yenilemeden Sonra Film Klasörünü Yeniden Tara",

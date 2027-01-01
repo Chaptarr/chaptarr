@@ -110,7 +110,7 @@
     "RenameBooksHelpText": "O Chaptarr utilizará o nome atual do ficheiro se a renomeação estiver desativada",
     "Reorder": "Reordenar",
     "ReplaceIllegalCharacters": "Substituir carateres ilegais",
-    "RequiredHelpText": "A versão deve conter pelo menos um desses termos (não diferencia maiúsculas de minúsculas)",
+    "ReleaseProfileRequiredHelpText": "A versão deve conter pelo menos um desses termos (não diferencia maiúsculas de minúsculas)",
     "RequiredPlaceHolder": "Adicionar nova restrição",
     "RescanAfterRefreshHelpTextWarning": "O Chaptarr não detectará automaticamente mudanças nos ficheiros quando a opção selecionada não for \"Sempre\"",
     "RescanAuthorFolderAfterRefresh": "Analisar novamente a pasta do autor após atualizar",
