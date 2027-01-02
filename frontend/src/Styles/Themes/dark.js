@@ -102,6 +102,13 @@ module.exports = {
   primaryHoverBackgroundColor: '#097948',
   primaryHoverBorderColor: '#1D563D',
 
+  githubSponsorBackgroundColor: '#212830',
+  githubSponsorHoverBackgroundColor: '#262c36',
+  githubSponsorActiveBackgroundColor: '#2a313c',
+  githubSponsorBorderColor: '#3d444d',
+  githubSponsorColor: '#f0f6fc',
+  githubSponsorHeartColor: '#db61a2',
+
   successBackgroundColor: '#27c24c',
   successBorderColor: '#26be4a',
   successHoverBackgroundColor: '#24b145',

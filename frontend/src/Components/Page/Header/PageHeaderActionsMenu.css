@@ -1,12 +1,7 @@
 .menuButton {
-  margin-right: 15px;
-  width: 30px;
-  height: 60px;
-  text-align: center;
+  composes: headerButton from '~./PageHeader.css';
 
-  &:hover {
-    color: var(--themeDarkColor);
-  }
+  margin-right: 15px;
 }
 
 .itemIcon {

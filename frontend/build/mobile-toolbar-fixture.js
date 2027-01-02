@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom';
 import { Provider, useDispatch, useSelector } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
 import { createStore } from 'redux';
+import ApplyTheme from 'App/ApplyTheme';
 import headerStyles from 'Author/Details/AuthorDetails.css';
 import bookTableStyles from 'Author/Details/AuthorDetailsBookTable.css';
 import AuthorDetailsHeader from 'Author/Details/AuthorDetailsHeader';
@@ -21,6 +22,7 @@ import BookIndexOverviewOptionsModalContentConnector from 'Book/Index/Overview/O
 import BookIndexProgressBar from 'Book/Index/ProgressBar/BookIndexProgressBar';
 import CalendarPage from 'Calendar/CalendarPage';
 import { createMissingBookIdsSelector } from 'Calendar/CalendarPageConnector';
+import CalendarEvent from 'Calendar/Events/CalendarEvent';
 import NarratorCell from 'Components/Book/NarratorCell';
 import CheckInput from 'Components/Form/CheckInput';
 import MediaTypeToggle from 'Components/Form/MediaTypeToggle';
@@ -329,6 +331,19 @@ window.renderToolbarFixture = async() => {
   await fetchTranslations();
   window.libraryFilterSelection = null;
   ReactDOM.render(h(Provider, { store }, h(Fixture)), document.getElementById('root'));
+};
+
+window.renderCalendarEventFixture = () => {
+  const appStore = createAppStore(createMemoryHistory());
+  window.setCalendarTheme = (theme) => appStore.dispatch(set({ section: 'settings.ui', item: { theme } }));
+  window.setCalendarTheme('dark');
+  const event = h(CalendarEvent, {
+    id: 1, title: 'Calendar Book', titleSlug: 'calendar-book', releaseDate: '2026-01-01',
+    author: { id: 1, authorName: 'Calendar Author', monitored: true },
+    monitored: true, colorImpairedMode: false, onEventModalOpenToggle: () => {}
+  });
+  ReactDOM.render(h(Provider, { store: appStore }, h(MemoryRouter, null, h(ApplyTheme, null, event))),
+    document.getElementById('root'));
 };
 
 window.renderSharedJumpBar = (order, height) => {

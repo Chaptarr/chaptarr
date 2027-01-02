@@ -98,6 +98,13 @@ module.exports = {
   primaryHoverBackgroundColor: '#4b91ea',
   primaryHoverBorderColor: '#3483e7',
 
+  githubSponsorBackgroundColor: '#f6f8fa',
+  githubSponsorHoverBackgroundColor: '#eff2f5',
+  githubSponsorActiveBackgroundColor: '#e6eaef',
+  githubSponsorBorderColor: '#d1d9e0',
+  githubSponsorColor: '#25292e',
+  githubSponsorHeartColor: '#bf3989',
+
   successBackgroundColor: '#27c24c',
   successBorderColor: '#26be4a',
   successHoverBackgroundColor: '#24b145',
@@ -205,6 +212,7 @@ module.exports = {
   calendarTodayBackgroundColor: '#c5c5c5',
   calendarBackgroundColor: '#e4eaec',
   calendarBorderColor: '#cecece',
+  calendarTextDimAlternate: '#242424',
 
   //
   // Table

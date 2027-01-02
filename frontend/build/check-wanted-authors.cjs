@@ -1,4 +1,4 @@
-/* Verify the approved Wanted table and existing pending-author operations in Chromium. */
+/* Check Wanted Authors, update branch labels, Donate navigation and the header Logout menu in Chromium. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -92,13 +92,16 @@ async function open(browser, width = 1280, surface = 'authors', scenario = {}) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (pathname === '/') {
-      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><style>${appRootStyle}</style></head><body><div id="root" class="root"></div><div id="portal-root"></div><script>window.Chaptarr={urlBase:"",apiRoot:"/api/v1",isProduction:true,instanceName:"Chaptarr",apiKey:"fixture"};</script><script src="/fixture.js"></script></body></html>` });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><style>${appRootStyle}</style></head><body><div id="root" class="root"></div><div id="portal-root"></div><script>window.Chaptarr={urlBase:"",apiRoot:"/api/v1",isProduction:true,instanceName:"Chaptarr",apiKey:"fixture",version:"0.9.1000"};</script><script src="/fixture.js"></script></body></html>` });
     }
     if (pathname === '/fixture.js') {
       return route.fulfill({ path: path.join(output, 'fixture.js'), contentType: 'text/javascript' });
     }
     if (pathname === '/Content/Images/chaptarr-logo.svg') {
       return route.fulfill({ path: path.join(root, 'frontend/src/Content/Images/chaptarr-logo.svg'), contentType: 'image/svg+xml' });
+    }
+    if (pathname === '/Content/Images/kofi-button.png') {
+      return route.fulfill({ path: path.join(root, 'frontend/src/Content/Images/kofi-button.png'), contentType: 'image/png' });
     }
     if (pathname === '/style.css') {
       return route.fulfill({ path: path.join(output, 'Content', cssName), contentType: 'text/css' });
@@ -222,6 +225,260 @@ async function capture(page, name) {
   await page.screenshot({ path: path.join(artifacts, `${name}.png`), fullPage: true });
 }
 
+async function checkUpdateLabels(browser) {
+  const { page, errors } = await open(browser);
+  await page.route('**/api/v1/update*', (route) => route.fulfill({ json: [
+    { version: '0.9.1002', branch: 'develop', releaseDate: '2026-01-03T00:00:00Z' },
+    { version: '0.9.1001', branch: 'main', releaseDate: '2026-01-02T00:00:00Z' }
+  ] }));
+
+  await page.evaluate(() => window.goToFixturePath('/system/updates'));
+  await page.getByText('0.9.1001', { exact: true }).waitFor();
+  assert.equal(await page.getByText('main', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('develop', { exact: true }).count(), 1);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function waitForDonations(page) {
+  await page.waitForFunction(() => {
+    const wrapper = document.querySelector('[class*="PageTransitionWrapper-wrapper"]');
+    const section = document.querySelector('#donations')?.getBoundingClientRect();
+    const header = document.querySelector('[class*="PageHeader-header"]');
+    return wrapper && getComputedStyle(wrapper).opacity === '1' &&
+      section && section.top >= header.getBoundingClientRect().bottom && section.bottom <= innerHeight + 1;
+  });
+}
+
+// Hold the disk list until navigation has scrolled, then check the final layout.
+async function checkDonateFromWanted(page) {
+  await page.evaluate(() => window.goToFixturePath('/wanted/authors'));
+  await populated(page);
+  await page.locator('#donations').waitFor({ state: 'detached' });
+  const disks = Array.from({ length: 12 }, (_, index) => ({
+    path: `/disk-${index}`, freeSpace: 100, totalSpace: 200
+  }));
+  await page.route('**/api/v1/diskspace*', async(route) => {
+    await waitForDonations(page);
+    await route.fulfill({ json: disks });
+  }, { times: 1 });
+  await page.getByRole('link', { name: strings.Donate, exact: true }).click();
+  await page.getByText(disks[disks.length - 1].path, { exact: true }).waitFor();
+  await waitForDonations(page);
+}
+
+async function checkHeaderMenu(page, menu, authentication) {
+  await menu.click();
+  const portal = page.locator('#portal-root');
+  const shutdown = portal.getByRole('button', { name: strings.Shutdown, exact: true });
+  const logout = portal.getByRole('link', { name: strings.Logout, exact: true });
+  await shutdown.waitFor();
+  await shutdown.locator('..').screenshot({ path: path.join(artifacts, `header-menu-${authentication}.png`) });
+
+  const hasLogout = await logout.isVisible();
+  if (hasLogout) {
+    assert.equal(await logout.getAttribute('href'), '/logout');
+    const separatorBefore = (item) => {
+      const line = item.previousElementSibling;
+      return { height: line.offsetHeight, color: getComputedStyle(line).backgroundColor };
+    };
+    const restart = portal.getByRole('button', { name: strings.Restart, exact: true });
+    const separator = await restart.evaluate(separatorBefore);
+    assert.equal(separator.height, 1);
+    assert.deepEqual(await logout.evaluate(separatorBefore), separator, 'Logout must have the same divider as Restart');
+  } else {
+    assert.equal(await logout.count(), 0);
+    assert.ok(await shutdown.evaluate((item) => !item.nextElementSibling), 'No trailing divider without Logout');
+  }
+  await menu.click();
+  return hasLogout;
+}
+
+async function checkDonations(page, width, header, menu) {
+  const section = page.locator('#donations');
+  const links = section.locator('a');
+  await links.first().waitFor();
+  const heart = header.getByRole('link', { name: strings.Donate, exact: true });
+  assert.equal(await heart.isVisible(), width === 1280);
+  if (width === 1280) {
+    assert.ok((await links.first().boundingBox()).y > 600);
+    assert.equal(await heart.getAttribute('title'), strings.Donate);
+    await heart.click();
+    await waitForDonations(page);
+  }
+  assert.deepEqual(await links.evaluateAll((nodes) => nodes.map((link) => link.href)),
+    ['https://github.com/sponsors/Chaptarr', 'https://ko-fi.com/chaptarr']);
+  assert.deepEqual(await links.evaluateAll((nodes) => nodes.map((link) => link.title)),
+    [strings.DonationsGitHubSponsorsTitle, strings.DonationsKofiTitle]);
+  assert.equal(await links.first().textContent(), 'Sponsor', 'GitHub Sponsor label');
+  const kofiImage = links.last().locator('img');
+  assert.equal(await kofiImage.getAttribute('alt'), strings.DonationsKofiLabel, 'The Ko-fi image uses the translated label as its alt text');
+  await kofiImage.evaluate((node) => node.decode());
+  await section.getByText(strings.DonationsIntro, { exact: true }).waitFor();
+
+  for (const theme of ['light', 'dark']) {
+    const layout = await section.evaluate((container, name) => {
+      window.setFixtureTheme(name);
+      const probe = document.body.appendChild(document.createElement('span'));
+      const color = (value) => {
+        probe.style.color = value;
+        return getComputedStyle(probe).color;
+      };
+      const dark = name === 'dark';
+      const expected = {
+        text: color('var(--textColor)'),
+        border: color('var(--borderColor)'),
+        headerHover: color('var(--selectedColor)'),
+        transparent: color('transparent'),
+        sponsor: {
+          background: color(dark ? '#212830' : '#f6f8fa'),
+          border: color(dark ? '#3d444d' : '#d1d9e0'),
+          text: color(dark ? '#f0f6fc' : '#25292e'),
+          heart: color(dark ? '#db61a2' : '#bf3989')
+        },
+        sponsorHover: color(dark ? '#262c36' : '#eff2f5'),
+        sponsorActive: color(dark ? '#2a313c' : '#e6eaef')
+      };
+      probe.remove();
+
+      // A centered paragraph can have the correct box but the wrong text position.
+      const textLeft = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects()[0].left;
+      };
+      const legend = container.closest('fieldset').querySelector('legend');
+      const intro = container.querySelector('p');
+      const bounds = container.getBoundingClientRect();
+      const sponsor = container.querySelector('a');
+      const style = getComputedStyle(sponsor);
+      const sponsorHeart = sponsor.querySelector('svg[aria-hidden="true"]');
+      const icon = sponsorHeart.getBoundingClientRect();
+      const label = sponsorHeart.nextElementSibling.getBoundingClientRect();
+      const image = container.querySelector('img');
+      const buttons = Array.from(container.querySelectorAll('a'), (link) => {
+        const box = link.getBoundingClientRect();
+        return {
+          left: box.left, top: box.top, height: box.height,
+          fits: box.width < bounds.width && box.left >= bounds.left && box.right <= bounds.right && link.scrollWidth <= link.clientWidth
+        };
+      });
+      return {
+        expected, buttons, bottom: bounds.bottom,
+        sponsor: {
+          background: style.backgroundColor, border: style.borderTopColor,
+          text: style.color, heart: getComputedStyle(sponsorHeart.querySelector('path')).fill
+        },
+        inline: icon.width > 0 && icon.right <= label.left && icon.top < label.bottom && icon.bottom > label.top,
+        // The Sponsor button uses 12px side padding, an 8px gap and a 16px square heart.
+        sponsorSize: { paddingLeft: style.paddingLeft, paddingRight: style.paddingRight, gap: style.columnGap, heart: [icon.width, icon.height] },
+        localImage: image.naturalWidth > 0 && new URL(image.src).origin === location.origin,
+        imageHeight: image.getBoundingClientRect().height,
+        text: getComputedStyle(intro).color,
+        left: legend.getBoundingClientRect().left,
+        lineColor: getComputedStyle(legend).borderBottomColor,
+        lineWidth: parseFloat(getComputedStyle(legend).borderBottomWidth),
+        starts: [textLeft(intro), buttons[0].left],
+        overflow: document.documentElement.scrollWidth > innerWidth || container.scrollWidth > container.clientWidth
+      };
+    }, theme);
+
+    assert.equal(layout.text, layout.expected.text);
+    assert.ok(layout.lineWidth > 0, 'The section heading must have a visible divider');
+    assert.equal(layout.lineColor, layout.expected.border, `${theme} ${width}px section divider`);
+    assert.ok(layout.starts.every((left) => Math.abs(left - layout.left) < 1), 'Donations must align with the heading');
+    assert.equal(layout.overflow, false);
+    assert.ok(Math.abs(layout.bottom - Math.max(...layout.buttons.map((button) => button.top + button.height))) < 1,
+      'The Donate section must end at the buttons');
+    assert.deepEqual(layout.sponsor, layout.expected.sponsor, `${theme} ${width}px GitHub Sponsor colors`);
+    assert.ok(layout.inline, 'Sponsor heart and label must fit together');
+    assert.deepEqual(layout.sponsorSize, { paddingLeft: '12px', paddingRight: '12px', gap: '8px', heart: [16, 16] },
+      `${theme} ${width}px GitHub Sponsor sizes`);
+    assert.ok(layout.localImage, 'Ko-fi must use a bundled image');
+    assert.equal(layout.imageHeight, 36);
+    for (const button of layout.buttons) {
+      assert.equal(button.height, 36);
+      assert.ok(button.fits, `Donation link must fit at ${width}px`);
+    }
+    if (width === 1280) {
+      assert.equal(layout.buttons[0].top, layout.buttons[1].top);
+    }
+    // Phones have no Donate button in the header, so bring the section into view for each theme.
+    if (width === 375) {
+      await section.scrollIntoViewIfNeeded();
+      await waitForDonations(page);
+    }
+    await page.screenshot({ path: path.join(artifacts, `donations-${width}-${theme}.png`) });
+    await links.first().hover();
+    assert.equal(await links.first().evaluate((node) => getComputedStyle(node).backgroundColor),
+      layout.expected.sponsorHover, `${theme} ${width}px hovered Sponsor`);
+    // Press without following the link.
+    await links.first().evaluate((node) => node.addEventListener('click', (event) => event.preventDefault(), { once: true }));
+    await page.mouse.down();
+    assert.equal(await links.first().evaluate((node) => getComputedStyle(node).backgroundColor),
+      layout.expected.sponsorActive, `${theme} ${width}px pressed Sponsor`);
+    await page.mouse.up();
+
+    for (const [key, link] of [['Tab', links.last()], ['Shift+Tab', links.first()]]) {
+      await page.keyboard.press(key);
+      const ring = await link.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return [node.matches(':focus-visible'), style.outlineStyle, style.outlineWidth, style.outlineColor];
+      });
+      assert.deepEqual(ring, [true, 'solid', '2px', layout.expected.text], `${theme} ${width}px donation link focus after ${key}`);
+    }
+
+    const headerColor = await header.evaluate((node) => getComputedStyle(node).color);
+    const iconStyle = (node) => ({
+      icon: getComputedStyle(node.querySelector('svg path')).fill,
+      background: getComputedStyle(node).backgroundColor
+    });
+    const { headerHover, transparent } = layout.expected;
+    assert.notEqual(headerHover, headerColor, `${theme} header hover must change the icon color`);
+    for (const control of width === 1280 ? [heart, menu] : [menu]) {
+      const name = control === heart ? 'Donate' : 'menu';
+      assert.deepEqual(await control.evaluate(iconStyle), { icon: headerColor, background: transparent },
+        `${theme} ${width}px idle ${name}`);
+      await control.hover();
+      assert.deepEqual(await control.evaluate(iconStyle), { icon: headerHover, background: transparent },
+        `${theme} ${width}px hovered ${name}`);
+    }
+    await page.mouse.move(0, 0);
+  }
+}
+
+// This fixture mounts the real header, router and scroll container.
+async function checkHeaderRoutes(browser, { authentication, width = 1280, donations }) {
+  const { page, errors } = await open(browser, width);
+  const origin = new URL(page.url()).origin;
+  page.on('request', (request) => {
+    if (new URL(request.url()).origin !== origin) {
+      errors.push(`Off-origin donation request: ${request.url()}`);
+    }
+  });
+  await page.setViewportSize({ width, height: 600 });
+  await page.route('**/api/v1/{health,diskspace}*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/v1/system/status*', (route) => route.fulfill({ json: {
+    authentication, version: '0.9.1000', databaseType: 'sqlite', databaseVersion: '3.54.0', migrationVersion: 95,
+    appData: '/config', startupPath: '/app/bin', mode: 'console', startTime: '2026-01-01T00:00:00Z'
+  } }));
+  await page.evaluate(() => window.goToFixturePath('/system/status'));
+  await page.getByText('0.9.1000', { exact: true }).waitFor();
+  const header = page.locator('[class*="PageHeader-header-"]');
+  const menu = header.getByRole('button', { name: 'Menu Button', exact: true });
+  const hasLogout = await checkHeaderMenu(page, menu, authentication);
+
+  if (donations) {
+    await checkDonations(page, width, header, menu);
+    if (width === 1280) {
+      await checkDonateFromWanted(page);
+    }
+  }
+  assert.deepEqual(errors, []);
+  await page.close();
+  return hasLogout;
+}
+
 (async() => {
   let browser = null;
   const checks = [];
@@ -229,6 +486,24 @@ async function capture(page, name) {
   try {
     await compile();
     browser = await chromium.launch();
+    await checkUpdateLabels(browser);
+    checks.push('System > Updates shows the develop label and omits the main label');
+    const logoutModes = [];
+    for (const scenario of [
+      { authentication: 'forms', donations: true },
+      { authentication: 'oidc' },
+      { authentication: 'plex', width: 375 },
+      { authentication: 'basic', width: 375, donations: true },
+      { authentication: 'external' },
+      { authentication: 'none' }
+    ]) {
+      if (await checkHeaderRoutes(browser, scenario)) {
+        logoutModes.push(scenario.authentication);
+      }
+    }
+    assert.deepEqual(logoutModes, ['forms', 'oidc', 'plex'], 'Authentication modes with a visible Logout link and divider');
+    checks.push('Forms, OIDC and Plex show a divider and Logout. Basic, External and None end at Shutdown');
+    checks.push('Donate scrolls from Status and Wanted on desktop, even when disk data arrives late. Links fit both widths and header icons change color on hover in both themes.');
     const waitingRows = [
       { id: 1300, authorName: 'Future retry', nextAttemptAt: '2050-01-01T12:34:00Z', overallStatus: 'Retrying' },
       { id: 1301, authorName: 'Past retry', nextAttemptAt: '2000-01-01T12:34:00Z', overallStatus: 'Retrying' },
@@ -613,7 +888,7 @@ async function capture(page, name) {
       checks.push('both native persisted controller page20 envelopes replay exactly; actual cancelled/failed/succeeded snapshots remain truthful and hide raw failure reasons');
     }
     fs.writeFileSync(path.join(artifacts, 'results.json'), JSON.stringify({ checks, receipts, traces, status: 'passed', fixtures: 'Synthetic stored API-shape rows; native persisted controller exports are separate integration evidence' }, null, 2));
-    console.log(JSON.stringify({ suite: 'Wanted Authors existing-pattern browser controls', checks, status: 'passed', artifacts }, null, 2));
+    console.log(JSON.stringify({ suite: 'Wanted Authors, update branch labels, Donate navigation and the header Logout menu', checks, status: 'passed', artifacts }, null, 2));
   } catch (error) {
     const pages = browser ? browser.contexts().flatMap((context) => context.pages()) : [];
     const visible = await Promise.all(pages.map(async(page) => ({

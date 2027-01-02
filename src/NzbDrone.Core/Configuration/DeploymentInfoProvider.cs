@@ -35,7 +35,6 @@ namespace NzbDrone.Core.Configuration
 
             PackageUpdateMechanism = UpdateMechanism.BuiltIn;
 
-            // ToDo Change to master as valid once released
             DefaultBranch = "develop";
 
             if (Path.GetFileName(bin) == "bin" && diskProvider.FileExists(packageInfoPath))

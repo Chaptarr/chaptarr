@@ -79,7 +79,9 @@ Pull the image:
 docker pull chaptarr/chaptarr:latest
 ```
 
-Image tags: `latest` is the stable release, promoted after it has run on `develop`. `develop` gets new releases first; use `chaptarr/chaptarr:develop` for the most recent updates. Exact versions (for example `chaptarr/chaptarr:0.9.965`) are also published.
+Use `:latest` or `:main` for the stable release, or `:develop` to get new releases first.
+
+For releases built for both channels, `:develop` and `:<version>` use the same image at publication. Chaptarr reports the `develop` branch by default on that image. The `:<version>-main` image ships at the same time and reports `main`. Only promotion moves `:latest` and `:main` to that release's `-main` image. To stay on a specific version, use one of its versioned tags.
 
 Run with Docker:
 ```bash

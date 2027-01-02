@@ -318,7 +318,6 @@ namespace NzbDrone.Core.Configuration
         public string PlexAuthUserId => GetValue("PlexAuthUserId", string.Empty).Trim();
         public string PlexAuthUsername => GetValue("PlexAuthUsername", string.Empty).Trim();
 
-        // TODO: Change back to "master" for the first stable release
         public string Branch => _updateOptions.Branch ?? GetValue("Branch", "develop").ToLowerInvariant();
 
         public string LogLevel => _logOptions.Level ?? GetValue("LogLevel", "info").ToLowerInvariant();

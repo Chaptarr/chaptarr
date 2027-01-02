@@ -12,9 +12,13 @@ on:
         type: string
       digest:
         type: string
+      main-digest:
+        type: string
     outputs:
       digest:
         value: ${{ jobs.build.outputs.digest }}
+      main-digest:
+        value: ${{ jobs.build.outputs.main-digest }}
     secrets:
       DOCKER_USERNAME:
         required: true
@@ -33,16 +37,14 @@ jobs:
     permissions:
       contents: read
     outputs:
-      digest: ${{ steps.image.outputs.digest }}
+      digest: ${{ steps.develop.outputs.digest }}
+      main-digest: ${{ steps.main.outputs.digest }}
+    env:
+      PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       with:
         ref: ${{ github.sha }}
-
-    - name: Require the Git version tag at the source SHA
-      env:
-        RELEASE_TAG: ${{ inputs.tag }}
-      run: python3 build-tools/release_workflow.py verify-tag --tag "$RELEASE_TAG" --sha "$GITHUB_SHA"
 
     - name: Download validated release frontend
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -68,20 +70,43 @@ jobs:
         printf 'output=type=image,"name=%s/%s,%s/%s",push-by-digest=true,name-canonical=true,push=true\n' \
           "$REGISTRY" "${names[0]}" "$REGISTRY" "${names[1]}" >> "$GITHUB_OUTPUT"
 
-    - name: Build and push the index without tags
-      id: image
+    - name: Build and push the develop index without tags
+      id: develop
       uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
       with:
         context: .
         build-contexts: release-frontend=${{ runner.temp }}/release-frontend
         file: ./Dockerfile.cross
-        platforms: linux/amd64,linux/arm64,linux/arm/v7
+        platforms: ${{ env.PLATFORMS }}
         outputs: ${{ steps.exporter.outputs.output }}
         labels: |
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.revision=${{ github.sha }}
         cache-from: type=gha
         cache-to: type=gha,mode=min
+
+    - name: Build and push the main index without tags
+      id: main
+      uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
+      with:
+        context: .
+        build-contexts: release-frontend=${{ runner.temp }}/release-frontend
+        file: ./Dockerfile.cross
+        platforms: ${{ env.PLATFORMS }}
+        build-args: UPDATE_BRANCH=main
+        outputs: ${{ steps.exporter.outputs.output }}
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+
+    - name: Verify both channel images before creating the Git tag
+      env:
+        TAG: ${{ inputs.tag }}
+        BUILT_DIGEST: ${{ steps.develop.outputs.digest }}
+        MAIN_DIGEST: ${{ steps.main.outputs.digest }}
+      run: >-
+        python3 build-tools/release_images.py verify-build --tag "$TAG"
+        --digest "$BUILT_DIGEST" --main-digest "$MAIN_DIGEST" --platforms "$PLATFORMS"
 
   retag:
     if: inputs.operation != 'build'
@@ -138,12 +163,13 @@ jobs:
         OPERATION: ${{ inputs.operation }}
         TAG: ${{ inputs.tag }}
         BUILT_DIGEST: ${{ inputs.digest }}
+        MAIN_DIGEST: ${{ inputs.main-digest }}
         PROMOTE_ORDER: ${{ steps.target.outputs.order }}
       run: |
         set -euo pipefail
         if [[ "$OPERATION" == publish ]]; then
           python3 build-tools/release_workflow.py verify-tag --tag "$TAG" --sha "$GITHUB_SHA"
-          python3 build-tools/release_images.py publish --tag "$TAG" --digest "$BUILT_DIGEST"
+          python3 build-tools/release_images.py publish --tag "$TAG" --digest "$BUILT_DIGEST" --main-digest "$MAIN_DIGEST"
           python3 build-tools/release_workflow.py announce --tag "$TAG" --sha "$GITHUB_SHA"
         elif [[ "$PROMOTE_ORDER" == current ]]; then
           python3 build-tools/release_images.py check-stable --tag "$TAG"

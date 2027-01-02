@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
+const createRouteCapture = require('./capture-browser-route.cjs');
 const darkTheme = require('../src/Styles/Themes/dark');
 const lightTheme = require('../src/Styles/Themes/light');
 
@@ -26,6 +27,30 @@ for (const rule of config.module.rules) {
   if (Array.isArray(rule.use)) {
     rule.use = rule.use.filter((loader) => !String(typeof loader === 'string' ? loader : loader.loader).includes('css-modules-typescript-loader'));
   }
+}
+
+async function assertCalendarThemeSwitch(page) {
+  await page.evaluate(() => window.renderCalendarEventFixture());
+  const author = page.getByRole('link', { name: 'Calendar Author' });
+  const colors = async(theme) => {
+    // Wait for ApplyTheme's effect independently of the calendar variables under test.
+    await page.waitForFunction((value) => document.documentElement.style.getPropertyValue('--linkColor') === value, theme.linkColor);
+    return author.evaluate((link) => ({
+      name: getComputedStyle(link.parentElement).color,
+      link: getComputedStyle(link).color
+    }));
+  };
+  assert.equal((await colors(darkTheme)).name, 'rgb(255, 255, 255)');
+  await page.evaluate(() => window.setCalendarTheme('light'));
+  const light = await colors(lightTheme);
+  // The link colors the name. Its container colors the ellipsis when the name is truncated.
+  assert.equal(light.name, 'rgb(36, 36, 36)', 'Calendar author container after switching from dark to light');
+  const linkColor = await page.evaluate((value) => {
+    const probe = document.createElement('span');
+    probe.style.color = value;
+    return probe.style.color;
+  }, lightTheme.linkColor);
+  assert.equal(light.link, linkColor, 'The author link keeps the normal light theme link color');
 }
 
 async function assertSearchWarnings(page, theme, width) {
@@ -224,6 +249,84 @@ async function assertPagedBookViews(page) {
   await page.evaluate(() => window.bookIndexLive.updateAuthor(false));
   await page.waitForTimeout(650);
   assert.equal(requests.length, readsBeforeAuthorUpdate, 'A marked author update must not refresh paged Books');
+  // Give the grid its normal page height so the middle letters are visible.
+  const layout = await page.addStyleTag({ content: '#root{height:100vh;display:flex;flex-direction:column}' });
+  const letters = createRouteCapture('Books alphabet');
+  const letter = (name) => page.getByRole('button', { name, exact: true });
+  const firstRow = page.getByText('Paging Row 1', { exact: true });
+  const refreshed = {
+    totalCount: 801,
+    buckets: { A: 200, B: 400, C: 100, D: 100, Y: 1 },
+    cumulativeIndexes: { A: 0, B: 200, C: 600, D: 700, Y: 800 }
+  };
+  await page.route('**/api/v1/book/buckets?*', (route) => letters.capture(route));
+  await firstRow.waitFor();
+  await letter('C').waitFor({ timeout: 5000 });
+  const width = await page.locator('.ReactVirtualized__Grid').evaluate((grid) => grid.offsetWidth);
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  await letter('B').click();
+  const pending = await letters.next();
+  assert.equal(await letter('Z').count(), 1, 'keep the alphabet during refresh');
+  assert.equal(await page.locator('.ReactVirtualized__Grid').evaluate((grid) => grid.offsetWidth), width);
+  assert.equal(await firstRow.count(), 1, 'the debounce window must not use old positions');
+  // Another edit lands before this request finishes. Only the next response can place C.
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  await letter('C').click();
+  await pending.fulfill({ json: {
+    ...refreshed,
+    buckets: { A: 200, B: 200, C: 300, D: 100, Z: 1 },
+    cumulativeIndexes: { A: 0, B: 200, C: 400, D: 700, Z: 800 }
+  } });
+  const latest = await letters.next();
+  assert.equal(await firstRow.count(), 1, 'an older response must not consume the jump');
+  await latest.fulfill({ json: refreshed });
+  await letter('Y').waitFor();
+  assert.equal(await letter('Z').count(), 0);
+  await page.getByText('Paging Row 601', { exact: true }).waitFor();
+
+  await letter('A').click();
+  await firstRow.waitFor();
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  const removed = await letters.next();
+  await letter('Y').click();
+  await removed.fulfill({ json: {
+    totalCount: 800,
+    buckets: { A: 200, B: 400, C: 100, D: 100 },
+    cumulativeIndexes: { A: 0, B: 200, C: 600, D: 700 }
+  } });
+  await letter('A').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  await (await letters.next()).fulfill({ json: refreshed });
+  await letter('Y').waitFor();
+  assert.equal(await firstRow.count(), 1, 'a removed letter must not jump when it returns');
+
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  const failed = await letters.next();
+  await letter('C').click();
+  await failed.fulfill({ status: 503 });
+  await letter(strings.Retry).waitFor();
+  assert.equal(await letter('Y').count(), 0);
+  await letter(strings.Retry).click();
+  await (await letters.next()).fulfill({ json: {
+    totalCount: 801,
+    buckets: { A: 200, B: 400, C: 100, D: 100, Z: 1 },
+    cumulativeIndexes: { A: 0, B: 200, C: 600, D: 700, Z: 800 }
+  } });
+  await letter('Z').waitFor();
+  assert.equal(await firstRow.count(), 1, 'retry discards the failed jump');
+  await page.evaluate(() => window.bookIndexLive.updateAuthor());
+  const obsolete = await letters.next();
+  await letter('C').click();
+  await page.evaluate(() => window.changePagedSort('releaseDate'));
+  await (await letters.next()).fulfill({ json: refreshed });
+  await obsolete.fulfill({ json: refreshed }).catch(() => {});
+  await firstRow.waitFor();
+  await page.evaluate(() => window.changePagedSort('title'));
+  await (await letters.next()).fulfill({ json: refreshed });
+  await letter('Y').waitFor();
+  assert.equal(await firstRow.count(), 1, 'switching sort discards a queued jump');
+  await layout.evaluate((element) => element.remove());
+  await page.unroute('**/api/v1/book/buckets?*');
   await page.unroute('**/api/v1/book**');
 }
 
@@ -746,11 +849,6 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
           await assertCustomBooksLiveUpdates(page);
           await assertBookStoreFetchesFilingKeys(page);
           await assertBookOverviewOptions(page);
-        }
-        if (width === 390 || width === 1440) {
-          await assertSearchWarnings(page, theme, width);
-        }
-        if (pagingOnly) {
           // Authors, Bookshelf and the book index all use this component. It must recover
           // from initially empty groups and keep first/last anchors in a short pane.
           await page.evaluate(() => window.renderSharedJumpBar([], 75));
@@ -759,6 +857,11 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
           await page.getByRole('button', { name: 'A', exact: true }).waitFor();
           await page.evaluate(() => window.renderSharedJumpBar(['A', 'B', 'C', 'D', 'Z'], 300));
           await page.getByRole('button', { name: 'C', exact: true }).waitFor();
+        }
+        if (width === 390 || width === 1440) {
+          await assertSearchWarnings(page, theme, width);
+        }
+        if (pagingOnly) {
           await assertFooterPopulation(page, theme, width, 'client');
           await assertFooterPopulation(page, theme, width, 'infinite');
         } else {
@@ -773,18 +876,26 @@ async function assertToolbarAndPageNeighbors(page, theme, width) {
           }
         }
 
+        if (!pagingOnly && cases === 0) {
+          await assertCalendarThemeSwitch(page);
+        }
         assert.deepEqual(errors, [], `${theme} ${width}px: browser errors`);
         cases++;
         await context.close();
       }
     }
+    const jumpSummary = widths.includes(1440) ?
+      ' The A-Z bar stayed visible during refresh. Queued jumps used the latest positions and were discarded on letter removal, failed refresh or sort change.' :
+      '';
     if (pagingOnly) {
-      console.log(`PASS: ${cases} book paging cases, Table/Overview/Posters, error retry, selection, search and footer`);
+      console.log(`PASS: ${cases} book paging cases covering Table, Overview, Posters, retry, selection, search and footers.${jumpSummary}`);
       return;
     }
-    console.log(process.env.CHAPTARR_COLUMNS_ONLY ?
-      `PASS: ${cases} book-column and dialog-toggle cases (320/390/1440px, dark/light)` :
-      `PASS: ${cases} toolbar cases, including book columns, dialog toggles, Library filtering and persistence, per-book status colors, undated BookRow and sort status, sticky legend layout, sidebar widths, and header icons`);
+    const coverage = process.env.CHAPTARR_COLUMNS_ONLY ?
+      'book columns and dialog toggles' :
+      'book columns, dialog toggles, Library filtering and persistence, book status colors, undated rows, sort status, sticky legend layout and header icons';
+    const summary = process.env.CHAPTARR_TOOLBAR_WIDTHS ? `widths of ${widths.join(', ')}px` : coverage;
+    console.log(`PASS: ${cases} toolbar cases covering ${summary} and the calendar switch from dark to light.${jumpSummary}`);
   } finally {
     if (process.env.CHAPTARR_LAYOUT_ARTIFACTS) {
       for (const context of browser.contexts()) {

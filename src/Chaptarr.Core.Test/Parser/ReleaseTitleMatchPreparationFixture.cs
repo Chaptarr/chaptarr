@@ -67,6 +67,22 @@ namespace Chaptarr.Core.Test.Parser
         }
 
         [Test]
+        public void forget_should_release_only_the_given_books_and_prepare_them_afresh_if_seen_again()
+        {
+            var forgotten = new Book { Title = "Forgotten", Editions = new List<Edition> { new Edition { Title = "Forgotten", Monitored = true } } };
+            var kept = new Book { Title = "Kept", Editions = new List<Edition> { new Edition { Title = "Kept", Monitored = true } } };
+            var preparation = new ReleaseTitleMatchScorer.CatalogPreparation();
+            var forgottenVariants = preparation.GetVariants(forgotten);
+            var keptVariants = preparation.GetVariants(kept);
+
+            preparation.Forget(new[] { forgotten, null });
+
+            Assert.That(preparation.GetVariants(forgotten), Is.Not.SameAs(forgottenVariants));
+            Assert.That(preparation.GetVariants(forgotten).Select(v => v.Title), Is.EqualTo(forgottenVariants.Select(v => v.Title)));
+            Assert.That(preparation.GetVariants(kept), Is.SameAs(keptVariants));
+        }
+
+        [Test]
         public void a_new_search_should_see_catalog_changes_without_invalidating_another_search()
         {
             var book = new Book { Title = "Original Title", Editions = new List<Edition> { new Edition { Title = "Original Title", Monitored = true } } };

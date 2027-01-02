@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Chaptarr.Core.Test.Common;
 using NzbDrone.Common.Disk;
 using NzbDrone.Core.MediaFiles.Commands;
@@ -25,6 +26,17 @@ namespace Chaptarr.Core.Test.MediaFiles
     public class EBookTagServiceFixture
     {
         private static readonly NLog.Logger Logger = LogManager.GetLogger("ebook-read");
+
+        [TestCase(typeof(OperationCanceledException))]
+        [TestCase(typeof(TaskCanceledException))]
+        [TestCase(typeof(OutOfMemoryException))]
+        public void interrupted_reads_must_not_become_per_file_rejections(Type failure)
+        {
+            var error = (Exception)Activator.CreateInstance(failure);
+            var file = Proxy<IFileInfo>((method, _) => method.Name == "get_Extension" ? throw error : "Book.epub");
+            var reader = new EBookTagService(null, null, null, null, null, Logger);
+            Assert.That(Assert.Catch(() => reader.ReadAllTags(file)), Is.SameAs(error));
+        }
 
         [TestCase(".epub")]
         [TestCase(".kepub")]
@@ -263,6 +275,64 @@ namespace Chaptarr.Core.Test.MediaFiles
 
                 Assert.That(tags["title"], Is.EqualTo(new[] { "Metadata Compatibility" }));
                 Assert.That(tags["authors"], Is.EqualTo(new[] { "Test Author" }));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void epub_open_failures_should_surface_unwrapped()
+        {
+            // A zip with no META-INF/container.xml fails inside the async schema reader. Callers
+            // classify the exception type, so it must not arrive wrapped in an AggregateException.
+            var path = Path.Combine(Path.GetTempPath(), "chaptarr-epub-no-container-" + Guid.NewGuid().ToString("N") + ".epub");
+            try
+            {
+                using (var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    archive.CreateEntry("mimetype");
+                }
+
+                var ex = Assert.Catch(() => VersOne.Epub.EpubReader.ReadTags(path, new Dictionary<string, List<string>>()));
+
+                Assert.That(ex, Is.Not.InstanceOf<AggregateException>());
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Test]
+        public void cancellation_and_out_of_memory_should_not_be_reported_as_unreadable_files()
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(EBookTagService.IsTagReadFailure(new OperationCanceledException()), Is.False);
+                Assert.That(EBookTagService.IsTagReadFailure(new System.Threading.Tasks.TaskCanceledException()), Is.False);
+                Assert.That(EBookTagService.IsTagReadFailure(new OutOfMemoryException()), Is.False);
+                Assert.That(EBookTagService.IsTagReadFailure(new InsufficientMemoryException()), Is.False);
+                Assert.That(EBookTagService.IsTagReadFailure(new IOException()), Is.True);
+                Assert.That(EBookTagService.IsTagReadFailure(new InvalidDataException()), Is.True);
+            });
+        }
+
+        [TestCase(".epub")]
+        [TestCase(".azw3")]
+        [TestCase(".pdf")]
+        public void unreadable_file_should_still_throw_tag_extraction_exception(string extension)
+        {
+            var path = Path.Combine(Path.GetTempPath(), "chaptarr-corrupt-ebook-" + Guid.NewGuid().ToString("N") + extension);
+            try
+            {
+                File.WriteAllText(path, "this is not a valid ebook file");
+
+                var service = new EBookTagService(null, null, null, null, null, LogManager.GetLogger("test"));
+
+                Assert.Throws<NzbDrone.Core.MediaFiles.TagExtraction.TagExtractionException>(
+                    () => service.ReadAllTags(new FileInfoWrapper(new FileSystem(), new FileInfo(path))));
             }
             finally
             {
