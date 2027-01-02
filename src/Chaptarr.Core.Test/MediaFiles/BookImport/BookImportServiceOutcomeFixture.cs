@@ -900,6 +900,10 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 MediaType = "audiobook",
                 Size = 100,
                 Modified = storedModified,
+                Quality = new QualityModel { Quality = Quality.PDF },
+                AllTags = new Dictionary<string, List<string>> { ["TITLE"] = new() { "stale" } },
+                DurationSeconds = 45,
+                MediaInfo = new MediaInfoModel { Duration = TimeSpan.FromSeconds(45) },
                 MatchProvenance = new MatchProvenance { DecisionId = "original" }
             });
 
@@ -908,6 +912,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 Path = path,
                 Size = observedSize,
                 Modified = observedModified,
+                Quality = new QualityModel { Quality = Quality.EPUB },
                 AllTags = new Dictionary<string, List<string>> { ["TITLE"] = new() { "fresh" } },
                 DurationSeconds = 123
             };
@@ -924,6 +929,11 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(result.ReasonCode, Is.EqualTo("PATH_LINKED_TO_DIFFERENT_EDITION"));
             Assert.That(context.MediaFiles.UpdateCalls, Is.EqualTo(changed ? 1 : 0));
             Assert.That(MediaFileFreshness.IsUnchanged(stored, observedSize, observedModified), Is.True, "the next scan should skip this file");
+            Assert.That(stored.Quality.Quality, Is.EqualTo(changed ? Quality.EPUB : Quality.PDF));
+            Assert.That(stored.AllTags["TITLE"], Is.EqualTo(new[] { changed ? "fresh" : "stale" }));
+            Assert.That(stored.DurationSeconds, Is.EqualTo(changed ? 123 : 45));
+            Assert.That(stored.MediaInfo.Duration, Is.EqualTo(TimeSpan.FromSeconds(changed ? 123 : 45)));
+            Assert.That(context.Events.Events.OfType<BookFileUpdatedEvent>().Count(), Is.EqualTo(changed ? 1 : 0));
             Assert.That(stored.EditionId, Is.EqualTo(otherEdition.Id));
             Assert.That(stored.Part, Is.EqualTo(2));
             Assert.That(stored.PartCount, Is.EqualTo(3));
