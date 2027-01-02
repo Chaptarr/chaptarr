@@ -6833,7 +6833,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                             result,
                             ownerEvidence.Tags,
                             booksById,
-                            IsTitleEvidenceFieldEligible);
+                            // This title had its series and position removed, so a field that names
+                            // another position in the series is not evidence for it in any mode.
+                            item => IsTitleEvidenceFieldEligible(item) &&
+                                    seriesPositionEvidence.GetField(item.FieldName)?.Disposition != SeriesPositionDisposition.Mismatch);
                     }
 
                     if (evidence == null || evidence.Count == 0)
@@ -9466,6 +9469,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             {
                 public HashSet<string> NameTokens { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 public HashSet<string> PositionValues { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                public List<List<string>> NameSequences { get; } = new List<List<string>>();
             }
 
             private sealed class SeriesPositionEvidence
@@ -9780,6 +9784,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     }
 
                     existing.PositionValues.UnionWith(context.PositionValues);
+                    existing.NameSequences.AddRange(context.NameSequences);
                 }
 
                 if (book.SeriesLinks?.Any() == true)
@@ -9788,6 +9793,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     {
                         var context = new CandidateSeriesContext();
                         AddSeriesTokens(context.NameTokens, link?.Series?.Value?.Title);
+                        AddSeriesSequence(context.NameSequences, link?.Series?.Value?.Title);
                         if (context.NameTokens.Count == 0)
                         {
                             continue;
@@ -9804,6 +9810,7 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 var bookContext = new CandidateSeriesContext();
                 AddSeriesTokens(bookContext.NameTokens, book.SeriesName);
+                AddSeriesSequence(bookContext.NameSequences, book.SeriesName);
                 if (bookContext.NameTokens.Count > 0)
                 {
                     AddPositionWithRangeParts(bookContext.PositionValues, NormalizeSeriesPosition(book.SeriesPosition));
@@ -9852,6 +9859,22 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     if (t.Length <= 2) continue;
                     output.Add(t);
                 }
+            }
+
+            private void AddSeriesSequence(List<List<string>> output, string seriesName)
+            {
+                var sequence = WithoutLeadingArticle(TokenizeForLeftoverGateSequence(seriesName));
+                if (sequence.Count > 0)
+                {
+                    output.Add(sequence);
+                }
+            }
+
+            private static List<string> WithoutLeadingArticle(List<string> tokens)
+            {
+                return tokens.Count > 1 && tokens[0].ToLowerInvariant() is "the" or "a" or "an"
+                    ? tokens.Skip(1).ToList()
+                    : tokens;
             }
 
             private List<SeriesPositionFieldEvidence> ExtractSeriesPositionsFromTags(
@@ -9933,9 +9956,15 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                         foreach (Match m in Regex.Matches(value, @"\b\d{1,4}(?:\.\d+)?\b"))
                         {
+                            var positionContexts = hasSeriesContext ? valueContexts : fieldContexts;
                             if (!HasSeriesPositionContextForNumber(value, valueTokens, m, hasSeriesContext, fieldHasSeriesContext))
                             {
-                                continue;
+                                // The number belongs to the series it follows, not to another one the value names.
+                                positionContexts = GetSeriesNamedBeforeNumber(value, m, valueContexts);
+                                if (positionContexts.Count == 0)
+                                {
+                                    continue;
+                                }
                             }
 
                             var normalized = NormalizeSeriesPosition(m.Value);
@@ -9966,8 +9995,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 fieldEvidence.RecognizedSeriesTokens.UnionWith(context.NameTokens);
                             }
 
-                            if (applicableContexts.Count == 0 ||
-                                applicableContexts.Any(c => !c.PositionValues.Contains(normalized)))
+                            if (positionContexts.Count == 0 ||
+                                positionContexts.Any(c => !c.PositionValues.Contains(normalized)))
                             {
                                 fieldEvidence.Disposition = SeriesPositionDisposition.Mismatch;
                             }
@@ -10028,6 +10057,25 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     value.Substring(numberMatch.Index),
                     @"^\d{1,4}(?:\.\d+)?\s*$",
                     RegexOptions.IgnoreCase);
+            }
+
+            // "Series Name 08 - Title" and "Series Name 7: Subtitle" state a position too. The number must
+            // directly follow the complete series name and end its part of the value, so neither a number
+            // inside the name nor a range such as "1-3" counts.
+            private List<CandidateSeriesContext> GetSeriesNamedBeforeNumber(string value, Match numberMatch, IReadOnlyCollection<CandidateSeriesContext> contexts)
+            {
+                if (!Regex.IsMatch(value.Substring(numberMatch.Index + numberMatch.Length), @"^\s*[:;,(\[\-–—](?!\s*\d)"))
+                {
+                    return new List<CandidateSeriesContext>();
+                }
+
+                var preceding = TokenizeForLeftoverGateSequence(value.Substring(0, numberMatch.Index));
+                return contexts
+                    .Where(context => context.PositionValues.Count > 0 &&
+                                      context.NameSequences.Any(name =>
+                                          preceding.Count >= name.Count &&
+                                          preceding.Skip(preceding.Count - name.Count).SequenceEqual(name, StringComparer.OrdinalIgnoreCase)))
+                    .ToList();
             }
 
             private static bool IsSeriesEvidenceNonSeriesNumericKey(string key)
@@ -10136,8 +10184,10 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                     !HolyGrailLeftoverStructuralTokens.Contains(t))
                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+                    var contexts = GetCandidateSeriesContexts(book);
                     if (titleTokens.Count == 0 ||
-                        !GetCandidateSeriesContexts(book).Any(context => titleTokens.SetEquals(context.NameTokens)))
+                        (!contexts.Any(context => titleTokens.SetEquals(context.NameTokens)) &&
+                         !IsUnnumberedSeriesTitle(candidate.EditionTitle, contexts, seriesPositionEvidence)))
                     {
                         return false;
                     }
@@ -10146,6 +10196,22 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                 return titleEvidence.All(evidence =>
                     seriesPositionEvidence.GetField(evidence?.FieldName)?.Disposition == SeriesPositionDisposition.Mismatch);
+            }
+
+            // "Series Name: Subtitle" with no number of its own. Its words also occur in "Series Name 2: Subtitle",
+            // so it is as generic as the bare series name. Without a separator after the series name, as in
+            // "Dune Messiah", the words name one book. A title that does state the number found in the
+            // file is left alone, because then the stored series position is what is wrong.
+            private bool IsUnnumberedSeriesTitle(string title, IEnumerable<CandidateSeriesContext> contexts, SeriesPositionEvidence positions)
+            {
+                var tokens = TokenizeForLeftoverGateSequence(title);
+                var beforeSeparators = Regex.Matches(title, @"[:;(\[–—]|\s-\s")
+                    .Select(separator => WithoutLeadingArticle(TokenizeForLeftoverGateSequence(title.Substring(0, separator.Index))))
+                    .ToList();
+                return contexts.SelectMany(context => context.NameSequences).Any(name =>
+                           beforeSeparators.Any(start => start.SequenceEqual(name, StringComparer.OrdinalIgnoreCase))) &&
+                       !positions.Fields.SelectMany(field => field.ObservedPositionTokens).Any(token =>
+                           tokens.Contains(token, StringComparer.OrdinalIgnoreCase));
             }
 
             // A timestamp and a calendar date both describe a day. Time zone and fractional
@@ -10518,6 +10584,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                 }
             }
 
+            // Short words of a series name are not stripped, so "The Example Saga 5" can come down to "the".
+            // What is left then names no book: every other book of the series contains it too.
+            var seriesNameWords = seriesNames.Select(name => TokenizeForLeftoverGate(name).ToHashSet(StringComparer.OrdinalIgnoreCase)).ToList();
+            bool IsSeriesNameFragment(IEnumerable<string> tokens) => seriesNameWords.Any(words => tokens.All(words.Contains));
+
             // 1) Suffix stripping: remove trailing series/position metadata tokens.
             // Allow pure series tails ("Black Sun Rising: Coldfire Trilogy") as well as
             // structural/position tails ("Dawn of Forever: Jack & Jill Series, Book 3").
@@ -10571,7 +10642,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                     var remainingCount = idx + 1;
                     if ((removedStructuralOrPosition || removedSeriesMetadata) &&
                         remainingCount > 0 &&
-                        remainingCount < titleTokens.Count)
+                        remainingCount < titleTokens.Count &&
+                        !IsSeriesNameFragment(titleTokens.Take(remainingCount)))
                     {
                         AddAlternative(string.Join(" ", titleTokens.Take(remainingCount)));
                     }
