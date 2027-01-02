@@ -6,6 +6,7 @@ using NLog;
 using NUnit.Framework;
 using NzbDrone.Common.Cache;
 using NzbDrone.Core.Books;
+using NzbDrone.Core.Configuration;
 using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.MediaFiles.BookImport;
 using NzbDrone.Core.MediaFiles.BookImport.Services;
@@ -111,8 +112,27 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
             Assert.That(MatchInSeries(seriesName, new[] { (bookTitle, position, editionTitle) }, titleTag, albumTag, null, "book"), Is.EqualTo(bookTitle));
         }
 
+        // Each series name states its own number, so the number after one is not a position in the other.
+        [TestCase("Solar Empire 2: Dawn (Collected Adventures)", true)]
+        [TestCase("Solar Empire 3: Dawn (Collected Adventures)", false)]
+        public void number_after_a_series_name_is_only_compared_with_that_series(string titleTag, bool expected)
+        {
+            var matched = MatchInSeries("Solar Empire", new[] { ("Dawn", "2", "Dawn") }, titleTag, null, null, "book",
+                secondSeries: ("Collected Adventures", "5"), usePath: false, strictness: BookMatchingStrictness.Strict);
+            Assert.That(matched, expected ? Is.EqualTo("Dawn") : Is.Null);
+        }
+
+        // "Dune Messiah" names one book; only "Dune: Subtitle" is as generic as the series name.
+        [Test]
+        public void title_that_starts_with_the_series_name_is_not_a_generic_series_title()
+        {
+            Assert.That(MatchInSeries("Dune", new[] { ("Dune Messiah", "2", "Dune Messiah") }, "Dune Messiah (Dune Book 1)", null, null, "book",
+                usePath: false), Is.EqualTo("Dune Messiah"));
+        }
+
         private static string MatchInSeries(string seriesName, (string Title, string Position, string EditionTitle)[] seeds,
-            string titleTag, string albumTag, string groupingTag, string folder)
+            string titleTag, string albumTag, string groupingTag, string folder,
+            (string Name, string Position)? secondSeries = null, bool usePath = true, BookMatchingStrictness strictness = BookMatchingStrictness.Balanced)
         {
             string matched = null;
             DualDatabaseFixture.Run(false, database =>
@@ -125,6 +145,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var editions = new EditionRepository(database, events);
                 var links = new SeriesBookLinkRepository(database, events);
                 var series = new NzbDrone.Core.Datastore.BasicRepository<Series>(database, events).Insert(new Series { Title = seriesName, GoodreadsSeriesId = "gr:1", MediaType = BookMediaType.Audiobook });
+                var second = secondSeries == null ? null : new NzbDrone.Core.Datastore.BasicRepository<Series>(database, events).Insert(new Series { Title = secondSeries.Value.Name, GoodreadsSeriesId = "gr:2", MediaType = BookMediaType.Audiobook });
                 var titlesById = new Dictionary<int, string>();
                 foreach (var seed in seeds)
                 {
@@ -134,6 +155,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                         MediaType = BookMediaType.Audiobook, Added = DateTime.UtcNow, HardcoverBookId = "hc:" + id, BaseBookId = "hc:" + id, AnyEditionOk = true,
                         SeriesName = inSeries ? seriesName : null, SeriesPosition = inSeries ? seed.Position : null });
                     if (inSeries) links.Insert(new SeriesBookLink { BookId = book.Id, SeriesId = series.Id, Position = seed.Position });
+                    if (second != null) links.Insert(new SeriesBookLink { BookId = book.Id, SeriesId = second.Id, Position = secondSeries.Value.Position });
                     editions.Insert(new Edition { BookId = book.Id, Title = seed.EditionTitle, ForeignEditionId = "gr:" + id,
                         MatchingTitle = NzbDrone.Core.Books.Extensions.StringSuperNormalizer.ComputeMatchingTitle(seed.EditionTitle),
                         Format = "audiobook", ReadingFormatId = 2, Language = "eng", Monitored = true });
@@ -147,7 +169,7 @@ namespace Chaptarr.Core.Test.MediaFiles.BookImport
                 var fts = new EditionFtsRepository(database, logger);
                 fts.RebuildIndex();
                 var matcher = new FileMatchingService(Proxy<IMatchingUploadLogger>((_, _) => null), null, new ContainmentValidator(new TagNormalizer(), logger), null, null, null, null,
-                    ConfigServiceTestProxy.Create(usePathAsTagsFallback: true), authorService, events, null, fts, bookService, editionService, editions, null, logger);
+                    ConfigServiceTestProxy.Create(strictness, usePathAsTagsFallback: usePath), authorService, events, null, fts, bookService, editionService, editions, null, logger);
                 var tags = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (key, value) in new[] { ("TITLE", titleTag), ("ALBUM", albumTag), ("GROUPING", groupingTag) })
                 {

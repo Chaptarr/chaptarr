@@ -9956,10 +9956,15 @@ namespace NzbDrone.Core.MediaFiles.BookImport
 
                         foreach (Match m in Regex.Matches(value, @"\b\d{1,4}(?:\.\d+)?\b"))
                         {
-                            if (!HasSeriesPositionContextForNumber(value, valueTokens, m, hasSeriesContext, fieldHasSeriesContext) &&
-                                !IsNumberAfterSeriesName(value, m, valueContexts))
+                            var positionContexts = hasSeriesContext ? valueContexts : fieldContexts;
+                            if (!HasSeriesPositionContextForNumber(value, valueTokens, m, hasSeriesContext, fieldHasSeriesContext))
                             {
-                                continue;
+                                // The number belongs to the series it follows, not to another one the value names.
+                                positionContexts = GetSeriesNamedBeforeNumber(value, m, valueContexts);
+                                if (positionContexts.Count == 0)
+                                {
+                                    continue;
+                                }
                             }
 
                             var normalized = NormalizeSeriesPosition(m.Value);
@@ -9990,8 +9995,8 @@ namespace NzbDrone.Core.MediaFiles.BookImport
                                 fieldEvidence.RecognizedSeriesTokens.UnionWith(context.NameTokens);
                             }
 
-                            if (applicableContexts.Count == 0 ||
-                                applicableContexts.Any(c => !c.PositionValues.Contains(normalized)))
+                            if (positionContexts.Count == 0 ||
+                                positionContexts.Any(c => !c.PositionValues.Contains(normalized)))
                             {
                                 fieldEvidence.Disposition = SeriesPositionDisposition.Mismatch;
                             }
@@ -10057,19 +10062,20 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             // "Series Name 08 - Title" and "Series Name 7: Subtitle" state a position too. The number must
             // directly follow the complete series name and end its part of the value, so neither a number
             // inside the name nor a range such as "1-3" counts.
-            private bool IsNumberAfterSeriesName(string value, Match numberMatch, IReadOnlyCollection<CandidateSeriesContext> contexts)
+            private List<CandidateSeriesContext> GetSeriesNamedBeforeNumber(string value, Match numberMatch, IReadOnlyCollection<CandidateSeriesContext> contexts)
             {
                 if (!Regex.IsMatch(value.Substring(numberMatch.Index + numberMatch.Length), @"^\s*[:;,(\[\-–—](?!\s*\d)"))
                 {
-                    return false;
+                    return new List<CandidateSeriesContext>();
                 }
 
                 var preceding = TokenizeForLeftoverGateSequence(value.Substring(0, numberMatch.Index));
                 return contexts
-                    .Where(context => context.PositionValues.Count > 0)
-                    .SelectMany(context => context.NameSequences)
-                    .Any(name => preceding.Count >= name.Count &&
-                                 preceding.Skip(preceding.Count - name.Count).SequenceEqual(name, StringComparer.OrdinalIgnoreCase));
+                    .Where(context => context.PositionValues.Count > 0 &&
+                                      context.NameSequences.Any(name =>
+                                          preceding.Count >= name.Count &&
+                                          preceding.Skip(preceding.Count - name.Count).SequenceEqual(name, StringComparer.OrdinalIgnoreCase)))
+                    .ToList();
             }
 
             private static bool IsSeriesEvidenceNonSeriesNumericKey(string key)
@@ -10193,13 +10199,17 @@ namespace NzbDrone.Core.MediaFiles.BookImport
             }
 
             // "Series Name: Subtitle" with no number of its own. Its words also occur in "Series Name 2: Subtitle",
-            // so it is as generic as the bare series name. A title that does state the number found in the
+            // so it is as generic as the bare series name. Without a separator after the series name, as in
+            // "Dune Messiah", the words name one book. A title that does state the number found in the
             // file is left alone, because then the stored series position is what is wrong.
             private bool IsUnnumberedSeriesTitle(string title, IEnumerable<CandidateSeriesContext> contexts, SeriesPositionEvidence positions)
             {
-                var tokens = WithoutLeadingArticle(TokenizeForLeftoverGateSequence(title));
+                var tokens = TokenizeForLeftoverGateSequence(title);
+                var beforeSeparators = Regex.Matches(title, @"[:;(\[–—]|\s-\s")
+                    .Select(separator => WithoutLeadingArticle(TokenizeForLeftoverGateSequence(title.Substring(0, separator.Index))))
+                    .ToList();
                 return contexts.SelectMany(context => context.NameSequences).Any(name =>
-                           tokens.Take(name.Count).SequenceEqual(name, StringComparer.OrdinalIgnoreCase)) &&
+                           beforeSeparators.Any(start => start.SequenceEqual(name, StringComparer.OrdinalIgnoreCase))) &&
                        !positions.Fields.SelectMany(field => field.ObservedPositionTokens).Any(token =>
                            tokens.Contains(token, StringComparer.OrdinalIgnoreCase));
             }
