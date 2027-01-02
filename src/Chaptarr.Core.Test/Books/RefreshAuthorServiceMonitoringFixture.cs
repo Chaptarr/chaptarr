@@ -274,6 +274,32 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(children.Added.Select(book => book.AudiobookMonitored), Is.EqualTo(new[] { true, false }));
         }
 
+        // The refresh applies the matched remote metadata to the listed book only after new books are processed.
+        [TestCase("1", "2", "1", true)]
+        [TestCase("2", "1", "1", false)]
+        public void repeat_listing_check_uses_the_metadata_this_refresh_applies(string oldPosition, string newPosition, string addedPosition, bool expected)
+        {
+            var service = new TestableRefreshAuthorService(
+                new StubBookService(new List<Book>()),
+                new StubEventAggregator(),
+                LogManager.GetCurrentClassLogger());
+            var author = new Author { Name = "Test Author", Added = new DateTime(2021, 6, 1), AudiobookMonitorNewItems = NewItemMonitorTypes.New };
+            var listed = NewListing(oldPosition);
+            listed.Id = 1;
+            listed.AudiobookMonitored = true;
+            var added = NewListing(addedPosition);
+            var children = new RefreshEntityServiceBase<Author, Book>.SortedChildren
+            {
+                Added = new List<Book> { added },
+                Updated = new List<Book> { listed },
+                Matched = new List<Tuple<Book, Book>> { Tuple.Create(listed, NewListing(newPosition)) }
+            };
+
+            service.ProcessAddedBooks(author, children);
+
+            Assert.That(added.AudiobookMonitored, Is.EqualTo(expected));
+        }
+
         private static Book NewListing(string position) => new Book
         {
             Title = "Battlefield Korea",

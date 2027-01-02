@@ -1694,7 +1694,11 @@ namespace NzbDrone.Core.Books
         {
             _logger.Debug("ProcessChildren: Processing {0} new books for author {1}", children.Added.Count, entity.Name);
 
-            var catalog = children.UpToDate.Concat(children.Updated).ToList();
+            // Updated books still hold their old metadata here, so compare with what this refresh gives them.
+            var incoming = children.Matched.ToDictionary(match => match.Item1, match => match.Item2, ReferenceEqualityComparer.Instance);
+            var catalog = children.UpToDate.Concat(children.Updated)
+                .Select(book => (Book: book, Metadata: incoming.TryGetValue(book, out var remote) ? remote : book))
+                .ToList();
 
             foreach (var book in children.Added)
             {
@@ -1713,7 +1717,7 @@ namespace NzbDrone.Core.Books
                     ebookMonitor = false;
                 }
 
-                catalog.Add(book);
+                catalog.Add((book, book));
 
                 // Set monitoring flags (metadata profile filtering will happen after insertion)
                 book.AudiobookMonitored = audioMonitor;
@@ -1732,19 +1736,19 @@ namespace NzbDrone.Core.Books
             }
         }
 
-        private Book FindListingOfSameBook(Book added, IEnumerable<Book> catalog)
+        private Book FindListingOfSameBook(Book added, IEnumerable<(Book Book, Book Metadata)> catalog)
         {
             if (added.CleanTitle.IsNullOrWhiteSpace())
             {
                 return null;
             }
 
-            return catalog.FirstOrDefault(book =>
-                book.MediaType == added.MediaType &&
-                string.Equals(book.CleanTitle, added.CleanTitle, StringComparison.OrdinalIgnoreCase) &&
-                (book.SeriesPosition.IsNullOrWhiteSpace() || added.SeriesPosition.IsNullOrWhiteSpace() ||
-                 string.Equals(book.SeriesPosition.Trim(), added.SeriesPosition.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                (book.IsMonitored() || (book.Id > 0 && HasKnownFiles(book))));
+            return catalog.FirstOrDefault(listed =>
+                listed.Book.MediaType == added.MediaType &&
+                string.Equals(listed.Metadata.CleanTitle, added.CleanTitle, StringComparison.OrdinalIgnoreCase) &&
+                (listed.Metadata.SeriesPosition.IsNullOrWhiteSpace() || added.SeriesPosition.IsNullOrWhiteSpace() ||
+                 string.Equals(listed.Metadata.SeriesPosition.Trim(), added.SeriesPosition.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (listed.Book.IsMonitored() || (listed.Book.Id > 0 && HasKnownFiles(listed.Book)))).Book;
         }
 
         private bool ShouldMonitorNewBook(Book addedBook, Author entity, bool isAudiobook)
