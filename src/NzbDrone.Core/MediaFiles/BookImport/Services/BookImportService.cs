@@ -230,6 +230,16 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                         existing.EditionId,
                         targetEdition.Id,
                         path);
+
+                    // The link stays as it is, but record the file's current state. Otherwise a file that was
+                    // rewritten outside Chaptarr counts as changed, and is matched again, on every scan.
+                    if (MediaFileFreshness.HasChanged(existing, GetObservedSize(file), GetObservedModified(file)))
+                    {
+                        RefreshFileEvidence(existing, file);
+                        _mediaFileService.Update(existing);
+                        PublishBookFileUpdated(existing);
+                    }
+
                     return Task.FromResult(BookImportFileResult.Unmapped(path, "PATH_LINKED_TO_DIFFERENT_EDITION"));
                 }
 
@@ -782,6 +792,11 @@ namespace NzbDrone.Core.MediaFiles.BookImport.Services
                 return;
             }
 
+            RefreshFileEvidence(existing, observed);
+        }
+
+        private void RefreshFileEvidence(BookFile existing, DiscoveredFileWithMetadata observed)
+        {
             var durationSeconds = observed?.DurationSeconds;
             if (!MediaDuration.HasDuration(durationSeconds))
             {
