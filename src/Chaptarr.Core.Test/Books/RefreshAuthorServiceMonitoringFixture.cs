@@ -8,6 +8,7 @@ using NzbDrone.Common.Messaging;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.Datastore;
+using NzbDrone.Core.MediaFiles;
 using NzbDrone.Core.Messaging.Events;
 
 namespace Chaptarr.Core.Test.Books
@@ -218,6 +219,95 @@ namespace Chaptarr.Core.Test.Books
             Assert.That(added.AudiobookMonitored, Is.True);
             Assert.That(author.AudiobookMonitored, Is.False, "The new-row policy must not change the author gate");
         }
+
+        [TestCase("monitored", null, null, false)]
+        [TestCase("has files", null, null, false)]
+        [TestCase("monitored", "1", null, false)]
+        [TestCase("monitored", "1", "2", true)]
+        [TestCase("unwanted", null, null, true)]
+        [TestCase("other title", null, null, true)]
+        [TestCase("other format", null, null, true)]
+        public void repeat_listing_of_a_book_already_covered_is_added_unmonitored(string existing, string existingPosition, string addedPosition, bool expected)
+        {
+            var service = new TestableRefreshAuthorService(
+                new StubBookService(new List<Book>()),
+                new StubEventAggregator(),
+                LogManager.GetCurrentClassLogger());
+            var author = new Author { Name = "Test Author", Added = new DateTime(2021, 6, 1), AudiobookMonitorNewItems = NewItemMonitorTypes.New };
+            var ebook = existing == "other format";
+            var listed = new Book
+            {
+                Id = 1,
+                Title = "Battlefield Korea",
+                CleanTitle = existing == "other title" ? "battlefieldtaiwan" : "battlefieldkorea",
+                MediaType = ebook ? BookMediaType.Ebook : BookMediaType.Audiobook,
+                AudiobookMonitored = existing is "monitored" or "other title",
+                EbookMonitored = ebook,
+                SeriesPosition = existingPosition,
+                BookFiles = existing == "has files" ? new List<BookFile> { new BookFile { Id = 5 } } : new List<BookFile>()
+            };
+            var added = NewListing(addedPosition);
+            var children = new RefreshEntityServiceBase<Author, Book>.SortedChildren
+            {
+                Added = new List<Book> { added },
+                Updated = new List<Book> { listed }
+            };
+
+            service.ProcessAddedBooks(author, children);
+
+            Assert.That(added.AudiobookMonitored, Is.EqualTo(expected));
+            Assert.That(children.Added, Is.EqualTo(new[] { added }), "the listing itself is still added");
+        }
+
+        [Test]
+        public void only_the_first_of_two_listings_added_together_is_monitored()
+        {
+            var service = new TestableRefreshAuthorService(
+                new StubBookService(new List<Book>()),
+                new StubEventAggregator(),
+                LogManager.GetCurrentClassLogger());
+            var author = new Author { Name = "Test Author", Added = new DateTime(2021, 6, 1), AudiobookMonitorNewItems = NewItemMonitorTypes.New };
+            var children = new RefreshEntityServiceBase<Author, Book>.SortedChildren { Added = new List<Book> { NewListing(null), NewListing(null) } };
+
+            service.ProcessAddedBooks(author, children);
+
+            Assert.That(children.Added.Select(book => book.AudiobookMonitored), Is.EqualTo(new[] { true, false }));
+        }
+
+        // The refresh applies the matched remote metadata to the listed book only after new books are processed.
+        [TestCase("1", "2", "1", true)]
+        [TestCase("2", "1", "1", false)]
+        public void repeat_listing_check_uses_the_metadata_this_refresh_applies(string oldPosition, string newPosition, string addedPosition, bool expected)
+        {
+            var service = new TestableRefreshAuthorService(
+                new StubBookService(new List<Book>()),
+                new StubEventAggregator(),
+                LogManager.GetCurrentClassLogger());
+            var author = new Author { Name = "Test Author", Added = new DateTime(2021, 6, 1), AudiobookMonitorNewItems = NewItemMonitorTypes.New };
+            var listed = NewListing(oldPosition);
+            listed.Id = 1;
+            listed.AudiobookMonitored = true;
+            var added = NewListing(addedPosition);
+            var children = new RefreshEntityServiceBase<Author, Book>.SortedChildren
+            {
+                Added = new List<Book> { added },
+                Updated = new List<Book> { listed },
+                Matched = new List<Tuple<Book, Book>> { Tuple.Create(listed, NewListing(newPosition)) }
+            };
+
+            service.ProcessAddedBooks(author, children);
+
+            Assert.That(added.AudiobookMonitored, Is.EqualTo(expected));
+        }
+
+        private static Book NewListing(string position) => new Book
+        {
+            Title = "Battlefield Korea",
+            CleanTitle = "battlefieldkorea",
+            MediaType = BookMediaType.Audiobook,
+            ReleaseDate = new DateTime(2021, 6, 2),
+            SeriesPosition = position
+        };
 
         [TestCase(NewItemMonitorTypes.All, true)]
         [TestCase(NewItemMonitorTypes.None, false)]

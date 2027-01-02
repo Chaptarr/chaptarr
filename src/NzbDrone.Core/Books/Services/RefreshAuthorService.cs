@@ -1694,6 +1694,12 @@ namespace NzbDrone.Core.Books
         {
             _logger.Debug("ProcessChildren: Processing {0} new books for author {1}", children.Added.Count, entity.Name);
 
+            // Updated books still hold their old metadata here, so compare with what this refresh gives them.
+            var incoming = children.Matched.ToDictionary(match => match.Item1, match => match.Item2, ReferenceEqualityComparer.Instance);
+            var catalog = children.UpToDate.Concat(children.Updated)
+                .Select(book => (Book: book, Metadata: incoming.TryGetValue(book, out var remote) ? remote : book))
+                .ToList();
+
             foreach (var book in children.Added)
             {
                 // Store original narrator for logging
@@ -1701,6 +1707,17 @@ namespace NzbDrone.Core.Books
 
                 var audioMonitor = ShouldMonitorNewBook(book, entity, isAudiobook: true);
                 var ebookMonitor = ShouldMonitorNewBook(book, entity, isAudiobook: false);
+
+                // Providers can list one book as several works that share no ID. The extra row is still
+                // added, but monitoring it would download a book the library already has or wants.
+                if ((audioMonitor || ebookMonitor) && FindListingOfSameBook(book, catalog) is { } listed)
+                {
+                    _logger.Info("Not monitoring newly added book '{0}': '{1}' (ID={2}) by the same author has the same title and is already monitored or has files", book.Title, listed.Title, listed.Id);
+                    audioMonitor = false;
+                    ebookMonitor = false;
+                }
+
+                catalog.Add((book, book));
 
                 // Set monitoring flags (metadata profile filtering will happen after insertion)
                 book.AudiobookMonitored = audioMonitor;
@@ -1717,6 +1734,21 @@ namespace NzbDrone.Core.Books
 
                 _logger.Info("MISSING_BOOK_CREATED: '{0}' - Original narrator '{1}' -> NULL (preventing metadata pollution)", book.Title, originalNarrator ?? "NULL");
             }
+        }
+
+        private Book FindListingOfSameBook(Book added, IEnumerable<(Book Book, Book Metadata)> catalog)
+        {
+            if (added.CleanTitle.IsNullOrWhiteSpace())
+            {
+                return null;
+            }
+
+            return catalog.FirstOrDefault(listed =>
+                listed.Book.MediaType == added.MediaType &&
+                string.Equals(listed.Metadata.CleanTitle, added.CleanTitle, StringComparison.OrdinalIgnoreCase) &&
+                (listed.Metadata.SeriesPosition.IsNullOrWhiteSpace() || added.SeriesPosition.IsNullOrWhiteSpace() ||
+                 string.Equals(listed.Metadata.SeriesPosition.Trim(), added.SeriesPosition.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (listed.Book.IsMonitored() || (listed.Book.Id > 0 && HasKnownFiles(listed.Book)))).Book;
         }
 
         private bool ShouldMonitorNewBook(Book addedBook, Author entity, bool isAudiobook)
